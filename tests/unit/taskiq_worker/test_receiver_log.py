@@ -73,3 +73,10 @@ async def test_the_receiver_still_logs_an_ordinary_traceback(
 
     assert "plain text of our own" in caplog.text
     assert "in break_down" in caplog.text
+
+
+def test_worker_app_gives_taskiq_its_own_handler() -> None:
+    """Since Python 3.14 worker processes start through forkserver on Linux and
+    the taskiq CLI configures logging in them only for spawn, so without this
+    handler a worker logs nothing of taskiq's own."""
+    assert logging.getLogger("taskiq").handlers
