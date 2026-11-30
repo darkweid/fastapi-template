@@ -1,5 +1,9 @@
 from collections.abc import Iterator
 import logging
+import os
+from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 from sqlalchemy.exc import DBAPIError
@@ -10,6 +14,8 @@ from taskiq.receiver.receiver import logger as receiver_logger
 
 from src.core.errors.log_scrubbing import ScrubbedTracebacks
 from taskiq_worker.app import TASKIQ_LOGGERS
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 REFUSED = DBAPIError("SELECT 1", None, ValueError("'secret@example.com'"))
 
@@ -75,8 +81,26 @@ async def test_the_receiver_still_logs_an_ordinary_traceback(
     assert "in break_down" in caplog.text
 
 
-def test_worker_app_gives_taskiq_its_own_handler() -> None:
+def test_a_worker_process_logs_taskiq_at_info_and_never_debug() -> None:
     """Since Python 3.14 worker processes start through forkserver on Linux and
-    the taskiq CLI configures logging in them only for spawn, so without this
-    handler a worker logs nothing of taskiq's own."""
-    assert logging.getLogger("taskiq").handlers
+    the taskiq CLI configures logging in them only for spawn; at DEBUG taskiq
+    would log every task's arguments, a user's email among them."""
+    probe = (
+        "import logging, taskiq_worker.app\n"
+        "receiver = logging.getLogger('taskiq.receiver.receiver')\n"
+        "assert logging.getLogger().handlers\n"
+        "assert receiver.isEnabledFor(logging.INFO)\n"
+        "assert not receiver.isEnabledFor(logging.DEBUG)\n"
+    )
+    env = {**os.environ, "TESTING": "true", "LOG_LEVEL": "DEBUG"}
+
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=PROJECT_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr

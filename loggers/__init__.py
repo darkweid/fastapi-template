@@ -87,3 +87,17 @@ def get_logger(name: str, *, plain_format: bool = False) -> logging.Logger:
     )
     logger.propagate = False
     return logger
+
+
+def configure_unconfigured_root() -> None:
+    """Gives the root logger the project handler in a process that started with
+    none, such as a taskiq worker process under forkserver.
+
+    The level never drops below INFO whatever LOG_LEVEL says: taskiq logs every
+    message it receives, task arguments included, at DEBUG.
+    """
+    root = logging.getLogger()
+    if root.handlers:
+        return
+    root.setLevel(max(log_level, logging.INFO))
+    root.addHandler(_build_stream_handler(_LOG_FORMAT))

@@ -8,7 +8,7 @@ from contextlib import AsyncExitStack
 
 from taskiq import TaskiqEvents, TaskiqState
 
-from loggers import get_logger
+from loggers import configure_unconfigured_root
 from src.core.cache.redis_cache import RedisCache
 from src.core.cache.runtime import reset_cache, set_cache
 from src.core.cache.serializer import JsonSerializer
@@ -37,7 +37,7 @@ TASKIQ_LOGGERS = ("taskiq.receiver.receiver", "taskiq.receiver.params_parser")
 init_sentry()
 # Worker processes start through forkserver on Linux since Python 3.14 and
 # inherit no logging setup from the CLI, which configures them only for spawn.
-get_logger("taskiq")
+configure_unconfigured_root()
 for taskiq_logger in TASKIQ_LOGGERS:
     install_log_scrubbing(taskiq_logger)
 register_event_subscribers()
