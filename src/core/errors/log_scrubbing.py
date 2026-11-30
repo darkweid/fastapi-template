@@ -29,13 +29,19 @@ def logged_stand_in(record: logging.LogRecord) -> BaseException | None:
 
 
 def _scrubbed_argument(argument: object) -> object:
-    return reportable(argument) if isinstance(argument, BaseException) else argument
+    if isinstance(argument, BaseException):
+        return reportable(argument)
+    # Raw bytes are a whole message as it came off the broker, task arguments
+    # included: taskiq logs them when a message cannot be parsed.
+    if isinstance(argument, (bytes, bytearray, memoryview)):
+        return f"<{len(argument)} bytes>"
+    return argument
 
 
 class ScrubbedTracebacks(logging.Filter):
     """
     Keep user data out of the errors a library logs itself, as a traceback or
-    as an argument of the message.
+    as an argument of the message, and out of the raw bytes it logs.
 
     Done in the log record and not on the exception: whatever handles it after
     the record still sees the exception that was raised.

@@ -58,6 +58,19 @@ def test_an_error_passed_as_an_argument_is_scrubbed(form: str) -> None:
     assert record.getMessage() == "DBAPIError driver=ValueError 1"
 
 
+async def test_the_receiver_logs_no_bytes_of_a_message_it_cannot_parse(
+    receiver_log: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A message taskiq cannot parse is logged as it came off the broker, and
+    its task arguments can hold a user's email."""
+    receiver = Receiver(broker=InMemoryBroker(), run_startup=False)
+
+    await receiver.callback(b'{"args": ["secret@example.com"]')
+
+    assert "Cannot parse message" in caplog.text
+    assert "secret@example.com" not in caplog.text
+
+
 async def test_the_receiver_logs_no_text_of_a_driver_error(
     receiver_log: None, caplog: pytest.LogCaptureFixture
 ) -> None:
