@@ -1,5 +1,5 @@
 # --- Build stage ---
-FROM python:3.13-slim-bookworm AS builder
+FROM python:3.14-slim-trixie AS builder
 
 WORKDIR /app
 
@@ -19,7 +19,7 @@ RUN pip install --upgrade pip \
     && pip install --no-cache-dir --user -r requirements/prod.txt
 
 # --- Final stage ---
-FROM python:3.13-slim-bookworm
+FROM python:3.14-slim-trixie
 
 WORKDIR /app
 
@@ -27,7 +27,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONUSERBASE=/install \
     PATH="/install/bin:$PATH" \
-    PYTHONPATH="/install/lib/python3.13/site-packages"
+    PYTHONPATH="/install/lib/python3.14/site-packages"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq5 \
@@ -44,6 +44,6 @@ COPY --chown=appuser:appuser . .
 # The base image ships the standard library without bytecode, `.dockerignore`
 # keeps the project's out of the context and PYTHONDONTWRITEBYTECODE stops the
 # runtime from caching any, so every process would compile both on each start.
-RUN python -m compileall -q -j 0 /app /usr/local/lib/python3.13
+RUN python -m compileall -q -j 0 /app /usr/local/lib/python3.14
 
 USER appuser

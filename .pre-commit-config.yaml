@@ -2,20 +2,21 @@
 # See https://pre-commit.com/hooks.html for more hooks
 # Use `pre-commit autoupdate` to update dependencies.
 default_language_version:
-  python: python3.13
+  python: python3.14
 repos:
   - repo: https://github.com/asottile/pyupgrade
     rev: v3.22.0
     hooks:
       - id: pyupgrade
-        args: [ "--py313-plus" ]
-        exclude: ^scripts/ops/init_project\.py$
-      # init_project.py runs on the host before the virtualenv exists, under
-      # whatever python3 is there; macOS still ships 3.9.
+        args: [ "--py314-plus" ]
+        exclude: ^scripts/ops/(init_project|backup_info|check_env|count_code_lines)\.py$
+      # These run on the host under whatever python3 is there: init_project.py
+      # before the virtualenv exists (macOS still ships 3.9), the rest from
+      # make and the deploy and restore scripts (Ubuntu 24.04 ships 3.12).
       - id: pyupgrade
         name: pyupgrade (host scripts, 3.9)
         args: [ "--py39-plus" ]
-        files: ^scripts/ops/init_project\.py$
+        files: ^scripts/ops/(init_project|backup_info|check_env|count_code_lines)\.py$
 
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
