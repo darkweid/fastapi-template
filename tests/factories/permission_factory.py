@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from src.user.auth.permissions.enum import Permission
 from src.user.auth.permissions.role_matrix import ROLE_PERMISSIONS
 from src.user.enums import UserRole

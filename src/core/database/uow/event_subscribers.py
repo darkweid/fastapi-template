@@ -7,8 +7,6 @@ writes commits or rolls back with the action, and its failure is the action's
 failure. The journal is not a subscriber: `ApplicationUnitOfWork.publish`
 writes it itself, best-effort, before any of them."""
 
-from __future__ import annotations
-
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 

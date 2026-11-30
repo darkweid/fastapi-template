@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from src.note.repositories import NoteRepository
 
 

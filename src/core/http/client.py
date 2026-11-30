@@ -41,7 +41,7 @@ OPEN_CLIENTS_WARNING = 50
 # How long closing a WebSocket stream waits for the peer's close frame.
 WS_CLOSE_SECONDS = 10.0
 
-_open_clients: set["HttpClient"] = set()
+_open_clients: set[HttpClient] = set()
 
 
 async def close_http_clients() -> None:

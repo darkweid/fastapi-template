@@ -7,8 +7,6 @@ enough to run before every commit, which is where a second head is actually
 born: merging two branches that each added a migration.
 """
 
-from __future__ import annotations
-
 from pathlib import Path
 import re
 import sys

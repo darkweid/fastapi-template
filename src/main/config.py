@@ -78,7 +78,7 @@ class S3Config(BaseSettings):
         return value or "standard"
 
     @model_validator(mode="after")
-    def require_credentials_when_enabled(self) -> "S3Config":
+    def require_credentials_when_enabled(self) -> S3Config:
         if not self.S3_ENABLED:
             return self
         missing = [
@@ -201,7 +201,7 @@ class CacheConfig(BaseSettings):
         return url if url and self.CACHE_ENABLED else None
 
     @model_validator(mode="after")
-    def validate_ttl_bounds(self) -> "CacheConfig":
+    def validate_ttl_bounds(self) -> CacheConfig:
         # A value that outlives its version counter is unreachable (a missing
         # counter is a miss), so it would only hold memory until it expired.
         if self.CACHE_DEFAULT_TTL > self.CACHE_VERSION_TTL:
@@ -253,7 +253,7 @@ class CookieConfig(BaseSettings):
         return str(value)
 
     @model_validator(mode="after")
-    def reject_samesite_none_without_secure(self) -> "CookieConfig":
+    def reject_samesite_none_without_secure(self) -> CookieConfig:
         """
         Fail startup on a combination browsers silently discard.
 
@@ -303,7 +303,7 @@ class JWTConfig(BaseSettings):
     model_config = SettingsConfigDict(extra="ignore")
 
     @model_validator(mode="after")
-    def reject_shared_secrets(self) -> "JWTConfig":
+    def reject_shared_secrets(self) -> JWTConfig:
         """A shared signing secret would let a token minted for one realm or one
         purpose pass the signature check of another, collapsing the isolation the
         separate key namespaces buy."""
@@ -319,7 +319,7 @@ class JWTConfig(BaseSettings):
         return self
 
     @model_validator(mode="after")
-    def reject_access_token_outliving_refresh(self) -> "JWTConfig":
+    def reject_access_token_outliving_refresh(self) -> JWTConfig:
         """The session index expires with the refresh lifetime, so an access key
         living longer would outlast the index every session wipe walks."""
         if self.ACCESS_TOKEN_EXPIRE_MINUTES > self.REFRESH_TOKEN_EXPIRE_MINUTES:
@@ -486,7 +486,7 @@ class AppConfig(BaseSettings):
         return "/" + value.strip().lstrip("/")
 
     @model_validator(mode="after")
-    def reject_wildcard_origin_with_credentials(self) -> "AppConfig":
+    def reject_wildcard_origin_with_credentials(self) -> AppConfig:
         """
         Fail startup on the combination that opens the API to every site.
 
@@ -508,7 +508,7 @@ class AppConfig(BaseSettings):
         return self
 
     @model_validator(mode="after")
-    def reject_wildcard_proxy_trust(self) -> "AppConfig":
+    def reject_wildcard_proxy_trust(self) -> AppConfig:
         """
         Fail startup when every proxy hop, or a range that wide, is trusted.
 
@@ -535,7 +535,7 @@ class AppConfig(BaseSettings):
         return self
 
     @model_validator(mode="after")
-    def validate_docs_credentials(self) -> "AppConfig":
+    def validate_docs_credentials(self) -> AppConfig:
         """
         Keep the docs password brute-force resistant, or absent.
 
