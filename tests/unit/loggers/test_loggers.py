@@ -162,7 +162,8 @@ def test_configure_unconfigured_root_leaves_a_configured_root_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The scheduler and a spawn worker configure root through the taskiq CLI
-    before importing the app; a second handler would print every line twice."""
+    (unless run with --no-configure-logging) before importing the app; a second
+    handler would print every line twice."""
     root = logging.getLogger()
     existing = logging.NullHandler()
     monkeypatch.setattr(root, "handlers", [existing])
