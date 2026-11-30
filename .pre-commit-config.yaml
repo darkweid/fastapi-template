@@ -9,14 +9,15 @@ repos:
     hooks:
       - id: pyupgrade
         args: [ "--py314-plus" ]
-        exclude: ^scripts/ops/(init_project|backup_info|check_env|count_code_lines)\.py$
+        exclude: ^(scripts/ops/(init_project|backup_info|check_env|count_code_lines|docs_only_change)|tests/unit/src/core/cache/_string_annotated_endpoint)\.py$
       # These run on the host under whatever python3 is there: init_project.py
       # before the virtualenv exists (macOS still ships 3.9), the rest from
-      # make and the deploy and restore scripts (Ubuntu 24.04 ships 3.12).
+      # make, the deploy and restore scripts (Ubuntu 24.04 ships 3.12) and a
+      # CI action on the runner's own python3.
       - id: pyupgrade
         name: pyupgrade (host scripts, 3.9)
         args: [ "--py39-plus" ]
-        files: ^scripts/ops/(init_project|backup_info|check_env|count_code_lines)\.py$
+        files: ^scripts/ops/(init_project|backup_info|check_env|count_code_lines|docs_only_change)\.py$
 
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
