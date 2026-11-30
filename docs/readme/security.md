@@ -230,7 +230,7 @@ Nginx additionally sets `server_tokens off` (hides version) and `client_max_body
 `infra/docker/Dockerfile`
 
 - **Multi-stage build:** build dependencies are not present in the final image.
-- **Slim base image:** `python:3.13-slim-bookworm` minimizes attack surface.
+- **Slim base image:** `python:3.14-slim-trixie` minimizes attack surface.
 - **Non-root execution:** `appuser` is created and used for the runtime process.
 - **Bytecode only from the build:** every `.pyc` comes from the image build, and `PYTHONDONTWRITEBYTECODE=1` stops the runtime from writing any.
 

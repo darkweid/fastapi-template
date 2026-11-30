@@ -156,3 +156,20 @@ def test_get_logger_uses_text_formatter_when_log_json_disabled(
     handler = loggers._build_stream_handler(loggers._LOG_FORMAT)
     assert isinstance(handler.formatter, logging.Formatter)
     assert not isinstance(handler.formatter, loggers.JsonLogFormatter)
+
+
+def test_configure_unconfigured_root_leaves_a_configured_root_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The scheduler and a spawn worker configure root through the taskiq CLI
+    (unless run with --no-configure-logging) before importing the app; a second
+    handler would print every line twice."""
+    root = logging.getLogger()
+    existing = logging.NullHandler()
+    monkeypatch.setattr(root, "handlers", [existing])
+    monkeypatch.setattr(root, "level", logging.WARNING)
+
+    loggers.configure_unconfigured_root()
+
+    assert root.handlers == [existing]
+    assert root.level == logging.WARNING

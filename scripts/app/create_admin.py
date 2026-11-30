@@ -6,8 +6,6 @@ ADMIN_LAST_NAME, ADMIN_USERNAME and ADMIN_PHONE are optional, defaulting to
 values meant to be edited afterwards through the application itself.
 """
 
-from __future__ import annotations
-
 import asyncio
 import os
 import sys

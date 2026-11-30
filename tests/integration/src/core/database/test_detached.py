@@ -42,8 +42,8 @@ class Shelf(GraphBase):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(50))
-    books: Mapped[list["Book"]] = relationship(lazy="raise", order_by="Book.id")
-    books_by_title: Mapped[dict[str, "Book"]] = relationship(
+    books: Mapped[list[Book]] = relationship(lazy="raise", order_by="Book.id")
+    books_by_title: Mapped[dict[str, Book]] = relationship(
         collection_class=attribute_keyed_dict("title"), lazy="raise", viewonly=True
     )
 

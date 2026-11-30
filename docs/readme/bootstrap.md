@@ -12,7 +12,7 @@ of section 9 before the server clones the repository.
 ## 1. Prerequisites
 
 - Docker Engine with Compose v2 (`docker compose version`)
-- Python 3.13 (`python3.13 --version`) — for pre-commit hooks and local scripts
+- Python 3.14 (`python3.14 --version`) — for pre-commit hooks and local scripts
 - `make`, `git`
 
 The application itself never runs outside Docker. The local virtualenv exists
@@ -114,7 +114,7 @@ what is left by hand:
 ## 3. Local environment
 
 ```bash
-python3.13 -m venv .venv
+python3.14 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip pip-tools
 make req-sync-dev

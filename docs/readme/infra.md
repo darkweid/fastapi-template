@@ -151,7 +151,7 @@ process; the cache clients count against the cache instance only.
   key in one script, so all of them must hash to the same slot.
 
 ## Prerequisites
-- Python 3.13 (for local scripts/hooks)
+- Python 3.14 (for local scripts/hooks)
 - Docker
 - Docker Compose
 
@@ -200,7 +200,7 @@ make clean            # remove stack + volumes/images/orphans
 - Update lockfiles: `make req-compile`
 - Sync environment: `make req-sync-dev` / `make req-sync-prod`
 - Add pins/ranges in `.in` only when needed (e.g. `fastapi>=0.110,<1`), then recompile.
-- `make req-compile` runs inside `python:3.13-slim-bookworm` with `linux/amd64` by default to match the production resolver context more closely.
+- `make req-compile` runs inside `python:3.14-slim-trixie` with `linux/amd64` by default to match the production resolver context more closely.
 - Override the platform when production differs, for example `make req-compile REQ_COMPILE_PLATFORM=linux/arm64`.
 
 ## Troubleshooting

@@ -12,8 +12,6 @@ whole application is already imported through conftest fixtures, so
 imports and cannot serve as the evidence.
 """
 
-from __future__ import annotations
-
 import ast
 import importlib
 import inspect

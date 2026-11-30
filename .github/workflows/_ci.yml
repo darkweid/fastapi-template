@@ -138,7 +138,7 @@ jobs:
         id: setup-python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.13'
+          python-version: '3.14'
           cache: 'pip'
           cache-dependency-path: |
             infra/requirements/base.txt
@@ -191,7 +191,7 @@ jobs:
         id: setup-python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.13'
+          python-version: '3.14'
           cache: 'pip'
           cache-dependency-path: |
             infra/requirements/base.txt
@@ -259,7 +259,7 @@ jobs:
         id: setup-python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.13'
+          python-version: '3.14'
           cache: 'pip'
           cache-dependency-path: |
             infra/requirements/base.txt
@@ -327,16 +327,26 @@ jobs:
             check "$(basename "$dir")" "${dir}postgres/sizing.conf"
           done
 
-      # The init script runs on the host before any virtualenv, under whatever
-      # python3 is there, and macOS still ships 3.9. Not put on PATH: only the
-      # init step below calls it, by path.
+      # Host scripts run before any virtualenv, under whatever python3 is
+      # there, and macOS still ships 3.9. Not put on PATH: only the steps below
+      # call it, by path.
       - name: Set up the oldest host Python
         id: host-python
-        if: github.repository == 'darkweid/fastapi-template'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.9'
           update-environment: false
+
+      # make, the deploy and restore scripts and the docs-only action run these
+      # with the host's python3, never the project's.
+      - name: Load the host scripts under the oldest host Python
+        shell: bash
+        env:
+          HOST_PYTHON: ${{ steps.host-python.outputs.python-path }}
+        run: |
+          for script in backup_info check_env count_code_lines docs_only_change init_project; do
+            "$HOST_PYTHON" -c "import runpy, sys; runpy.run_path(sys.argv[1], run_name='host_check')" "scripts/ops/$script.py"
+          done
 
       # A fork's first command. Run it on a fresh clone (git clone, so its git
       # checks run) with a non-default subnet, then make sure the renamed stack
@@ -476,7 +486,7 @@ jobs:
         id: setup-python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.13'
+          python-version: '3.14'
           cache: 'pip'
           cache-dependency-path: |
             infra/requirements/base.txt
@@ -556,7 +566,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.13'
+          python-version: '3.14'
           cache: 'pip'
           cache-dependency-path: infra/requirements/security.txt
 
@@ -584,7 +594,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.13'
+          python-version: '3.14'
           cache: 'pip'
           cache-dependency-path: |
             infra/requirements/base.txt

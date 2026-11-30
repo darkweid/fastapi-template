@@ -4,7 +4,7 @@
 ![Ansible](https://github.com/darkweid/fastapi-template/actions/workflows/ansible.yml/badge.svg?branch=main)
 ![Ansible targets](https://img.shields.io/badge/Ansible-Ubuntu%2024.04%20%7C%2026.04-EE0000?logo=ansible&logoColor=white)
 ![Coverage](https://coveralls.io/repos/github/darkweid/fastapi-template/badge.svg?branch=main)
-![Python](https://img.shields.io/badge/python-3.13-blue)
+![Python](https://img.shields.io/badge/python-3.14-blue)
 ![Mypy](https://img.shields.io/badge/mypy-strict-success)
 ![License](https://img.shields.io/github/license/darkweid/fastapi-template)
 
@@ -255,10 +255,10 @@ walks the whole path from a fresh clone to the first deploy: renaming, secrets,
 CI/CD wiring and server preparation.
 
 ## Quick Start
-- Install Docker and Docker Compose, Python 3.13 (for local scripts/hooks).
+- Install Docker and Docker Compose, Python 3.14 (for local scripts/hooks).
 - Create and activate a local virtualenv:
   ```bash
-  python3.13 -m venv .venv
+  python3.14 -m venv .venv
   source .venv/bin/activate
   python -m pip install --upgrade pip pip-tools
   make req-sync-dev
@@ -398,7 +398,7 @@ ref selector still defaults to `main`, so a blank `image_tag` there deploys
 - Bump every pin to its newest allowed release: `make req-upgrade`
 - Sync environment: `make req-sync-dev` / `make req-sync-prod`
 - When needed, add pins or ranges in `.in` (e.g. `fastapi>=0.110,<1`) and recompile.
-- `make req-compile` runs `pip-compile` inside `python:3.13-slim-bookworm` with `linux/amd64` by default to keep lockfiles close to production.
+- `make req-compile` runs `pip-compile` inside `python:3.14-slim-trixie` with `linux/amd64` by default to keep lockfiles close to production.
 - Override the target platform when needed, for example `make req-compile REQ_COMPILE_PLATFORM=linux/arm64`.
 
 ## Documentation
