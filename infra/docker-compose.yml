@@ -210,7 +210,7 @@ services:
 
   nginx:
     container_name: template-nginx
-    image: nginx:1.31.9
+    image: nginx:1.31.10
     restart: always
     volumes:
       # The directory, never its files one by one: `git checkout` on the box
@@ -252,7 +252,7 @@ services:
 
   redis:
     container_name: template-redis
-    image: 'redis:8.10'
+    image: 'redis:8.12'
     restart: unless-stopped
     # Loopback only, host port decoupled from REDIS_PORT, as for postgres above.
     ports:
