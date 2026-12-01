@@ -1,7 +1,7 @@
 # The CI integration job runs a stock postgres service pinned to the same tag
 # (.github/workflows/_ci.yml) - bump the two together, or CI tests one major
 # version while every compose stack runs another.
-FROM postgres:18-bookworm
+FROM postgres:19-bookworm
 
 # procps: the drill asks the sidecar with pgrep whether an expire is running, and a
 # missing pgrep reads as no. ca-certificates: the slim base image ships none, and every pgBackRest call to
