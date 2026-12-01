@@ -181,13 +181,13 @@ pycparser==3.12
     # via cffi
 pycron==3.3.0
     # via taskiq
-pydantic==2.14.3
+pydantic==2.14.4
     # via
     #   -r base.in
     #   fastapi
     #   pydantic-settings
     #   taskiq
-pydantic-core==2.50.4
+pydantic-core==2.50.5
     # via pydantic
 pydantic-settings==2.16.3
     # via -r base.in
@@ -228,13 +228,13 @@ pytokens==0.4.1
     # via black
 pyyaml==6.0.3
     # via pre-commit
-redis==8.1.0
+redis==8.2.0
     # via
     #   -r base.in
     #   taskiq-redis
 s3transfer==0.14.0
     # via boto3
-sentry-sdk==2.75.0
+sentry-sdk==3.0.1
     # via -r base.in
 six==1.17.0
     # via python-dateutil
@@ -260,7 +260,7 @@ truststore==0.10.5
     # via
     #   httpcore2
     #   httpx2
-types-pyyaml==6.0.12.20261113
+types-pyyaml==6.0.12.20261122
     # via -r dev.in
 types-requests==2.33.0.20261030
     # via -r dev.in
