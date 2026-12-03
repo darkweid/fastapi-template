@@ -25,11 +25,13 @@ async def test_a_failed_health_check_reconnects_instead_of_raising() -> None:
         connection._send_ping = AsyncMock(  # type: ignore[method-assign]
             side_effect=ConnectionError("Connection lost")
         )
-        connection.connect = AsyncMock()  # type: ignore[method-assign]
+        connection.connect_check_health = AsyncMock()  # type: ignore[method-assign]
 
         await connection.check_health()
 
-        connection.connect.assert_awaited_once()
+        # Once, and without the handshake health check that would re-enter
+        # this recovery path on every fresh connection.
+        connection.connect_check_health.assert_awaited_once_with(check_health=False)
     finally:
         await client.aclose()
 

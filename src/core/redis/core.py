@@ -25,8 +25,10 @@ class _ReconnectOnFailedHealthCheck(AbstractConnection):
             await super().check_health()  # type: ignore[no-untyped-call]
         except (ConnectionError, TimeoutError):
             # The failed PING already disconnected; one fresh connect, which
-            # raises if Redis is really down.
-            await self.connect()  # type: ignore[no-untyped-call]
+            # raises if Redis is really down. The handshake skips its own health
+            # check: the PING deadline has not moved, so it would fail again and
+            # land back here.
+            await self.connect_check_health(check_health=False)
 
 
 class _HealthCheckedConnection(_ReconnectOnFailedHealthCheck, Connection):
