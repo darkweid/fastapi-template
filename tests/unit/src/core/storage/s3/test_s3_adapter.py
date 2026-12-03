@@ -1413,3 +1413,20 @@ async def test_copy_object_onto_itself_is_refused_before_the_call(
             await adapter.copy_object("same", "same")
 
     client.copy_object.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_generate_presigned_get_url_percent_sign_stays_out_of_fallback(
+    s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
+) -> None:
+    """Some user agents percent-decode the fallback, so `%` must not appear in it."""
+    adapter, client, _ = s3_mocks
+    client.generate_presigned_url = Mock(return_value="http://presigned")
+
+    async with adapter:
+        await adapter.generate_presigned_get_url("key2", download_name="50%off.csv")
+
+    _, kwargs = client.generate_presigned_url.call_args
+    assert kwargs["Params"]["ResponseContentDisposition"] == (
+        "attachment; filename=\"50_off.csv\"; filename*=UTF-8''50%25off.csv"
+    )
