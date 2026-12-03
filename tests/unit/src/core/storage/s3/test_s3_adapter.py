@@ -409,7 +409,7 @@ async def test_generate_presigned_put_url_ignores_disposition(
         await adapter.generate_presigned_put_url("key2")
 
     _, kwargs = client.generate_presigned_url.call_args
-    assert kwargs["Params"] == {"Bucket": "bucket", "Key": "key2"}
+    assert kwargs["Params"] == {"Bucket": "default-bucket", "Key": "key2"}
 
 
 def test_addressing_style_default_for_endpoint() -> None:
