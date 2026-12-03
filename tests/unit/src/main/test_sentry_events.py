@@ -422,8 +422,11 @@ def test_every_data_collection_setting_reaches_the_client() -> None:
     collect too. `frame_context_lines` is source code, not request data."""
     outcome = run(RESOLVED_DATA_COLLECTION)
 
-    resolved_categories = set(outcome["resolved"]) - {"frame_context_lines"}
-    assert resolved_categories == set(outcome["requested"])
+    source_lines = {"frame_context_lines"}
+    assert (
+        set(outcome["resolved"]) - source_lines
+        == set(outcome["requested"]) - source_lines
+    )
 
     for key, requested in outcome["requested"].items():
         assert key in outcome["resolved"], key
