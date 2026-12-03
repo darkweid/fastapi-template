@@ -61,8 +61,8 @@ project name in place: `git checkout --` the files it names and run it again.
 | Container names `template-worker`, `-scheduler`, `-nginx`, `-postgres`, `-redis`, `-app-builder` (the app has none: a deploy runs two of it side by side, named after the compose project) | `infra/docker-compose.yml` | `myapp-*` |
 | Prod image tag `template-app-image:latest` | `infra/docker-compose.yml` (the `APP_IMAGE` fallback, 4 services), `infra/deploy/deploy.sh` | `myapp-app-image:latest` |
 | Dev image tag `template-app-dev-image:latest` | `infra/docker-compose.override.yml` | `myapp-app-dev-image:latest` |
-| Postgres image tag `template-postgres:18` | `infra/docker-compose.yml` | `myapp-postgres:18` |
-| Test Postgres tag `template-postgres-test:18` | `infra/docker-compose.test.yml` | `myapp-postgres-test:18` |
+| Postgres image tag `template-postgres:19` | `infra/docker-compose.yml` | `myapp-postgres:19` |
+| Test Postgres tag `template-postgres-test:19` | `infra/docker-compose.test.yml` | `myapp-postgres-test:19` |
 | Volume names `template-postgres-data`, `template-redis-data`, `template-nginx-upstream` | `infra/docker-compose.yml` | `myapp-postgres-data`, `myapp-redis-data`, `myapp-nginx-upstream` |
 | Integration-suite project prefix `template-test-$$` | `Makefile` | `myapp-test-$$` |
 | Docker network name `app-network` (the compose key stays `app-network`) | `infra/docker-compose.yml` | `myapp-network` |

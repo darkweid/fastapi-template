@@ -17,7 +17,7 @@
 #
 # The image is built from infra/postgres/Dockerfile — the same definition the dev stack uses —
 # so extensions and server settings match what the application really runs against. It carries
-# its own tag, though: sharing `template-postgres:18` would let a build from either stack
+# its own tag, though: sharing `template-postgres:19` would let a build from either stack
 # silently replace the image the other one is about to start.
 #
 # Redis runs the deployed image with no password and no persistence: the suite only needs
@@ -30,14 +30,14 @@ services:
     build:
       context: ..
       dockerfile: infra/postgres/Dockerfile
-    image: template-postgres-test:18
+    image: template-postgres-test:19
     # Reaps a healthcheck's orphaned processes, as in infra/docker-compose.yml.
     init: true
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
-      PGDATA: /var/lib/postgresql/18/main
+      PGDATA: /var/lib/postgresql/19/main
     ports:
       - "127.0.0.1:${POSTGRES_PORT}:5432"
     healthcheck:
