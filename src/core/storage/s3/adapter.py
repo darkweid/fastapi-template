@@ -33,14 +33,15 @@ ABORT_TIMEOUT_SECONDS = 5
 logger = get_logger(__name__)
 
 
-_UNSAFE_FILENAME_CHARS = re.compile(r'[^\x20-\x7e]|["\\;]')
+_UNSAFE_FILENAME_CHARS = re.compile(r'[^\x20-\x7e]|["\\;%]')
 
 
 def _attachment_disposition(download_name: str) -> str:
     """RFC 6266 header: an ASCII fallback plus the exact UTF-8 name (RFC 5987).
 
-    Non-ASCII, control characters, quotes, backslashes and semicolons never
-    reach the header raw; `filename*` carries them percent-encoded.
+    Non-ASCII, control characters, quotes, backslashes, semicolons and percent
+    signs never reach the fallback raw (some user agents percent-decode it, RFC 6266
+    Appendix D); `filename*` carries them percent-encoded.
     """
     fallback = _UNSAFE_FILENAME_CHARS.sub("_", download_name)
     encoded = quote(download_name, safe="")
