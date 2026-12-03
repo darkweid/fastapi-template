@@ -132,6 +132,7 @@ class InMemoryS3Client:
         *,
         expires_in: int | None = None,
         bucket: str | None = None,
+        download_name: str | None = None,
     ) -> str:
         name = bucket or self._default_bucket
         ttl = expires_in or 0

@@ -68,6 +68,7 @@ class S3ClientProtocol(Protocol):
         *,
         expires_in: int | None = None,
         bucket: str | None = None,
+        download_name: str | None = None,
     ) -> str: ...
     async def generate_presigned_put_url(
         self,
