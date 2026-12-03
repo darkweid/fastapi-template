@@ -1,4 +1,11 @@
 from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import ExponentialBackoff
+
+# redis-py builds connections with zero retries, so a health-check PING that
+# hits a dropped connection raises instead of reconnecting. With retries the
+# failed PING closes the connection and the command runs on a fresh one.
+RETRY_ATTEMPTS = 3
 
 
 def create_redis_client(
@@ -20,4 +27,5 @@ def create_redis_client(
         socket_timeout=socket_timeout,
         socket_connect_timeout=socket_connect_timeout,
         health_check_interval=health_check_interval,
+        retry=Retry(ExponentialBackoff(), RETRY_ATTEMPTS),
     )
