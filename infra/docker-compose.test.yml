@@ -47,7 +47,7 @@ services:
       retries: 15
       start_period: 2s
   redis:
-    image: 'redis:8.10'
+    image: 'redis:8.12'
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports:
       - "127.0.0.1:${REDIS_PORT}:6379"

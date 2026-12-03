@@ -469,7 +469,7 @@ jobs:
       # as in infra/docker-compose.test.yml. Its data is throwaway: the contract
       # suite FLUSHALLs it around every test.
       redis:
-        image: 'redis:8.10'
+        image: 'redis:8.12'
         ports:
           - 6379:6379
         options: >-
