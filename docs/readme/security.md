@@ -178,7 +178,7 @@ Nginx additionally sets `server_tokens off` (hides version) and `client_max_body
 - Security headers are set outside the error middlewares, so their 4xx/5xx responses carry them too. A CORS preflight answer is made further out and carries only the nginx ones.
 - Unexpected errors return `"Unexpected error"` — no stack traces, no internal details.
 - Request timing middleware logs only method, path, duration, and status code — no request/response bodies.
-- Server errors are reported to Sentry once each. `init_sentry()` runs before the application is built and passes `failed_request_status_codes=set()`, so a status code alone is never an event (a probe's 503) and an `InfrastructureException` is not filed twice. The aiohttp integration is off: its breadcrumbs hold full URLs, tokens included. `trace_propagation_targets=[]` keeps trace headers off requests made through any other client.
+- Server errors are reported to Sentry once each. `init_sentry()` runs before the application is built and passes `failed_request_status_codes=set()`, so a status code alone is never an event (a probe's 503) and an `InfrastructureException` is not filed twice. The aiohttp integration is off: its breadcrumbs hold full URLs, tokens included. `trace_propagation_targets=[]` keeps trace headers off requests made through any other client. Log records never go to Sentry Logs (`LoggingIntegration(level=None)`): that feature sends each record with its arguments and `extra` past `before_send`, so none of the scrubbing above would apply.
 
 **Why it matters:** Error messages are an information disclosure vector. Generic responses prevent attackers from inferring database schema, business logic, or technology stack from error output.
 
