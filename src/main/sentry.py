@@ -39,12 +39,16 @@ DATA_COLLECTION: DataCollectionUserOptions = {
     "url_query_params": {"mode": "off"},
     # Added to the SDK's own denylist, which already drops Authorization.
     "http_headers": {
-        "request": {"mode": "denylist", "terms": ["forwarded", "real-ip"]}
+        "request": {
+            "mode": "denylist",
+            "terms": ["forwarded", "real-ip", "client-ip", "connecting-ip"],
+        }
     },
     "database_query_data": False,
     "queues": False,
     "gen_ai": {"inputs": False, "outputs": False},
     "mcp": {"inputs": False, "outputs": False},
+    "graphql": {"document": False, "variables": False},
 }
 
 

@@ -298,6 +298,8 @@ status = client.post(
         "Cookie": "pref=" + marker("cookie"),
         "X-Forwarded-For": ".".join(("203", "0", "113", "77")),
         "X-Real-IP": ".".join(("203", "0", "113", "78")),
+        "CF-Connecting-IP": ".".join(("203", "0", "113", "79")),
+        "True-Client-IP": ".".join(("203", "0", "113", "80")),
     },
 ).status_code
 sentry_sdk.flush()
@@ -415,8 +417,13 @@ def test_log_records_never_reach_sentry_logs() -> None:
 
 def test_every_data_collection_setting_reaches_the_client() -> None:
     """The SDK ignores a key of `data_collection` it does not know, so a
-    misspelt one would collect that category with nothing failing."""
+    misspelt one would collect that category with nothing failing, and turns
+    on every category it knows but was not given, so one a new SDK adds would
+    collect too. `frame_context_lines` is source code, not request data."""
     outcome = run(RESOLVED_DATA_COLLECTION)
+
+    resolved_categories = set(outcome["resolved"]) - {"frame_context_lines"}
+    assert resolved_categories == set(outcome["requested"])
 
     for key, requested in outcome["requested"].items():
         assert key in outcome["resolved"], key
@@ -440,6 +447,8 @@ def test_a_failing_request_sends_none_of_its_secrets() -> None:
         ),
         ".".join(("203", "0", "113", "77")),
         ".".join(("203", "0", "113", "78")),
+        ".".join(("203", "0", "113", "79")),
+        ".".join(("203", "0", "113", "80")),
         "REMOTE_ADDR",
         "ip_address",
     ):
