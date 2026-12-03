@@ -22,9 +22,14 @@ from sentry_sdk.transport import Transport
 from src.main.config import config
 
 events = []
+items = []
 
 class Recorder(Transport):
     def capture_envelope(self, envelope):
+        items.extend(
+            [item.type, item.get_bytes().decode(errors="replace")]
+            for item in envelope.items
+        )
         events.extend(item.payload.json for item in envelope.items if item.type == "event")
 
 config.app.TESTING = False
@@ -239,6 +244,70 @@ server.server_close()
 print(json.dumps(received))
 """
 
+LOG_RECORDS = """
+import logging
+from loggers import get_logger
+from src.main.sentry import init_sentry
+
+init_sentry()
+get_logger("src.some.module").info(
+    "signed in %s", "-".join(("info", "marker")), extra={"field": "value"}
+)
+logging.getLogger("some.library").warning("refused %s", "-".join(("warning", "marker")))
+try:
+    raise RuntimeError("boom")
+except RuntimeError as error:
+    sentry_sdk.capture_exception(error)
+sentry_sdk.flush()
+print(json.dumps({"items": items, "events": events}))
+"""
+
+RESOLVED_DATA_COLLECTION = """
+from src.main.sentry import DATA_COLLECTION, init_sentry
+
+init_sentry()
+resolved = sentry_sdk.get_client().options["data_collection"]
+print(json.dumps({"requested": DATA_COLLECTION, "resolved": resolved}))
+"""
+
+FAILING_REQUEST = """
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from src.main.sentry import init_sentry
+
+# Joined at run time, never written whole, like every marker the test looks for.
+def marker(name):
+    return "-".join((name, "marker", "value"))
+
+def raise_with_a_secret_local(otp_code):
+    raise RuntimeError(f"failed after {len(otp_code)} characters")
+
+init_sentry()
+app = FastAPI()
+
+async def fail(body: dict[str, str]):
+    raise_with_a_secret_local(marker("frame"))
+
+app.add_api_route("/fail", fail, methods=["POST"])
+client = TestClient(app, raise_server_exceptions=False)
+status = client.post(
+    "/fail?phone=" + marker("query"),
+    json={"password": marker("password"), "otp": marker("otp")},
+    headers={
+        "Authorization": "Bearer " + marker("authorization"),
+        "Cookie": "pref=" + marker("cookie"),
+        "X-Forwarded-For": ".".join(("203", "0", "113", "77")),
+        "X-Real-IP": ".".join(("203", "0", "113", "78")),
+    },
+).status_code
+sentry_sdk.flush()
+print(json.dumps({"status": status, "items": items}))
+"""
+
+
+def marker(name: str) -> str:
+    return "-".join((name, "marker", "value"))
+
 
 def run(script: str) -> Any:
     environment = {**os.environ, "TESTING": "true"}
@@ -327,3 +396,51 @@ def test_no_trace_header_goes_out_through_a_client_sentry_still_patches() -> Non
 
     assert "host" in received
     assert not {"sentry-trace", "baggage"} & set(received)
+
+
+def test_log_records_never_reach_sentry_logs() -> None:
+    """sentry-sdk 3 ships every record at LoggingIntegration's `level` to Sentry
+    Logs with its arguments and `extra`, and neither `before_send` nor
+    `before_breadcrumb` sees them, so the scrubbing would not apply."""
+    outcome = run(LOG_RECORDS)
+
+    types = [item_type for item_type, _ in outcome["items"]]
+    assert "event" in types
+    assert "log" not in types
+    [event] = outcome["events"]
+    crumbs = [crumb["message"] for crumb in event["breadcrumbs"]["values"]]
+    assert "signed in info-marker" in crumbs
+    assert "refused warning-marker" in crumbs
+
+
+def test_every_data_collection_setting_reaches_the_client() -> None:
+    """The SDK ignores a key of `data_collection` it does not know, so a
+    misspelt one would collect that category with nothing failing."""
+    outcome = run(RESOLVED_DATA_COLLECTION)
+
+    for key, requested in outcome["requested"].items():
+        assert key in outcome["resolved"], key
+        assert outcome["resolved"][key] == requested, key
+
+
+def test_a_failing_request_sends_none_of_its_secrets() -> None:
+    """A request's body, query, credentials, cookies, client IP and the locals
+    of the failing frame hold phone numbers, OTP codes and passwords; the SDK's
+    own denylist matches neither a cookie named `pref`, a query parameter named
+    `phone` nor a proxy header."""
+    outcome = run(FAILING_REQUEST)
+
+    assert outcome["status"] == 500
+    sent = json.dumps(outcome["items"])
+    assert "failed after" in sent
+    for secret in (
+        *(
+            marker(name)
+            for name in ("frame", "query", "password", "otp", "authorization", "cookie")
+        ),
+        ".".join(("203", "0", "113", "77")),
+        ".".join(("203", "0", "113", "78")),
+        "REMOTE_ADDR",
+        "ip_address",
+    ):
+        assert secret not in sent, secret

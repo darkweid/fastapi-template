@@ -27,14 +27,20 @@ BeforeSend = Callable[[Event, Hint], Event | None]
 BeforeSendSpan = Callable[[SpanJSON, Hint], SpanJSON | None]
 
 # The SDK collects user info, frame locals, HTTP bodies, cookies, query
-# values and task arguments by default. Locals and bodies carry phone
-# numbers, OTP codes and passwords, cookies the refresh token, task
-# arguments email addresses, and the scrubber matches key names only.
+# values, headers and task arguments by default. Locals, bodies and query
+# values carry phone numbers, OTP codes and passwords, cookies the refresh
+# token, task arguments email addresses, proxy headers the client IP, and the
+# scrubber matches key names only. An unknown key here is ignored silently.
 DATA_COLLECTION: DataCollectionUserOptions = {
     "user_info": False,
     "stack_frame_variables": False,
     "http_bodies": [],
     "cookies": {"mode": "off"},
+    "url_query_params": {"mode": "off"},
+    # Added to the SDK's own denylist, which already drops Authorization.
+    "http_headers": {
+        "request": {"mode": "denylist", "terms": ["forwarded", "real-ip"]}
+    },
     "database_query_data": False,
     "queues": False,
     "gen_ai": {"inputs": False, "outputs": False},
@@ -145,9 +151,14 @@ def init_sentry(
         data_collection=DATA_COLLECTION,
         max_request_body_size="never",
         integrations=[
+            # `level` sends every record at or above it to Sentry Logs with its
+            # arguments and `extra`, past `before_send` and `before_breadcrumb`:
+            # logs ship from stdout, never to Sentry. INFO and up stay scrubbed
+            # breadcrumbs, and only CRITICAL and up become events.
             LoggingIntegration(
-                level=logging.INFO,  # breadcrumbs from INFO and up
-                event_level=logging.CRITICAL,  # only CRITICAL+ logs become Sentry events; lower levels require explicit capture
+                level=None,
+                breadcrumb_level=logging.INFO,
+                event_level=logging.CRITICAL,
             ),
             # No status code is a failure by itself: the exception handlers and
             # middlewares report what is one. The default would file an event

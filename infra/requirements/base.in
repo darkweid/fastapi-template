@@ -16,7 +16,7 @@ pydantic-settings
 pyjwt
 python-multipart>=0.0.32
 redis
-sentry-sdk
+sentry-sdk>=3,<4  # a new major changes init options and what it collects
 sqlalchemy[asyncio]
 starlette>=1.10.0  # security: CVE-2026-48817/48818, PYSEC-2026-161/248/249
 taskiq
