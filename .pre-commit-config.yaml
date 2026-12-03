@@ -80,7 +80,7 @@ repos:
         args: [ --remove-unused-variables ]
 
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v2.4.0
+    rev: v2.4.1
     hooks:
       - id: mypy
         args: [
@@ -91,21 +91,21 @@ repos:
         exclude: ^(tests/|migrations/)
         additional_dependencies:
           - aiosmtplib==5.1.3
-          - fastapi==0.142.2
+          - fastapi==0.165.0
           - jinja2==3.1.6
-          - pydantic==2.13.5
-          - sqlalchemy==2.1.2
+          - pydantic==2.14.4
+          - sqlalchemy==2.1.9
           - taskiq==0.13.0
           - taskiq-redis==1.2.4
           - PyJWT==2.15.1
-          - sentry-sdk==2.71.0
-          - pydantic-settings==2.15.0
-          - redis==8.1.0
-          - pytest==9.1.1
-          - alembic==1.20.0
+          - sentry-sdk==3.0.2
+          - pydantic-settings==2.16.3
+          - redis==8.2.0
+          - pytest==9.2.0
+          - alembic==1.20.1
           - argon2-cffi==25.1.0
-          - types-PyYAML==6.0.12.20260906
-          - types-requests==2.33.0.20260906
+          - types-PyYAML==6.0.12.20261122
+          - types-requests==2.33.0.20261030
           - types-ujson==5.10.0.20250822
 
   # Mirrors CI's `bandit -r src scripts migrations -q`: without it a B-finding

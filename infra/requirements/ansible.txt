@@ -11,7 +11,7 @@ ansible-core==2.22.0
     #   -r ansible.in
     #   ansible-compat
     #   ansible-lint
-ansible-lint==26.11.0
+ansible-lint==26.11.1
     # via -r ansible.in
 attrs==26.1.0
     # via
