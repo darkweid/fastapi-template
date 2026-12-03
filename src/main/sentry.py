@@ -1,6 +1,6 @@
 from collections.abc import Callable, Sequence
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import sentry_sdk
 from sentry_sdk.integrations import Integration
@@ -8,12 +8,15 @@ from sentry_sdk.integrations.aiohttp import AioHttpIntegration
 from sentry_sdk.integrations.fastapi import FastApiIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.integrations.starlette import StarletteIntegration
-from sentry_sdk.types import Breadcrumb, BreadcrumbHint, Event, Hint
+from sentry_sdk.types import Breadcrumb, BreadcrumbHint, Event, Hint, SpanJSON
 
 from loggers import get_logger
 from src.core.errors.describe import reportable
 from src.core.errors.log_scrubbing import logged_stand_in
 from src.main.config import config
+
+if TYPE_CHECKING:
+    from sentry_sdk._types import DataCollectionUserOptions
 
 logger = get_logger(__name__)
 
@@ -21,6 +24,22 @@ _sentry_initialized = False
 
 
 BeforeSend = Callable[[Event, Hint], Event | None]
+BeforeSendSpan = Callable[[SpanJSON, Hint], SpanJSON | None]
+
+# The SDK collects user info, frame locals, HTTP bodies, cookies, query
+# values and task arguments by default. Locals and bodies carry phone
+# numbers, OTP codes and passwords, cookies the refresh token, task
+# arguments email addresses, and the scrubber matches key names only.
+DATA_COLLECTION: DataCollectionUserOptions = {
+    "user_info": False,
+    "stack_frame_variables": False,
+    "http_bodies": [],
+    "cookies": {"mode": "off"},
+    "database_query_data": False,
+    "queues": False,
+    "gen_ai": {"inputs": False, "outputs": False},
+    "mcp": {"inputs": False, "outputs": False},
+}
 
 
 def _scrub_event(event: Event, hint: Hint) -> None:
@@ -91,7 +110,7 @@ def init_sentry(
     *,
     disabled_integrations: Sequence[Integration] = (),
     before_send: BeforeSend | None = None,
-    before_send_transaction: BeforeSend | None = None,
+    before_send_span: BeforeSendSpan | None = None,
 ) -> None:
     """
     Initialize the Sentry client once using environment variables.
@@ -99,10 +118,11 @@ def init_sentry(
     Call it before the application is built: the Starlette and FastAPI
     integrations patch classes the middleware stack and the routes are made of.
 
-    `disabled_integrations`, `before_send` and `before_send_transaction` are
+    `disabled_integrations`, `before_send` and `before_send_span` are
     for a process whose requests carry what no event may hold: the first
     turns off more integrations Sentry would enable by itself, the other two edit
-    every error and every transaction before it leaves. An error is scrubbed
+    every error and every span before it leaves (a span can be edited, never
+    dropped). An error is scrubbed
     after `before_send`, with or without one.
     """
     global _sentry_initialized
@@ -122,10 +142,7 @@ def init_sentry(
         dsn=config.sentry.SENTRY_DSN,
         environment=config.sentry.SENTRY_ENV,
         release=config.app.VERSION,
-        # Frame locals and request bodies carry phone numbers, OTP codes and
-        # passwords, and the default scrubber only matches exact key names at
-        # the top level. send_default_pii does not cover either of them.
-        include_local_variables=False,
+        data_collection=DATA_COLLECTION,
         max_request_body_size="never",
         integrations=[
             LoggingIntegration(
@@ -145,7 +162,7 @@ def init_sentry(
         trace_propagation_targets=[],
         before_send=_scrubbing(before_send),
         before_breadcrumb=_scrub_breadcrumb,
-        before_send_transaction=before_send_transaction,
+        before_send_span=before_send_span,
     )
     _sentry_initialized = True
     logger.info("Sentry initialized.")

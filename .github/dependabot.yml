@@ -13,13 +13,6 @@ updates:
       prefix: "Chore:"
       prefix-development: "Chore:"
       include: "scope"
-    # sentry-sdk 3 changes what events carry by default (data_collection) and
-    # drops before_send_transaction; base.in pins it below 3 until
-    # src/main/sentry.py moves over, and this keeps the group PR mergeable.
-    ignore:
-      - dependency-name: "sentry-sdk"
-        update-types:
-          - "version-update:semver-major"
     groups:
       python-dependencies:
         patterns:

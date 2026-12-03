@@ -76,8 +76,9 @@ def test_init_sentry_initializes_once(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_init_sentry_sends_no_frame_locals_or_request_bodies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Locals and bodies of a failing request hold OTP codes and passwords that
-    the key-name scrubber misses, and send_default_pii=False does not drop them."""
+    """Locals, bodies, cookies and task arguments hold OTP codes, passwords,
+    tokens and addresses that the key-name scrubber misses, and sentry-sdk 3
+    collects them unless data_collection turns each one off."""
     init_mock = MagicMock()
     monkeypatch.setattr(sentry_module.sentry_sdk, "init", init_mock)
     monkeypatch.setattr(config.app, "DEBUG", False)
@@ -88,9 +89,14 @@ def test_init_sentry_sends_no_frame_locals_or_request_bodies(
     sentry_module.init_sentry()
 
     kwargs = init_mock.call_args.kwargs
-    assert kwargs["include_local_variables"] is False
+    collection = kwargs["data_collection"]
+    assert collection["user_info"] is False
+    assert collection["stack_frame_variables"] is False
+    assert collection["http_bodies"] == []
+    assert collection["cookies"] == {"mode": "off"}
+    assert collection["database_query_data"] is False
+    assert collection["queues"] is False
     assert kwargs["max_request_body_size"] == "never"
-    assert kwargs.get("send_default_pii", False) is False
 
 
 def test_init_sentry_passes_the_privacy_options(
@@ -106,12 +112,12 @@ def test_init_sentry_passes_the_privacy_options(
     monkeypatch.setattr(config.sentry, "SENTRY_DSN", "http://example.com")
     disabled = AioHttpIntegration()
     before_send = MagicMock()
-    before_send_transaction = MagicMock()
+    before_send_span = MagicMock()
 
     sentry_module.init_sentry(
         disabled_integrations=(disabled,),
         before_send=before_send,
-        before_send_transaction=before_send_transaction,
+        before_send_span=before_send_span,
     )
 
     kwargs = init_mock.call_args.kwargs
@@ -122,7 +128,7 @@ def test_init_sentry_passes_the_privacy_options(
     hint: Hint = {}
     assert kwargs["before_send"](event, hint) is before_send.return_value
     before_send.assert_called_once_with(event, hint)
-    assert kwargs["before_send_transaction"] is before_send_transaction
+    assert kwargs["before_send_span"] is before_send_span
 
 
 def test_init_sentry_disables_only_the_aiohttp_integration_by_default(
@@ -142,7 +148,7 @@ def test_init_sentry_disables_only_the_aiohttp_integration_by_default(
     assert isinstance(disabled, AioHttpIntegration)
     event: Event = {"message": "text"}
     assert kwargs["before_send"](event, {}) is event
-    assert kwargs["before_send_transaction"] is None
+    assert kwargs["before_send_span"] is None
 
 
 ECHOING = DBAPIError("SELECT 1", None, ValueError("secret@example.com"))
