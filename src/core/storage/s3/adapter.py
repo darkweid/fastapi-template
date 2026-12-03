@@ -1,8 +1,10 @@
 import asyncio
 from collections.abc import AsyncIterator
 import math
+import re
 from types import TracebackType
 from typing import Any, Self
+from urllib.parse import quote
 
 import aioboto3
 from botocore.config import Config
@@ -29,6 +31,20 @@ MAX_LIST_PAGE_SIZE = 1000
 # in and the 35s of stop_grace_period.
 ABORT_TIMEOUT_SECONDS = 5
 logger = get_logger(__name__)
+
+
+_UNSAFE_FILENAME_CHARS = re.compile(r'[^\x20-\x7e]|["\\;]')
+
+
+def _attachment_disposition(download_name: str) -> str:
+    """RFC 6266 header: an ASCII fallback plus the exact UTF-8 name (RFC 5987).
+
+    Non-ASCII, control characters, quotes, backslashes and semicolons never
+    reach the header raw; `filename*` carries them percent-encoded.
+    """
+    fallback = _UNSAFE_FILENAME_CHARS.sub("_", download_name)
+    encoded = quote(download_name, safe="")
+    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
 
 
 class S3Adapter(S3ClientProtocol):
@@ -476,13 +492,25 @@ class S3Adapter(S3ClientProtocol):
         *,
         expires_in: int | None = None,
         bucket: str | None = None,
+        download_name: str | None = None,
     ) -> str:
+        """Signed GET link; `download_name` is the file name the browser or app
+        saves the object under, without rewriting the object.
+
+        The caller passes a file name, not a path, and bounds its length.
+        """
+        extra_params = (
+            {"ResponseContentDisposition": _attachment_disposition(download_name)}
+            if download_name
+            else None
+        )
         return await self._generate_presigned_url(
             key=key,
             bucket=bucket,
             expires_in=expires_in,
             method="get_object",
             content_type=None,
+            extra_params=extra_params,
         )
 
     async def generate_presigned_put_url(
@@ -509,6 +537,7 @@ class S3Adapter(S3ClientProtocol):
         expires_in: int | None,
         method: str,
         content_type: str | None,
+        extra_params: dict[str, str] | None = None,
     ) -> str:
         client = self._ensure_client()
         if "://" in key or key.startswith("http"):
@@ -518,6 +547,8 @@ class S3Adapter(S3ClientProtocol):
         params = {"Bucket": self._get_bucket(bucket), "Key": key}
         if content_type:
             params["ContentType"] = content_type
+        if extra_params:
+            params.update(extra_params)
         ttl = expires_in or self._default_presign_ttl
 
         url_or_coro = client.generate_presigned_url(

@@ -341,6 +341,77 @@ async def test_generate_presigned_put_url_includes_content_type(
     assert kwargs["Params"]["ContentType"] == "image/png"
 
 
+@pytest.mark.asyncio
+async def test_generate_presigned_get_url_omits_disposition_without_download_name(
+    s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
+) -> None:
+    adapter, client, _ = s3_mocks
+    client.generate_presigned_url = Mock(return_value="http://presigned")
+
+    async with adapter:
+        await adapter.generate_presigned_get_url("key2")
+
+    _, kwargs = client.generate_presigned_url.call_args
+    assert "ResponseContentDisposition" not in kwargs["Params"]
+
+
+@pytest.mark.asyncio
+async def test_generate_presigned_get_url_encodes_cyrillic_download_name(
+    s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
+) -> None:
+    adapter, client, _ = s3_mocks
+    client.generate_presigned_url = Mock(return_value="http://presigned")
+
+    async with adapter:
+        await adapter.generate_presigned_get_url(
+            "key2", download_name="Клиенты отчёт.csv"
+        )
+
+    _, kwargs = client.generate_presigned_url.call_args
+    assert kwargs["Params"]["ResponseContentDisposition"] == (
+        'attachment; filename="_______ _____.csv"; '
+        "filename*=UTF-8''%D0%9A%D0%BB%D0%B8%D0%B5%D0%BD%D1%82%D1%8B"
+        "%20%D0%BE%D1%82%D1%87%D1%91%D1%82.csv"
+    )
+
+
+@pytest.mark.asyncio
+async def test_generate_presigned_get_url_download_name_cannot_break_header(
+    s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
+) -> None:
+    """A hostile name must not close the quoted string or inject a header line."""
+    adapter, client, _ = s3_mocks
+    client.generate_presigned_url = Mock(return_value="http://presigned")
+
+    async with adapter:
+        await adapter.generate_presigned_get_url(
+            "key2", download_name='a"b\\c;d\r\nX-Evil: 1.csv'
+        )
+
+    _, kwargs = client.generate_presigned_url.call_args
+    header = kwargs["Params"]["ResponseContentDisposition"]
+    assert header == (
+        'attachment; filename="a_b_c_d__X-Evil: 1.csv"; '
+        "filename*=UTF-8''a%22b%5Cc%3Bd%0D%0AX-Evil%3A%201.csv"
+    )
+    assert "\r" not in header
+    assert "\n" not in header
+
+
+@pytest.mark.asyncio
+async def test_generate_presigned_put_url_ignores_disposition(
+    s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
+) -> None:
+    adapter, client, _ = s3_mocks
+    client.generate_presigned_url = Mock(return_value="http://presigned")
+
+    async with adapter:
+        await adapter.generate_presigned_put_url("key2")
+
+    _, kwargs = client.generate_presigned_url.call_args
+    assert kwargs["Params"] == {"Bucket": "bucket", "Key": "key2"}
+
+
 def test_addressing_style_default_for_endpoint() -> None:
     adapter = S3Adapter(
         bucket="bucket",
