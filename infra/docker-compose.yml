@@ -20,7 +20,7 @@ services:
     build:
       context: ..
       dockerfile: infra/postgres/Dockerfile
-    image: template-postgres:18
+    image: template-postgres:19
     restart: always
     # pgBackRest's async archiver outlives the archive command. Under PID 1 the
     # postmaster would read its nonzero exit as a crashed child and restart the
@@ -46,7 +46,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_DB: ${POSTGRES_DB}
-      PGDATA: /var/lib/postgresql/18/main
+      PGDATA: /var/lib/postgresql/19/main
       # Read by pgbackrest-archive-push, which postgresql.conf's archive_command
       # runs; with backups off it returns success without contacting anything.
       BACKUP_ENABLED: ${BACKUP_ENABLED:-false}
@@ -76,7 +76,7 @@ services:
   # `--profile backup`, which deploy.sh adds while BACKUP_ENABLED is on.
   backup:
     container_name: template-backup
-    image: template-postgres:18
+    image: template-postgres:19
     # The image is built for postgres and exists only locally; without this a
     # pull asks Docker Hub for it and fails with "pull access denied".
     pull_policy: never

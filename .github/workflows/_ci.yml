@@ -450,10 +450,11 @@ jobs:
     # (infra/docker-compose.test.yml); here service containers are simpler, because
     # GitHub already health-gates them before the steps run.
     # Stock image, not infra/postgres/Dockerfile: the custom config it bakes in is not
-    # what the suite tests. Keep the tag in step with that Dockerfile's base image.
+    # what the suite tests. Keep the tag in step with that Dockerfile's base image
+    # (tests/unit/test_postgres_image_pins.py).
     services:
       postgres:
-        image: postgres:18-bookworm
+        image: postgres:19-bookworm
         env:
           POSTGRES_USER: test
           POSTGRES_PASSWORD: test
