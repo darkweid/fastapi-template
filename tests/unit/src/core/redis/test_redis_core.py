@@ -1,5 +1,7 @@
 from unittest.mock import AsyncMock
 
+import pytest
+from redis.asyncio.connection import SSLConnection, UnixDomainSocketConnection
 from redis.exceptions import ConnectionError
 
 from src.core.redis.core import create_redis_client
@@ -21,11 +23,46 @@ async def test_a_failed_health_check_reconnects_instead_of_raising() -> None:
         connection = client.connection_pool.make_connection()
         connection.next_health_check = 0
         connection._send_ping = AsyncMock(  # type: ignore[method-assign]
-            side_effect=[ConnectionError("Connection lost"), None]
+            side_effect=ConnectionError("Connection lost")
         )
+        connection.connect = AsyncMock()  # type: ignore[method-assign]
 
         await connection.check_health()
 
-        assert connection._send_ping.await_count == 2
+        connection.connect.assert_awaited_once()
     finally:
         await client.aclose()
+
+
+async def test_a_command_whose_reply_is_lost_is_not_replayed() -> None:
+    """Redis may have run the command before the connection dropped, and an
+    INCR replayed on a fresh connection counts twice."""
+    client = create_redis_client("redis://localhost:6379/0")
+    pool = client.connection_pool
+    connection = pool.make_connection()
+    connection.send_packed_command = AsyncMock()  # type: ignore[method-assign]
+    connection.read_response = AsyncMock(  # type: ignore[method-assign]
+        side_effect=ConnectionError("Connection lost")
+    )
+    pool.get_connection = AsyncMock(return_value=connection)  # type: ignore[method-assign]
+    pool.release = AsyncMock()  # type: ignore[method-assign]
+    try:
+        with pytest.raises(ConnectionError):
+            await client.incr("login:failures")
+
+        connection.send_packed_command.assert_awaited_once()
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.parametrize(
+    ("url", "transport"),
+    [
+        ("rediss://localhost:6379/0", SSLConnection),
+        ("unix:///var/run/redis.sock", UnixDomainSocketConnection),
+    ],
+)
+def test_the_url_scheme_keeps_its_transport(url: str, transport: type) -> None:
+    client = create_redis_client(url)
+
+    assert issubclass(client.connection_pool.connection_class, transport)
