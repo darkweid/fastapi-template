@@ -84,7 +84,7 @@ execnet==2.1.2
     # via pytest-xdist
 fastapi==0.165.0
     # via -r base.in
-filelock==4.2.12
+filelock==4.3.0
     # via
     #   python-discovery
     #   virtualenv
