@@ -17,7 +17,9 @@ class RetryPolicy:
     a non-idempotent method only with `allow_non_idempotent`, meant for an API
     that deduplicates by an idempotency key. A `Retry-After` longer than
     `max_retry_after_seconds` ends the retries and hands the answer back.
-    No retry starts if it would end past `max_elapsed_seconds`.
+    No retry starts once elapsed time plus the backoff exceeds
+    `max_elapsed_seconds`; the attempt it starts may run its full timeout past
+    it, so the worst case is the cap plus one attempt's timeout.
     """
 
     max_attempts: int = 3
