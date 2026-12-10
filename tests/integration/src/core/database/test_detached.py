@@ -19,6 +19,7 @@ from sqlalchemy.orm import (
     relationship,
     selectinload,
 )
+from sqlalchemy.orm.attributes import instance_state
 
 from src.core.database.detached import detached_read
 from tests.integration.conftest import ScratchDatabase
@@ -46,6 +47,7 @@ class Shelf(GraphBase):
     books_by_title: Mapped[dict[str, Book]] = relationship(
         collection_class=attribute_keyed_dict("title"), lazy="raise", viewonly=True
     )
+    unloaded_books: Mapped[list[Book]] = relationship(lazy="raise", viewonly=True)
 
 
 class Book(GraphBase):
@@ -113,6 +115,20 @@ async def test_detached_graph_stays_readable_after_a_top_level_rollback(
         assert {
             title: book.author.name for title, book in shelf.books_by_title.items()
         } == {"First": "Author", "Second": "Author"}
+
+
+async def test_detach_never_lazy_loads_a_relationship_left_unloaded(
+    engine: AsyncEngine,
+) -> None:
+    """Reading an unloaded relationship through `getattr` would lazy-load, and
+    here it raises; the walk must use only the state that is already loaded."""
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        async with detached_read(session) as read:
+            shelf = await _load_shelf(session)
+            assert "unloaded_books" not in instance_state(shelf).dict
+            read.detach(shelf)
+
+        assert "unloaded_books" not in instance_state(shelf).dict
 
 
 async def test_leaves_a_transaction_it_did_not_open(engine: AsyncEngine) -> None:
