@@ -348,6 +348,11 @@ def test_the_containers_a_deploy_replaces_log_to_the_journal() -> None:
     for name in on_journal:
         # rsyslog drops lines by this prefix (infra/ansible, base role).
         assert services[name]["logging"]["options"]["tag"] == "docker/{{.Name}}"
+        # journalctl COM_DOCKER_COMPOSE_SERVICE=app finds a scaled app's containers.
+        assert (
+            services[name]["logging"]["options"]["labels"]
+            == "com.docker.compose.service"
+        )
 
 
 class _OverrideLoader(yaml.SafeLoader):

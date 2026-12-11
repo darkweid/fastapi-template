@@ -188,22 +188,27 @@ make clean            # remove stack + volumes/images/orphans
 
 ## Logs on a Server
 `app`, `worker` and `scheduler` log to the host journal (`logging: journald` in
-`infra/docker-compose.yml`, tag `docker/<container>`), so the logs of a container a
+`infra/docker-compose.yml`, tag `docker/<container>`, field `COM_DOCKER_COMPOSE_SERVICE`
+from the compose service label), so the logs of a container a
 deploy replaced stay readable; `make logs` and `docker logs` read a container while
 it exists. The other services keep Docker's default driver (`local`, rotated, set by
-`infra/ansible`). On the server, as `ops` with sudo:
+`infra/ansible`). On the server, as `ops` with sudo (or a member of `systemd-journal` or
+`adm` without it):
 
 ```bash
-sudo journalctl CONTAINER_NAME=fastapi-template-app-1 --since "2 hours ago"
-sudo journalctl -t docker/template-worker --since today -f
-sudo journalctl -t docker/template-scheduler -p err --since "2026-01-10 14:00" --until "2026-01-10 15:00"
-sudo journalctl -o json CONTAINER_NAME=template-worker -n 1   # every field
+sudo journalctl COM_DOCKER_COMPOSE_SERVICE=app --since "2 hours ago"   # every app container, before and after a roll
+sudo journalctl COM_DOCKER_COMPOSE_SERVICE=worker --since today -f
+sudo journalctl COM_DOCKER_COMPOSE_SERVICE=scheduler -p err --since "2026-01-10 14:00" --until "2026-01-10 15:00"
+sudo journalctl CONTAINER_NAME=fastapi-template-app-2 -n 50          # one container
+sudo journalctl -o json COM_DOCKER_COMPOSE_SERVICE=worker -n 1        # every field
 sudo journalctl --disk-usage
 ```
 
 Retention is set by the `base` role (`/etc/systemd/journald.conf.d/60-size.conf`):
 `base_journald_max_use` (2G) and `base_journald_max_retention` (30day), whichever comes
-first. Size the cap from the real volume a week after launch: `journalctl
+first. Every container line reaches journald through `docker.service` and shares its
+rate limit, raised to `base_journald_rate_limit_burst` (50000) lines per 30 s from the
+default 10000, which drops lines in a traceback storm. Size the cap from the real volume a week after launch: `journalctl
 CONTAINER_NAME=<name> --since -1d | wc -c` per container, about four times that on
 disk. `/etc/rsyslog.d/10-docker-containers.conf` keeps these lines out of
 `/var/log/syslog`. Local development drops the driver

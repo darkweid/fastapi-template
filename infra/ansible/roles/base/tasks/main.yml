@@ -79,6 +79,8 @@
 # the journal outlives the containers a deploy replaces. The oldest day goes first,
 # whichever limit it reaches; MaxFileSec rotates daily so the age limit removes one
 # day at a time.
+# Every container line arrives through docker.service and shares its rate limit;
+# the default 10000 per 30 s drops lines in a traceback storm.
 - name: Cap the journal
   ansible.builtin.copy:
     dest: /etc/systemd/journald.conf.d/60-size.conf
@@ -88,14 +90,17 @@
       SystemMaxUse={{ base_journald_max_use }}
       MaxRetentionSec={{ base_journald_max_retention }}
       MaxFileSec=1day
+      RateLimitIntervalSec=30s
+      RateLimitBurst={{ base_journald_rate_limit_burst }}
     owner: root
     group: root
     mode: "0644"
   notify: Restart journald
 
+# A release without rsyslog may still ship /etc/rsyslog.d from another package.
 - name: Check for rsyslog
   ansible.builtin.stat:
-    path: /etc/rsyslog.d
+    path: /usr/sbin/rsyslogd
   register: base_rsyslog
 
 # journald forwards every line to rsyslog, which would write the container logs

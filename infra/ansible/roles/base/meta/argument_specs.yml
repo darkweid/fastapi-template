@@ -22,6 +22,9 @@ argument_specs:
       base_journald_max_retention:
         type: str
         default: 30day
+      base_journald_rate_limit_burst:
+        type: int
+        default: 50000
   assert_os:
     short_description: Refuse an unsupported operating system
     options:

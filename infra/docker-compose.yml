@@ -5,13 +5,16 @@ name: fastapi-template
 
 # The deploy replaces the app, worker and scheduler containers, and a log driver's
 # files go with the container they belong to. The host journal keeps these logs past
-# that (infra/ansible caps it, see README "Logs"). The tag's "docker/" prefix is the
-# syslog program name that rsyslog filters on, so the lines are not copied into
-# /var/log/syslog; journalctl -t docker/<container> reads one container.
+# that (retention: infra/ansible, base role; reading: "Logs on a Server" in
+# docs/readme/infra.md). rsyslog drops lines whose tag starts with "docker/", so they
+# are not copied into /var/log/syslog. The compose service label becomes the journal
+# field COM_DOCKER_COMPOSE_SERVICE, which names the app whatever its scaled container
+# is called.
 x-journald: &journald
   driver: journald
   options:
     tag: "docker/{{.Name}}"
+    labels: com.docker.compose.service
 
 services:
   # APP_IMAGE lets a deploy run the image CI pushed to the registry instead of
