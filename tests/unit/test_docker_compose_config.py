@@ -333,3 +333,45 @@ def test_postgres_runs_under_an_init_wherever_it_is_started() -> None:
     for name in ("docker-compose.yml", "docker-compose.test.yml"):
         text = (PROJECT_ROOT / "infra" / name).read_text(encoding="utf-8")
         assert yaml.safe_load(text)["services"]["postgres"]["init"] is True, name
+
+
+def test_the_containers_a_deploy_replaces_log_to_the_journal() -> None:
+    """A log driver's files go with the container: the logs of an app container a
+    deploy replaced, the one that failed included, were gone with it."""
+    services = _compose()["services"]
+    on_journal = {
+        name
+        for name, service in services.items()
+        if service.get("logging", {}).get("driver") == "journald"
+    }
+    assert on_journal == {"app", "worker", "scheduler"}
+    for name in on_journal:
+        # rsyslog drops lines by this prefix (infra/ansible, base role).
+        assert services[name]["logging"]["options"]["tag"] == "docker/{{.Name}}"
+        # journalctl COM_DOCKER_COMPOSE_SERVICE=app finds a scaled app's containers.
+        assert (
+            services[name]["logging"]["options"]["labels"]
+            == "com.docker.compose.service"
+        )
+
+
+class _OverrideLoader(yaml.SafeLoader):
+    """Reads compose's `!reset` and `!override` tags."""
+
+
+_OverrideLoader.add_constructor("!reset", lambda loader, node: None)
+_OverrideLoader.add_constructor(
+    "!override", lambda loader, node: loader.construct_sequence(node)
+)
+
+
+def test_the_dev_override_drops_the_journald_driver() -> None:
+    """Docker Desktop has no journald: a container with that driver does not start."""
+    text = (PROJECT_ROOT / "infra/docker-compose.override.yml").read_text(
+        encoding="utf-8"
+    )
+    override = yaml.load(text, Loader=_OverrideLoader)["services"]  # nosec B506
+    for name, service in _compose()["services"].items():
+        if "logging" in service:
+            assert "logging" in override[name]
+            assert override[name]["logging"] is None

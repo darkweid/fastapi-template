@@ -25,7 +25,8 @@ What a provisioned server has:
 - Docker CE from Docker's repository (key shipped in `roles/docker/files`),
   `local` log driver with rotation, `live-restore`.
 - Security updates installed by `unattended-upgrades`, never an automatic reboot;
-  swap, UTC, a capped journal.
+  swap, UTC, a journal kept 30 days or 2G (the app containers log there), with
+  container lines kept out of `/var/log/syslog`.
 
 ## Prerequisites
 

@@ -13,4 +13,6 @@ base_packages:
 # providers give a swap partition.
 base_swap_size_mb: 2048
 base_swap_file: /swapfile
-base_journald_max_use: 500M
+base_journald_max_use: 2G
+base_journald_max_retention: 30day
+base_journald_rate_limit_burst: 50000

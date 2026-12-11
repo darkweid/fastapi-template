@@ -2,6 +2,20 @@
 # It includes web application, database, cache, task queue, and monitoring services
 
 name: fastapi-template
+
+# The deploy replaces the app, worker and scheduler containers, and a log driver's
+# files go with the container they belong to. The host journal keeps these logs past
+# that (retention: infra/ansible, base role; reading: "Logs on a Server" in
+# docs/readme/infra.md). rsyslog drops lines whose tag starts with "docker/", so they
+# are not copied into /var/log/syslog. The compose service label becomes the journal
+# field COM_DOCKER_COMPOSE_SERVICE, which names the app whatever its scaled container
+# is called.
+x-journald: &journald
+  driver: journald
+  options:
+    tag: "docker/{{.Name}}"
+    labels: com.docker.compose.service
+
 services:
   # APP_IMAGE lets a deploy run the image CI pushed to the registry instead of
   # building on the box (infra/deploy/deploy.sh, BUILD=0). Unset, every service
@@ -119,6 +133,7 @@ services:
     environment:
       WEB_CONCURRENCY: "4"
     restart: unless-stopped
+    logging: *journald
     stop_grace_period: 35s
     healthcheck:
       # /live/ touches no dependency: a Postgres or Redis outage must not make
@@ -154,6 +169,7 @@ services:
     # holds its own pools: a resource profile's max_connections counts them.
     command: taskiq worker taskiq_worker.app:broker --workers 2 --receiver taskiq_worker.receiver:IdempotencyReceiver --max-async-tasks 20
     restart: unless-stopped
+    logging: *journald
     stop_grace_period: 35s
     healthcheck:
       # No HTTP surface here, so the check asserts what the worker actually
@@ -186,6 +202,7 @@ services:
     env_file: ../.env
     command: taskiq scheduler taskiq_worker.scheduler:scheduler
     restart: unless-stopped
+    logging: *journald
     healthcheck:
       # A Redis ping would stay green while the scheduler loop fires nothing: the
       # check asserts the heartbeat the loop itself writes every minute

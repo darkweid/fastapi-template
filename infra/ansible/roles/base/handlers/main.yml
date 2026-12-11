@@ -3,3 +3,8 @@
   ansible.builtin.systemd_service:
     name: systemd-journald
     state: restarted
+
+- name: Restart rsyslog
+  ansible.builtin.systemd_service:
+    name: rsyslog
+    state: restarted
