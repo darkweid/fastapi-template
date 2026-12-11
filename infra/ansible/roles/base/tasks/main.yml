@@ -75,16 +75,41 @@
     group: root
     mode: "0755"
 
+# The app containers log here (the journald driver in infra/docker-compose.yml), so
+# the journal outlives the containers a deploy replaces. The oldest day goes first,
+# whichever limit it reaches; MaxFileSec rotates daily so the age limit removes one
+# day at a time.
 - name: Cap the journal
   ansible.builtin.copy:
     dest: /etc/systemd/journald.conf.d/60-size.conf
     content: |
       [Journal]
+      Storage=persistent
       SystemMaxUse={{ base_journald_max_use }}
+      MaxRetentionSec={{ base_journald_max_retention }}
+      MaxFileSec=1day
     owner: root
     group: root
     mode: "0644"
   notify: Restart journald
+
+- name: Check for rsyslog
+  ansible.builtin.stat:
+    path: /etc/rsyslog.d
+  register: base_rsyslog
+
+# journald forwards every line to rsyslog, which would write the container logs
+# into /var/log/syslog a second time, outside the journal's cap.
+- name: Keep container logs out of /var/log/syslog
+  ansible.builtin.copy:
+    dest: /etc/rsyslog.d/10-docker-containers.conf
+    content: |
+      if $syslogtag startswith "docker/" then stop
+    owner: root
+    group: root
+    mode: "0644"
+  when: base_rsyslog.stat.exists
+  notify: Restart rsyslog
 
 - name: Manage swap
   ansible.builtin.import_tasks: swap.yml

@@ -18,7 +18,10 @@ argument_specs:
         default: /swapfile
       base_journald_max_use:
         type: str
-        default: 500M
+        default: 2G
+      base_journald_max_retention:
+        type: str
+        default: 30day
   assert_os:
     short_description: Refuse an unsupported operating system
     options:

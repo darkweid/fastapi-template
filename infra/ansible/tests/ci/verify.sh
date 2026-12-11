@@ -35,7 +35,11 @@ grep -q '^/swapfile none swap sw' /etc/fstab || fail "/swapfile is not in fstab"
 [ "$(sysctl -n vm.swappiness)" = "10" ] || fail "vm.swappiness is not 10"
 [ "$(timedatectl show --property=Timezone --value)" = "UTC" ] || fail "timezone is not UTC"
 [ "$(timedatectl show --property=NTP --value)" = "yes" ] || fail "NTP is off"
-grep -qx 'SystemMaxUse=500M' /etc/systemd/journald.conf.d/60-size.conf || fail "journald has no size cap"
+grep -qx 'SystemMaxUse=2G' /etc/systemd/journald.conf.d/60-size.conf || fail "journald has no size cap"
+grep -qx 'MaxRetentionSec=30day' /etc/systemd/journald.conf.d/60-size.conf || fail "journald has no age limit"
+if [ -d /etc/rsyslog.d ]; then
+    grep -q 'startswith "docker/" then stop' /etc/rsyslog.d/10-docker-containers.conf || fail "rsyslog copies container logs"
+fi
 grep -q 'Automatic-Reboot "false"' /etc/apt/apt.conf.d/52unattended-upgrades-local || fail "unattended-upgrades may reboot"
 grep -q 'Unattended-Upgrade "1"' /etc/apt/apt.conf.d/20auto-upgrades || fail "unattended-upgrades is off"
 if [ -d /etc/needrestart ]; then
