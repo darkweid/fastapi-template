@@ -1,11 +1,15 @@
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+import socket
 from typing import Annotated
 
-from fastapi import APIRouter, Body, FastAPI, UploadFile
+from fastapi import APIRouter, Body, FastAPI, UploadFile, routing
 import httpx2
 import pytest
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+import uvicorn
 
 from src.core import body_limit
 from src.core.body_limit import (
@@ -179,7 +183,6 @@ def _assert_busy(response: httpx2.Response) -> None:
     assert response.headers["Retry-After"] == "5"
 
 
-@pytest.mark.parametrize("streamed", [False, True])
 @pytest.mark.parametrize(
     ("size", "budget"),
     [
@@ -188,16 +191,14 @@ def _assert_busy(response: httpx2.Response) -> None:
     ],
 )
 async def test_the_bodies_in_flight_stay_within_the_budget(
-    size: int, budget: int, streamed: bool
+    size: int, budget: int
 ) -> None:
     gate = _Gate()
     fitting = budget // size
     body = b"x" * size
     async with _client(_limited(gate)) as client:
         requests = [
-            asyncio.create_task(
-                client.post("/", content=_chunks(body) if streamed else body)
-            )
+            asyncio.create_task(client.post("/", content=body))
             for _ in range(fitting + 2)
         ]
         await _settle()
@@ -224,6 +225,7 @@ async def test_large_bodies_and_uploads_hold_back_neither_small_ones_nor_each_ot
             asyncio.create_task(client.post("/", content=b"x" * SMALL_BODY_BYTES))
         )
         requests.append(asyncio.create_task(client.get("/")))
+        requests.append(asyncio.create_task(client.post("/")))
         requests += [
             asyncio.create_task(client.post("/file", files={"file": b"x"}))
             for _ in range(UPLOAD_SLOTS)
@@ -320,7 +322,7 @@ async def test_a_wait_cancelled_in_the_step_that_grants_it_loses_no_bytes() -> N
 
 
 async def _exchange(
-    app: ASGIApp, headers: dict[str, str], messages: list[Message]
+    app: ASGIApp, headers: dict[str, str], messages: list[Message], path: str = "/"
 ) -> list[Message]:
     """Drive the app with a client that goes silent after the messages."""
     sent: list[Message] = []
@@ -334,7 +336,13 @@ async def _exchange(
         sent.append(message)
 
     raw = [(name.encode(), value.encode()) for name, value in headers.items()]
-    scope = {"type": "http", "method": "POST", "path": "/", "headers": raw}
+    scope: Scope = {
+        "type": "http",
+        "method": "POST",
+        "path": path,
+        "query_string": b"",
+        "headers": raw,
+    }
     await app(scope, receive, send)
     return sent
 
@@ -367,6 +375,178 @@ async def test_a_cut_or_stalled_body_never_reaches_the_app(
     async with _client(limited) as client:
         after = await client.post("/", content=b"x" * BODY_BUDGET_BYTES)
     assert after.status_code == 204
+
+
+async def test_a_body_nothing_announces_is_capped() -> None:
+    """HTTP/2 allows a body with neither length header."""
+    messages: list[Message] = [
+        {"type": "http.request", "body": b"x" * BODY_MAX_BYTES, "more_body": True},
+        {"type": "http.request", "body": b"x", "more_body": False},
+    ]
+
+    with pytest.raises(StarletteHTTPException) as refused:
+        await _exchange(_limited(_Gate()), {}, messages)
+
+    assert refused.value.status_code == 413
+
+
+async def test_a_stalled_upload_answers_408_and_frees_its_slot(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(body_limit, "UPLOAD_READ_SECONDS", 0.01)
+    headers = {"content-type": "multipart/form-data; boundary=x"}
+    start: Message = {"type": "http.request", "body": b"--x", "more_body": True}
+
+    for _ in range(UPLOAD_SLOTS + 1):
+        sent = await _exchange(app, headers, [start], path="/items/1/file")
+        assert sent[0]["status"] == 408
+
+
+async def test_the_upload_deadline_ends_with_the_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A handler that streams its answer goes on waiting for the client to leave."""
+    monkeypatch.setattr(body_limit, "UPLOAD_READ_SECONDS", 0.01)
+    waited = asyncio.Event()
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        await receive()
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(receive(), 0.05)
+        waited.set()
+
+    body: Message = {"type": "http.request", "body": b"--x--", "more_body": False}
+    headers = {"content-type": "multipart/form-data; boundary=x"}
+    await _exchange(_limited(app), headers, [body], path="/file")
+
+    assert waited.is_set()
+
+
+@pytest.mark.parametrize("path", ["/", "/file"])
+async def test_work_after_the_answer_holds_no_share(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """A background task runs inside the app call, after the response."""
+    monkeypatch.setattr(body_limit, "WAIT_SECONDS", 0.01)
+    background = asyncio.Event()
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        await send({"type": "http.response.start", "status": 204, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+        await background.wait()
+
+    limited = _limited(app)
+    headers = {
+        "content-type": "multipart/form-data; boundary=x",
+        "content-length": str(BODY_BUDGET_BYTES),
+    }
+    body = {"type": "http.request", "body": b"x", "more_body": False}
+    requests = [
+        asyncio.create_task(_exchange(limited, headers, [dict(body)], path=path))
+        for _ in range(2 * UPLOAD_SLOTS)
+    ]
+    await asyncio.sleep(0.05)
+    background.set()
+    answers = await asyncio.gather(*requests)
+
+    assert [sent[0]["status"] for sent in answers] == [204] * len(requests)
+
+
+async def test_a_streamed_answer_holds_the_budget_only_until_it_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(body_limit, "WAIT_SECONDS", 0.01)
+    finish = asyncio.Event()
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"a", "more_body": True})
+        await finish.wait()
+        await send({"type": "http.response.body", "body": b"b"})
+
+    limited = _limited(app)
+    headers = {"content-length": str(BODY_BUDGET_BYTES)}
+    body = {"type": "http.request", "body": b"x", "more_body": False}
+    requests = [
+        asyncio.create_task(_exchange(limited, headers, [dict(body)])) for _ in range(3)
+    ]
+    await asyncio.sleep(0.05)
+    finish.set()
+    answers = await asyncio.gather(*requests)
+
+    assert [sent[0]["status"] for sent in answers] == [200] * 3
+    # Released once each: the budget is whole again, not larger.
+    assert limited._budget._free == BODY_BUDGET_BYTES  # noqa: SLF001
+
+
+@asynccontextmanager
+async def _served(app: ASGIApp) -> AsyncIterator[int]:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        # Clients that connect before the server has started wait in the backlog.
+        listener.listen()
+        server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_config=None))
+        serving = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            yield listener.getsockname()[1]
+        finally:
+            server.should_exit = True
+            await serving
+
+
+async def _raw_post(port: int, headers: str, body: bytes) -> bytes:
+    """The answer to a request whose sender stays connected and goes silent."""
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write(f"POST / HTTP/1.1\r\nHost: x\r\n{headers}\r\n\r\n".encode() + body)
+    try:
+        return await reader.readuntil(b"\r\n")
+    finally:
+        writer.close()
+
+
+async def test_a_chunked_body_is_not_judged_by_its_content_length(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The server follows the chunks and leaves the length in the headers."""
+    monkeypatch.setattr(body_limit, "READ_SECONDS", 0.2)
+    gate = _Gate()
+    gate.opened.set()
+    both = "Content-Length: 1\r\nTransfer-Encoding: chunked"
+    size = BODY_MAX_BYTES + 1
+    async with _served(_limited(gate)) as port:
+        over = await _raw_post(port, both, b"%x\r\n" % size + b"x" * size + b"\r\n")
+        cut = await _raw_post(port, both, b"2\r\n{}\r\n")
+        whole = await _raw_post(port, both, b"2\r\n{}\r\n0\r\n\r\n")
+
+    assert b" 413 " in over
+    assert b" 408 " in cut
+    assert b" 204 " in whole
+    assert gate.bodies == [b"{}"]
+
+
+async def test_stalled_lengthless_senders_are_charged_before_they_are_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(body_limit, "WAIT_SECONDS", 0.1)
+    monkeypatch.setattr(body_limit, "READ_SECONDS", 1.0)
+    gate = _Gate()
+    gate.opened.set()
+    chunk = b"10000\r\n" + b"x" * 0x10000 + b"\r\n"
+    async with _served(_limited(gate)) as port:
+        stalled = [
+            asyncio.create_task(
+                _raw_post(port, "Transfer-Encoding: chunked", chunk * 4)
+            )
+            for _ in range(5)
+        ]
+        await asyncio.sleep(0.05)
+        small = await _raw_post(port, "Content-Length: 2", b"{}")
+        answers = await asyncio.gather(*stalled)
+        after = await _raw_post(port, "Content-Length: 5000", b"x" * 5000)
+
+    assert b" 204 " in small
+    assert sorted(answer.split()[1] for answer in answers) == [b"408"] + [b"503"] * 4
+    assert b" 204 " in after
 
 
 async def test_the_app_still_sees_the_client_leave() -> None:
@@ -403,16 +583,29 @@ async def test_the_refusal_is_readable_by_a_browser(
     assert response.headers["Access-Control-Allow-Origin"] == origin
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert response.headers["X-Request-ID"]
+    # "*" is a literal name on a request with credentials.
+    assert "Retry-After" in response.headers["Access-Control-Expose-Headers"]
 
 
-def test_upload_paths_are_the_routes_that_take_a_file() -> None:
-    """A route missing here refuses every file over the JSON cap; a stale entry
-    matches nothing."""
-    multipart = {
-        path
-        for path, operations in get_application().openapi()["paths"].items()
-        for operation in operations.values()
-        if "multipart/form-data" in operation.get("requestBody", {}).get("content", {})
+def _upload_paths(app: FastAPI) -> set[str | None]:
+    # The OpenAPI schema drops the converter of `{name:path}` and hidden routes.
+    # `iter_route_contexts` is internal to FastAPI: an ImportError or AttributeError
+    # here after an upgrade is about the traversal only.
+    return {
+        context.path
+        for context in routing.iter_route_contexts(app.routes)
+        if isinstance(context.original_route, routing.APIRoute)
+        and context.body_field is not None
+        and context.body_field.field_info.media_type == "multipart/form-data"
     }
 
-    assert set(UPLOAD_PATHS) == multipart
+
+def test_upload_paths_are_the_routes_that_take_a_file(app: FastAPI) -> None:
+    """A route missing here refuses every file over the JSON cap; a stale entry
+    matches nothing."""
+
+    @app.post("/files/{name:path}", include_in_schema=False)
+    async def hidden(name: str, file: UploadFile) -> None: ...
+
+    assert _upload_paths(app) == {"/items/{item_id}/file", "/files/{name:path}"}
+    assert set(UPLOAD_PATHS) == _upload_paths(get_application())

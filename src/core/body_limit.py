@@ -10,7 +10,7 @@ until their bytes fit into a budget.
 
 import asyncio
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Final
 
 from starlette.datastructures import Headers
@@ -22,9 +22,13 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from src.core.errors.codes import ErrorCode
 from src.core.errors.handlers import format_error_response
 
+# These numbers count on a proxy that buffers the request, as nginx does by default
+# (proxy_request_buffering): without one, a client that sends slowly holds its share
+# of the budget or its upload slot until the read deadline.
 BODY_MAX_BYTES: Final = 1024 * 1024
-# Body bytes handled at once per process. A body never waits for more than its
-# budget holds, so this is at least BODY_MAX_BYTES.
+# Body bytes handled at once per process, at least BODY_MAX_BYTES. Handlers that are
+# slow to answer bodies of hundreds of KB exclude each other here: raise it for them,
+# by about 100 times as much memory per process.
 BODY_BUDGET_BYTES: Final = BODY_MAX_BYTES
 # Bodies up to this size, such as a login, have a budget of their own: large ones
 # never hold them back.
@@ -35,8 +39,9 @@ SMALL_BODY_BUDGET_BYTES: Final = 512 * 1024
 # twice that again while the handlers read their files whole.
 UPLOAD_SLOTS: Final = 4
 WAIT_SECONDS: Final = 5.0
-# For the client to send the whole body, uploads excepted.
+# For the client to send the whole body.
 READ_SECONDS: Final = 10.0
+UPLOAD_READ_SECONDS: Final = 60.0
 RETRY_AFTER_SECONDS: Final = 5
 
 # The message nginx answers its own 413 with (infra/nginx/error_pages.inc).
@@ -85,8 +90,9 @@ class ByteBudget:
 class BodyLimitMiddleware:
     """Refuse an oversized body and hold the others to a budget, before routing.
 
-    The app gets a body only when it arrived in full, and the bytes are held until
-    the response is sent.
+    The app gets a body only when it arrived in full. Its bytes go back to the
+    budget when the response starts, so a background task or a streamed answer
+    holds none.
 
     `upload_paths` are paths as their routes declare them, parameters included.
     Only a multipart body gets `upload_max_bytes` there, unread: Starlette spools
@@ -108,26 +114,27 @@ class BodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)
-        if self._is_upload(scope["path"], headers):
-            await self._upload(scope, receive, send)
-            return
-
-        # The server holds a body to the length it declares.
         size = _declared_length(headers)
-        body: bytes | None = None
-        if size is None:
-            if "transfer-encoding" not in headers:
-                await self.app(scope, receive, send)
-                return
-            body = await _read(receive, BODY_MAX_BYTES)
-            if body is None:
-                await _incomplete()(scope, receive, send)
-                return
-            size = len(body)
-        if size > BODY_MAX_BYTES:
+        is_upload = self._is_upload(scope["path"], headers)
+        limit = self._upload_max_bytes if is_upload else BODY_MAX_BYTES
+        if size is not None and size > limit:
             await _too_large()(scope, receive, send)
-            return
+        elif is_upload:
+            await self._upload(scope, receive, send)
+        elif size == 0:
+            await self.app(scope, receive, send)
+        elif size is None and "transfer-encoding" not in headers:
+            # No body in HTTP/1.1, but HTTP/2 allows one that nothing announces.
+            await self.app(scope, _capped(receive, limit), send)
+        else:
+            await self._budgeted(scope, receive, send, size)
 
+    async def _budgeted(
+        self, scope: Scope, receive: Receive, send: Send, declared: int | None
+    ) -> None:
+        # The server holds a body to the length it declares; an undeclared one is
+        # charged for the most it can be until it has arrived.
+        size = BODY_MAX_BYTES if declared is None else declared
         budget = self._small_budget if size <= SMALL_BODY_BYTES else self._budget
         try:
             async with asyncio.timeout(WAIT_SECONDS):
@@ -135,31 +142,46 @@ class BodyLimitMiddleware:
         except TimeoutError:
             await _busy()(scope, receive, send)
             return
+        release = _once(lambda: budget.release(size))
         try:
-            if body is None:
-                body = await _read(receive, size)
+            body = await _read(receive, size)
             if body is None:
                 await _incomplete()(scope, receive, send)
                 return
-            await self.app(scope, _replayed(body, receive), send)
+            if len(body) > BODY_MAX_BYTES:
+                await _too_large()(scope, receive, send)
+                return
+            excess, size = size - len(body), len(body)
+            budget.release(excess)
+
+            async def releasing_send(message: Message) -> None:
+                if message["type"] == "http.response.start":
+                    release()
+                await send(message)
+
+            await self.app(scope, _replayed(body, receive), releasing_send)
         finally:
-            budget.release(size)
+            release()
 
     async def _upload(self, scope: Scope, receive: Receive, send: Send) -> None:
-        size = _declared_length(Headers(scope=scope))
-        if size is not None and size > self._upload_max_bytes:
-            await _too_large()(scope, receive, send)
-            return
         try:
             async with asyncio.timeout(WAIT_SECONDS):
                 await self._upload_slots.acquire()
         except TimeoutError:
             await _busy()(scope, receive, send)
             return
+        release = _once(self._upload_slots.release)
+
+        async def releasing_send(message: Message) -> None:
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                release()
+            await send(message)
+
+        capped = _capped(receive, self._upload_max_bytes, UPLOAD_READ_SECONDS)
         try:
-            await self.app(scope, _capped(receive, self._upload_max_bytes), send)
+            await self.app(scope, capped, releasing_send)
         finally:
-            self._upload_slots.release()
+            release()
 
     def _is_upload(self, path: str, headers: Headers) -> bool:
         content_type = headers.get("content-type", "").partition(";")[0]
@@ -169,10 +191,25 @@ class BodyLimitMiddleware:
 
 
 def _declared_length(headers: Headers) -> int | None:
+    """None also when the body is chunked: the server then ignores the length."""
+    if "transfer-encoding" in headers:
+        return None
     try:
         return int(headers["content-length"])
     except (KeyError, ValueError):
         return None
+
+
+def _once(release: Callable[[], None]) -> Callable[[], None]:
+    held = True
+
+    def release_once() -> None:
+        nonlocal held
+        if held:
+            held = False
+            release()
+
+    return release_once
 
 
 async def _read(receive: Receive, limit: int) -> bytes | None:
@@ -211,18 +248,32 @@ def _replayed(body: bytes, receive: Receive) -> Receive:
     return replay
 
 
-def _capped(receive: Receive, limit: int) -> Receive:
-    """`receive` that stops a body longer than the limit, whatever it declared."""
+def _capped(receive: Receive, limit: int, read_seconds: float | None = None) -> Receive:
+    """`receive` that stops a body over the limit, or not in full by the deadline.
+
+    FastAPI passes an HTTPException on; any other becomes a 400.
+    """
     total = 0
+    deadline = (
+        None
+        if read_seconds is None
+        else asyncio.get_running_loop().time() + read_seconds
+    )
 
     async def capped_receive() -> Message:
-        nonlocal total
-        message = await receive()
+        nonlocal total, deadline
+        try:
+            async with asyncio.timeout_at(deadline):
+                message = await receive()
+        except TimeoutError:
+            raise HTTPException(408, INCOMPLETE_MESSAGE) from None
         if message["type"] == "http.request":
             total += len(message.get("body", b""))
             if total > limit:
-                # FastAPI passes an HTTPException on; any other becomes a 400.
                 raise HTTPException(413, TOO_LARGE_MESSAGE)
+            if not message.get("more_body", False):
+                # From here on `receive` waits for the client to leave.
+                deadline = None
         return message
 
     return capped_receive
