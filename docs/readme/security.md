@@ -136,6 +136,22 @@ Three-tier model:
 
 **Why it matters:** `extra="forbid"` prevents mass assignment attacks (injecting fields like `is_admin=True`). Strict regex patterns reject malformed input before it reaches business logic.
 
+## Request Body Limits
+
+`src/core/body_limit.py`, `src/main/presentation.py`
+
+FastAPI reads and parses a JSON body before any dependency runs, so neither the rate limiter nor authentication protects the memory it takes: up to about 100 times the text, because `extra="forbid"` makes one validation error per unknown field. `BodyLimitMiddleware` runs before that:
+
+- **Cap.** A body over `BODY_MAX_BYTES` (1 MiB) answers 413 `payload_too_large`. A declared length over the cap is refused unread.
+- **Budget.** The bodies in work share `BODY_BUDGET_BYTES` (1 MiB) per process, first come first served, each until its response starts. A body that waits 5 seconds for its bytes answers 503 with `Retry-After`. Bodies up to 4 KB, a login among them, have a budget of their own (`SMALL_BODY_BUDGET_BYTES`, 512 KiB), so large ones never hold them back. A body without a declared length, or with `Transfer-Encoding`, is charged 1 MiB until it has arrived.
+- **Slow handlers.** Two 600 KB bodies do not fit into the budget together: while a handler works on the first for more than 5 seconds, the second answers 503. A project with such routes hands the work to the task queue with only the data it needs, or raises `BODY_BUDGET_BYTES` together with the container's memory limit: under hostile bodies each process takes about 100 times the budget. FastAPI's `BackgroundTasks` and a streamed answer do not solve it: they hold no budget, but the parsed body stays in memory until they end, and 30 bodies of 1 MiB took 800 MB that way.
+- **Complete bodies only.** The middleware reads the body itself, within 10 seconds (`READ_SECONDS`), and answers 408 when it is cut or too slow; the route never sees a part of it.
+- **Uploads.** A route that takes a file goes into `UPLOAD_PATHS`, written as the route declares it (`"/v1/notes/{note_id}/files"`). A multipart body there may reach `S3_MAX_UPLOAD_SIZE_BYTES`, has 60 seconds to arrive (`UPLOAD_READ_SECONDS`) and takes one of `UPLOAD_SLOTS` (4 per process) instead of the budget. That costs up to 80 MB of memory for the parsed uploads and up to twice that again while handlers read their files whole. A test fails while the list and the routes that take a file differ. A file sent as the raw body, not as multipart, is always held to 1 MiB.
+- **Request buffering in front of the app is required.** Nginx does it by default (`proxy_request_buffering`): it passes a request on once it has all of it. Without it one client that declares a large body and sends nothing holds the budget for 10 seconds, or an upload slot for 60, and others get 503.
+- **422.** The answer lists at most 100 errors and never quotes the rejected input.
+
+**Why it matters:** a cap alone is not enough, because memory follows the sum of the bodies in work, and all of them are parsed before the first one is answered.
+
 ## SQL Injection Prevention
 
 `src/core/database/repositories.py`, `src/core/database/filters.py`, `src/core/database/query.py`
@@ -161,7 +177,7 @@ The application sets all six headers below. Behind Nginx, `X-Content-Type-Option
 | `Permissions-Policy` | `camera=(), microphone=(), geolocation=()` | Disables unnecessary browser APIs |
 | `Content-Security-Policy` | `default-src 'self'; frame-ancestors 'none'` | Restricts resource loading (relaxed for Swagger/Redoc paths) |
 
-Nginx additionally sets `server_tokens off` (hides version) and `client_max_body_size 20m` (kept in sync with `S3_MAX_UPLOAD_SIZE_BYTES`).
+Nginx additionally sets `server_tokens off` (hides version) and `client_max_body_size 20m` (kept in sync with `S3_MAX_UPLOAD_SIZE_BYTES`; the application caps everything but uploads at 1 MiB, see [Request Body Limits](#request-body-limits)).
 
 **Why it matters:** Headers are a zero-cost defense layer. HSTS prevents SSL stripping, CSP mitigates XSS, X-Frame-Options blocks clickjacking. Setting them in both layers keeps them on a request that reaches the app directly and on an error Nginx answers itself.
 
@@ -300,7 +316,7 @@ public port via `DOCKER-USER`/`ufw-docker` closes that gap.
 - Only GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS reach the app; TRACE and every other method answer a JSON 405 from nginx.
 - The errors nginx answers itself (400, 405, 413, 414, 421, 502, 504) carry the same JSON body as the app's, never nginx's HTML page.
 - `/ready/` and `/health/` answer only loopback and private networks, the `app-network` gateway excepted (Docker forwards published-port connections it proxies from there, every IPv6 client included); anyone else gets the app's JSON 404. `/live/` stays public.
-- `client_max_body_size 20m` — prevents oversized request abuse; kept in sync with `S3_MAX_UPLOAD_SIZE_BYTES`.
+- `client_max_body_size 20m` — the upload limit, kept in sync with `S3_MAX_UPLOAD_SIZE_BYTES`. The lower cap for every other body is the application's ([Request Body Limits](#request-body-limits)): the template has no upload route nginx could name.
 - Proper proxy headers (`X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`).
 - WebSocket upgrade support with secure defaults.
 - Security headers in `security_headers.inc`, which every server and every error location includes; `proxy.inc` hides the application's copies of the same headers (`proxy_hide_header`), so a proxied response carries each once. nginx drops the enclosing level's `add_header` directives in any location that declares its own, and the JSON error pages add CORS headers, so a server-level copy alone never reached them.

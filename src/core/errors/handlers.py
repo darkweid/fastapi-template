@@ -1,8 +1,8 @@
-from collections.abc import Awaitable, Callable
-from typing import Any
+from collections.abc import Awaitable, Callable, Iterable
+from itertools import islice
+from typing import Any, Final
 
 from fastapi import Request, Response
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.utils import is_body_allowed_for_status_code
@@ -28,6 +28,9 @@ _HTTP_STATUS_TO_ERROR_CODE = {
     413: ErrorCode.PAYLOAD_TOO_LARGE,
     429: ErrorCode.RATE_LIMITED,
 }
+
+# Every unknown key and every bad item of a body makes an error of its own.
+MAX_ANSWERED_ERRORS: Final = 100
 
 
 def format_error_response(code: ErrorCode, message: str | None) -> dict[str, Any]:
@@ -137,9 +140,13 @@ async def handle_http_exception(
     )
 
 
-def _format_validation_errors(errors: list[dict[str, Any]]) -> list[dict[str, str]]:
+def _format_validation_errors(
+    errors: Iterable[dict[str, Any]],
+) -> list[dict[str, str]]:
+    """The first `MAX_ANSWERED_ERRORS` errors, never their `input`: it can be the
+    whole body, and each copy of it costs as much memory again."""
     formatted = []
-    for error in errors:
+    for error in islice(errors, MAX_ANSWERED_ERRORS):
         loc = tuple(error.get("loc", ()))
         # Only FastAPI's leading "body" prefix is dropped; any other segment
         # named "body" (e.g. a field literally called "body") is kept verbatim.
@@ -159,7 +166,7 @@ async def handle_request_validation_exception(
     request: Request,
     exc: RequestValidationError,
 ) -> JSONResponse:
-    safe_errors = _format_validation_errors(jsonable_encoder(exc.errors()))
+    safe_errors = _format_validation_errors(exc.errors())
     log_message = format_log_message(
         request,
         ErrorCode.VALIDATION_ERROR,

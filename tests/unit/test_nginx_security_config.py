@@ -111,6 +111,7 @@ def test_the_plain_http_and_tls_servers_share_one_proxy_body() -> None:
     proxy_inc = _read("proxy.inc")
     assert "proxy_set_header X-Forwarded-Proto $scheme;" in proxy_inc
     assert "proxy_set_header Connection $connection_upgrade;" in proxy_inc
+    assert re.search(r"^    ''\s+'';$", _read("main.conf"), re.M)
 
 
 def _server_blocks(conf: str) -> list[str]:

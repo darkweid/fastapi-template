@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 import json
 import logging
 
@@ -339,3 +340,36 @@ async def test_backend_validation_error_keeps_the_input_out_of_logs_and_sentry(
     [reported] = captured
     assert "secret@example.com" not in str(reported)
     assert reported.__cause__ is None
+
+
+async def test_request_validation_handler_leaves_the_input_out() -> None:
+    """The input can be the whole body, a password in it included, and must be
+    neither copied nor answered."""
+
+    class Uncopyable(list[str]):
+        def __iter__(self) -> Iterator[str]:
+            raise AssertionError("the input was walked")
+
+    error = {"loc": ("body", "password"), "msg": "Invalid", "type": "string_type"}
+    response = await handle_request_validation_exception(
+        make_request(),
+        RequestValidationError([{**error, "input": Uncopyable(["s3cret"])}]),
+    )
+
+    assert json.loads(response.body)["errors"] == [
+        {"field": "password", "message": "Invalid"}
+    ]
+
+
+async def test_request_validation_handler_answers_a_bounded_number_of_errors() -> None:
+    errors = [
+        {"loc": ("body", f"key{number}"), "msg": "Extra", "type": "extra_forbidden"}
+        for number in range(handlers.MAX_ANSWERED_ERRORS + 1)
+    ]
+
+    response = await handle_request_validation_exception(
+        make_request(), RequestValidationError(errors)
+    )
+
+    fields = [error["field"] for error in json.loads(response.body)["errors"]]
+    assert fields == [f"key{n}" for n in range(handlers.MAX_ANSWERED_ERRORS)]

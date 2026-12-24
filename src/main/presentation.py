@@ -1,4 +1,4 @@
-from typing import cast
+from typing import Final, cast
 
 from fastapi import APIRouter, FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -32,6 +32,10 @@ EXCEPTION_HANDLERS: tuple[tuple[type[Exception], HandlerCallable], ...] = (
     # unmatched routes, wrong methods) that would otherwise bypass the contract.
     (StarletteHTTPException, cast(HandlerCallable, handle_http_exception)),
 )
+
+# Routes that take a file, as declared ("/v1/notes/{note_id}/files"): only here may
+# a multipart body reach S3_MAX_UPLOAD_SIZE_BYTES instead of BODY_MAX_BYTES.
+UPLOAD_PATHS: Final[tuple[str, ...]] = ()
 
 
 def include_routers(app: FastAPI) -> None:
