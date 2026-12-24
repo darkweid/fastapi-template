@@ -41,8 +41,9 @@ Every error, from the application and from nginx alike, has one flat shape:
 - Validation errors (422) additionally carry
   `"errors": [{"field": "...", "message": "..."}]`, the first 100 of them.
 - A request body over 1 MiB answers 413 `payload_too_large`; file uploads have a
-  larger limit. While too many large bodies are in work, the next one answers 503
-  `service_unavailable` with a `Retry-After` header: send it again after that.
+  larger limit. While the bodies in work fill the server's budget, the next one
+  answers 503 `service_unavailable` with a `Retry-After` header: send it again
+  after that. A body that does not arrive within 10 seconds answers 408.
 - Rate-limit errors (429) additionally carry `"retry_after"` (seconds) in the
   body and the `Retry-After` header.
 - `token_expired` (401) from the refresh endpoint means the session is over —

@@ -140,14 +140,15 @@ Three-tier model:
 
 `src/core/body_limit.py`, `src/main/presentation.py`
 
-FastAPI reads and parses a JSON body before any dependency runs, so neither the rate limiter nor authentication protects the memory it takes: about 28 times the text for a body of small values. `BodyLimitMiddleware` runs before that:
+FastAPI reads and parses a JSON body before any dependency runs, so neither the rate limiter nor authentication protects the memory it takes: up to about 100 times the text, because `extra="forbid"` makes one validation error per unknown field. `BodyLimitMiddleware` runs before that:
 
-- A body over `BODY_MAX_BYTES` (1 MiB) answers 413 `payload_too_large`. A declared length over the cap is refused unread; a streamed body is counted as it arrives.
-- Bodies over 64 KiB, or of unknown length, are handled 2 at a time per process (`LARGE_BODY_SLOTS`). One that waits 5 seconds answers 503 with `Retry-After`. Smaller bodies never wait.
-- A route that takes a file goes into `UPLOAD_PATHS`, written as the route declares it (`"/v1/notes/{note_id}/files"`). A multipart body there may reach `S3_MAX_UPLOAD_SIZE_BYTES` and uses slots of its own (`UPLOAD_SLOTS`, 4 per process). Any other body on that path keeps the 1 MiB cap. A test fails while the list and the routes that take a file differ.
-- A 422 lists at most 100 errors and never quotes the rejected input.
+- **Cap.** A body over `BODY_MAX_BYTES` (1 MiB) answers 413 `payload_too_large`. A declared length over the cap is refused unread.
+- **Budget.** The bodies in work share `BODY_BUDGET_BYTES` (1 MiB) per process, held until each response is sent and granted first come first served. A body that waits 5 seconds for its bytes answers 503 with `Retry-After`. Bodies up to 4 KB, a login among them, have a budget of their own (`SMALL_BODY_BUDGET_BYTES`, 512 KiB), so large ones never hold them back.
+- **Complete bodies only.** The middleware reads the body itself, within 10 seconds (`READ_SECONDS`), and answers 408 when it is cut or too slow; the route never sees a part of it. A body without a declared length is read up to the cap first and charged for its real size, so those reads are bounded by the cap and the deadline, not by the budget. Nginx buffers a request and declares its length, so only a client that reaches the app directly can do this.
+- **Uploads.** A route that takes a file goes into `UPLOAD_PATHS`, written as the route declares it (`"/v1/notes/{note_id}/files"`). A multipart body there may reach `S3_MAX_UPLOAD_SIZE_BYTES` and takes one of `UPLOAD_SLOTS` (4 per process) instead of the budget, which costs up to 80 MB of memory for the parsed uploads and up to twice that again while handlers read their files whole. Any other body on that path follows the rules above. A test fails while the list and the routes that take a file differ.
+- **422.** The answer lists at most 100 errors and never quotes the rejected input.
 
-**Why it matters:** a cap alone is not enough, because memory follows the sum of the bodies in work, and all of them are parsed before the first one is answered.
+**Why it matters:** a cap alone is not enough, because memory follows the sum of the bodies in work, and all of them are parsed before the first one is answered. Raise the budget only together with the container's memory limit: under hostile bodies each process takes about 100 times the budget.
 
 ## SQL Injection Prevention
 
