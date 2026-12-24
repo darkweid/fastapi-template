@@ -91,8 +91,9 @@ class BodyLimitMiddleware:
     """Refuse an oversized body and hold the others to a budget, before routing.
 
     The app gets a body only when it arrived in full. Its bytes go back to the
-    budget when the response starts, so a background task or a streamed answer
-    holds none.
+    budget when the response starts. A background task or a streamed answer then
+    holds no budget, but keeps the parsed body in memory until it ends: slow
+    work on a large body belongs in the task queue.
 
     `upload_paths` are paths as their routes declare them, parameters included.
     Only a multipart body gets `upload_max_bytes` there, unread: Starlette spools
