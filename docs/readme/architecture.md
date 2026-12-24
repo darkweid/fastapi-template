@@ -35,7 +35,7 @@ Benefits:
 - Clear startup/shutdown ownership for resources.
 
 ### Core Components (extended)
-- **Storage (S3):** Async adapter in `src/core/storage/s3` with presigned URLs, UploadFile support, and paginated listings. Use via DI (`src/core/storage/s3/dependencies.get_s3_adapter`).
+- **Storage (S3):** Async adapter in `src/core/storage/s3` with presigned URLs, UploadFile support, and paginated listings. Use via DI (`src/core/storage/s3/dependencies.get_s3_adapter`). A route that takes a file is listed in `UPLOAD_PATHS` (`src/main/presentation.py`), or its files stop at the 1 MiB cap of every other body; see [Request Body Limits](security.md#request-body-limits).
 - **Outgoing HTTP:** `src/core/http` - the client every third-party integration builds on; see [http-client.md](http-client.md).
 
 ### UseCase vs Service (Formalization)

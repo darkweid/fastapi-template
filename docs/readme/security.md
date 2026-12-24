@@ -136,6 +136,19 @@ Three-tier model:
 
 **Why it matters:** `extra="forbid"` prevents mass assignment attacks (injecting fields like `is_admin=True`). Strict regex patterns reject malformed input before it reaches business logic.
 
+## Request Body Limits
+
+`src/core/body_limit.py`, `src/main/presentation.py`
+
+FastAPI reads and parses a JSON body before any dependency runs, so neither the rate limiter nor authentication protects the memory it takes: about 28 times the text for a body of small values. `BodyLimitMiddleware` runs before that:
+
+- A body over `BODY_MAX_BYTES` (1 MiB) answers 413 `payload_too_large`. A declared length over the cap is refused unread; a streamed body is counted as it arrives.
+- Bodies over 64 KiB, or of unknown length, are handled 2 at a time per process (`LARGE_BODY_SLOTS`). One that waits 5 seconds answers 503 with `Retry-After`. Smaller bodies never wait.
+- A route that takes a file goes into `UPLOAD_PATHS`, written as the route declares it (`"/v1/notes/{note_id}/files"`). A multipart body there may reach `S3_MAX_UPLOAD_SIZE_BYTES` and uses slots of its own (`UPLOAD_SLOTS`, 4 per process). Any other body on that path keeps the 1 MiB cap. A test fails while the list and the routes that take a file differ.
+- A 422 lists at most 100 errors and never quotes the rejected input.
+
+**Why it matters:** a cap alone is not enough, because memory follows the sum of the bodies in work, and all of them are parsed before the first one is answered.
+
 ## SQL Injection Prevention
 
 `src/core/database/repositories.py`, `src/core/database/filters.py`, `src/core/database/query.py`
@@ -161,7 +174,7 @@ The application sets all six headers below. Behind Nginx, `X-Content-Type-Option
 | `Permissions-Policy` | `camera=(), microphone=(), geolocation=()` | Disables unnecessary browser APIs |
 | `Content-Security-Policy` | `default-src 'self'; frame-ancestors 'none'` | Restricts resource loading (relaxed for Swagger/Redoc paths) |
 
-Nginx additionally sets `server_tokens off` (hides version) and `client_max_body_size 20m` (kept in sync with `S3_MAX_UPLOAD_SIZE_BYTES`).
+Nginx additionally sets `server_tokens off` (hides version) and `client_max_body_size 20m` (kept in sync with `S3_MAX_UPLOAD_SIZE_BYTES`; the application caps everything but uploads at 1 MiB, see [Request Body Limits](#request-body-limits)).
 
 **Why it matters:** Headers are a zero-cost defense layer. HSTS prevents SSL stripping, CSP mitigates XSS, X-Frame-Options blocks clickjacking. Setting them in both layers keeps them on a request that reaches the app directly and on an error Nginx answers itself.
 
@@ -300,7 +313,7 @@ public port via `DOCKER-USER`/`ufw-docker` closes that gap.
 - Only GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS reach the app; TRACE and every other method answer a JSON 405 from nginx.
 - The errors nginx answers itself (400, 405, 413, 414, 421, 502, 504) carry the same JSON body as the app's, never nginx's HTML page.
 - `/ready/` and `/health/` answer only loopback and private networks, the `app-network` gateway excepted (Docker forwards published-port connections it proxies from there, every IPv6 client included); anyone else gets the app's JSON 404. `/live/` stays public.
-- `client_max_body_size 20m` — prevents oversized request abuse; kept in sync with `S3_MAX_UPLOAD_SIZE_BYTES`.
+- `client_max_body_size 20m` — the upload limit, kept in sync with `S3_MAX_UPLOAD_SIZE_BYTES`. The lower cap for every other body is the application's ([Request Body Limits](#request-body-limits)): the template has no upload route nginx could name.
 - Proper proxy headers (`X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`).
 - WebSocket upgrade support with secure defaults.
 - Security headers in `security_headers.inc`, which every server and every error location includes; `proxy.inc` hides the application's copies of the same headers (`proxy_hide_header`), so a proxied response carries each once. nginx drops the enclosing level's `add_header` directives in any location that declares its own, and the JSON error pages add CORS headers, so a server-level copy alone never reached them.

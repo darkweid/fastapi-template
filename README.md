@@ -39,7 +39,10 @@ Every error, from the application and from nginx alike, has one flat shape:
   (`ErrorCode`); build client-side translations on it, never on `message`.
 - `message` is an English fallback for developers.
 - Validation errors (422) additionally carry
-  `"errors": [{"field": "...", "message": "..."}]`.
+  `"errors": [{"field": "...", "message": "..."}]`, the first 100 of them.
+- A request body over 1 MiB answers 413 `payload_too_large`; file uploads have a
+  larger limit. While too many large bodies are in work, the next one answers 503
+  `service_unavailable` with a `Retry-After` header: send it again after that.
 - Rate-limit errors (429) additionally carry `"retry_after"` (seconds) in the
   body and the `Retry-After` header.
 - `token_expired` (401) from the refresh endpoint means the session is over —

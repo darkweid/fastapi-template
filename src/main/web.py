@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from loggers import get_logger
+from src.core.body_limit import BodyLimitMiddleware
 from src.core.errors.log_scrubbing import install_log_scrubbing
 from src.core.middleware import register_middlewares
 from src.core.proxy_headers import TrustedProxyHeadersMiddleware
@@ -18,7 +19,11 @@ from src.main.docs import (
 from src.main.event_subscribers import register_event_subscribers
 from src.main.lifespan import lifespan
 from src.main.openapi import SWAGGER_UI_PARAMETERS
-from src.main.presentation import include_exceptions_handlers, include_routers
+from src.main.presentation import (
+    UPLOAD_PATHS,
+    include_exceptions_handlers,
+    include_routers,
+)
 from src.main.route_logging import log_routes_summary
 from src.main.sentry import init_sentry
 
@@ -65,6 +70,14 @@ def get_application() -> FastAPI:
             "CORS_ALLOWED_ORIGINS is empty: every browser call from another "
             "origin will be blocked. List the front-end origins to allow them."
         )
+
+    # Added first, so innermost: its refusals carry the CORS and security headers,
+    # and it still runs before FastAPI parses the body.
+    application.add_middleware(
+        BodyLimitMiddleware,
+        upload_paths=UPLOAD_PATHS,
+        upload_max_bytes=config.s3.S3_MAX_UPLOAD_SIZE_BYTES,
+    )
 
     if config.app.TRUST_PROXY_HEADERS:
         application.add_middleware(
