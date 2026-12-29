@@ -330,8 +330,10 @@ before the environment resolves and would read an environment variable as empty.
 | `ALERT_BOT_TOKEN`, `ALERT_CHAT_ID` | Environment secret | Telegram deploy notifications. |
 | `PRECOMMIT_BOT_TOKEN` | Repository secret, optional | Lets the pre-commit autoupdate workflow open PRs that trigger CI. |
 
-Details, including how to mint `PRECOMMIT_BOT_TOKEN`, are in
-[contributing.md](contributing.md).
+Restrict the `production` environment to the `main` branch, or a workflow on any
+branch can read its secrets, and make the CI checks required for `main`. The
+check names, the staging exception and how to mint `PRECOMMIT_BOT_TOKEN` are in
+[contributing.md](contributing.md#required-checks-and-branch-rules).
 
 ### Documentation-only changes skip the pipeline
 

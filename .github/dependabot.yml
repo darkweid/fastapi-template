@@ -1,4 +1,6 @@
 version: 2
+# The cooldown keeps a release out for its first week, when a hijacked one is
+# usually found and pulled. Security updates ignore it.
 updates:
   - package-ecosystem: "pip"
     directory: "/infra/requirements"
@@ -6,6 +8,8 @@ updates:
       interval: "monthly"
       time: "06:00"
       timezone: "UTC"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     labels:
       - "dependencies"
@@ -23,6 +27,8 @@ updates:
       interval: "monthly"
       time: "06:00"
       timezone: "UTC"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     labels:
       - "dependencies"
@@ -39,12 +45,20 @@ updates:
       interval: "monthly"
       time: "06:00"
       timezone: "UTC"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     labels:
       - "dependencies"
     commit-message:
       prefix: "Chore:"
       include: "scope"
+    # A new major cannot start on the old data directory: it moves by hand, with
+    # the files tests/unit/test_postgres_image_pins.py lists.
+    ignore:
+      - dependency-name: "postgres"
+        update-types:
+          - "version-update:semver-major"
     groups:
       docker-images:
         patterns:
@@ -55,6 +69,8 @@ updates:
       interval: "monthly"
       time: "06:00"
       timezone: "UTC"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     labels:
       - "dependencies"
@@ -80,6 +96,8 @@ updates:
       interval: "monthly"
       time: "06:00"
       timezone: "UTC"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     labels:
       - "dependencies"
