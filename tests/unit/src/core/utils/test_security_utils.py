@@ -1,3 +1,6 @@
+from unittest.mock import Mock
+
+from argon2.exceptions import InvalidHashError, VerificationError
 import pytest
 
 from src.core.utils import security
@@ -17,8 +20,18 @@ async def test_hash_and_verify_roundtrip() -> None:
     assert await verify_password("wrong", hashed) is False
 
 
-async def test_verify_garbage_hash_returns_false() -> None:
-    assert await verify_password("whatever", "not-a-hash") is False
+async def test_a_hasher_failure_is_not_a_wrong_password(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Answered as False, it would count against the account's sign-in limit."""
+    with pytest.raises(InvalidHashError):
+        await verify_password("whatever", "not-a-hash")
+
+    hasher = Mock()
+    hasher.verify.side_effect = VerificationError("Memory allocation error")
+    monkeypatch.setattr(security, "password_hasher", hasher)
+    with pytest.raises(VerificationError):
+        await verify_password("whatever", DUMMY_PASSWORD_HASH)
 
 
 async def test_is_password_hash() -> None:

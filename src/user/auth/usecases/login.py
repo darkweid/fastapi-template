@@ -1,8 +1,10 @@
+from contextlib import suppress
 from functools import partial
 from typing import Annotated, NoReturn
 
 from fastapi import Depends
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from loggers import get_logger
 from src.core.auth.errors import InvalidCredentialsError
@@ -50,12 +52,14 @@ class LoginUserUseCase:
     """
     Log in a user and issue an access and refresh token pair.
 
-    The per-email failure counter is checked before any database or password
-    hash work, so a flood of guesses costs one Redis read each. An unknown
-    email is still verified against a dummy hash, so timing does not reveal
-    whether the account exists. Every credential failure feeds the counter; an
-    admission failure with a correct password does not, since that caller
-    already proved ownership of the account.
+    The attempt takes a slot of the per-email window before any database or
+    password hash work, so a flood of guesses costs one Redis call each and
+    parallel ones cannot pass the limit together. An unknown email is still
+    verified against a dummy hash, so timing does not reveal whether the account
+    exists. A refused password keeps the slot and a sign-in clears the window.
+    Every other failure gives the slot back: an admission failure proved the
+    password, an outage judged none. A cancelled attempt keeps it, since its
+    hash may still be running.
 
     Wrong credentials, an unverified account and a blocked account all answer
     InvalidCredentialsError under one code, by design - the client learns that
@@ -90,6 +94,7 @@ class LoginUserUseCase:
         self.throttle = LoginThrottle(
             USER_AUTH_REALM, LOGIN_FAILURES_LIMIT, LOGIN_FAILURES_WINDOW_SECONDS
         )
+        self._password_refused = False
 
     async def execute(
         self,
@@ -98,8 +103,18 @@ class LoginUserUseCase:
     ) -> TokenModel:
         # data.email is already normalized by EmailNormalizationMixin, so the
         # counter key cannot be split across spellings of one address.
-        await self.throttle.ensure_under_limit(data.email, self.redis_client)
+        await self.throttle.take(data.email, self.redis_client)
+        try:
+            return await self._sign_in(data, ip)
+        except Exception:
+            if not self._password_refused:
+                # The attempt's own error is the one to answer; a slot that
+                # could not be returned expires with the window.
+                with suppress(RedisError):
+                    await self.throttle.give_back(data.email, self.redis_client)
+            raise
 
+    async def _sign_in(self, data: LoginUserModel, ip: str | None) -> TokenModel:
         # Argon2 runs before any transaction: it waits for a bounded executor,
         # and a pooled connection held through that wait starves the API.
         async with detached_read(self.uow.session) as read:
@@ -199,7 +214,8 @@ class LoginUserUseCase:
             mask_email(email),
             reason,
         )
-        await self.throttle.record_failure(email, self.redis_client)
+        # Set before the write below: its failure must not return the slot.
+        self._password_refused = True
         # Anonymous even for an existing account: nothing here proves who made
         # the attempt. Nothing else is pending, so this commit carries only the
         # failed attempt.

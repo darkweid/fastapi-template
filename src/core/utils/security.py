@@ -4,7 +4,7 @@ import hashlib
 import secrets
 
 from argon2 import PasswordHasher, extract_parameters
-from argon2.exceptions import InvalidHashError, VerificationError
+from argon2.exceptions import InvalidHashError, VerifyMismatchError
 from pydantic import EmailStr
 
 from loggers import get_logger
@@ -51,12 +51,16 @@ def needs_password_rehash(hashed_password: str) -> bool:
 
 
 async def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Verify a password against its hash off the event loop."""
+    """Verify a password against its hash off the event loop.
+
+    False means one thing: the password is wrong. Any other hasher failure (no
+    memory for it, a corrupt hash) raises.
+    """
     try:
         return await asyncio.get_running_loop().run_in_executor(
             _password_executor, password_hasher.verify, hashed_password, plain_password
         )
-    except (VerificationError, InvalidHashError, ValueError):
+    except VerifyMismatchError:
         return False
 
 

@@ -10,7 +10,9 @@ import redis.exceptions as redis_exc
 
 from src.core.auth.redis_scripts import (
     CONSUME_CHALLENGE_SCRIPT,
+    GIVE_BACK_LOGIN_SLOT_SCRIPT,
     ROTATE_REFRESH_TOKEN_SCRIPT,
+    TAKE_LOGIN_SLOT_SCRIPT,
 )
 from src.core.cache.redis_scripts import (
     CACHE_DELETE_SCRIPT,
@@ -375,6 +377,14 @@ class InMemoryRedis:
             return self._eval_rotate_refresh_token(numkeys, *keys_and_args)
         if normalized == CONSUME_CHALLENGE_SCRIPT.strip():
             return self._eval_consume_challenge(numkeys, *keys_and_args)
+        if normalized == TAKE_LOGIN_SLOT_SCRIPT.strip():
+            return self._eval_take_login_slot(*keys_and_args)
+        if normalized == GIVE_BACK_LOGIN_SLOT_SCRIPT.strip():
+            key = _normalize_key(keys_and_args[0])
+            taken = int(self._read(key) or 0)
+            if taken > 0:
+                self._write(key, str(taken - 1))
+            return 0
         if normalized == RELEASE_CLAIM_SCRIPT.strip():
             key = _normalize_key(keys_and_args[0])
             if self._read(key) != _normalize_value(keys_and_args[1]):
@@ -487,6 +497,15 @@ class InMemoryRedis:
 
     def _eval_cache_invalidate(self, counters: list[str], *args: Any) -> int:
         return sum(self._drop(counter) for counter in counters)
+
+    def _eval_take_login_slot(self, key: str, limit: str, window: str) -> int:
+        taken = int(self._read(key) or 0)
+        admitted = taken < int(limit)
+        if admitted:
+            self._write(key, str(taken + 1))
+        if key not in self._expires:
+            self._expire(key, int(window))
+        return 0 if admitted else max(round(self._expires[key] - _now()), 1)
 
     def _eval_consume_challenge(self, numkeys: int, *keys_and_args: Any) -> str:
         if numkeys != 1:
