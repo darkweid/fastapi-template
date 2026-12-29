@@ -100,7 +100,10 @@ class SmtpMailer(AbstractMailer):
         message = EmailMessage()
         message["Subject"] = subject
         message["From"] = formataddr(
-            (self._config.EMAIL_FROM_NAME, self._config.EMAIL_USER)
+            (
+                self._config.EMAIL_FROM_NAME,
+                self._config.EMAIL_FROM_ADDRESS or self._config.EMAIL_USER,
+            )
         )
         message["To"] = ", ".join(recipients)
         message["Date"] = format_datetime(get_utc_now())

@@ -80,6 +80,22 @@ async def test_send_template_accepts_pydantic_body(send_mock: AsyncMock) -> None
     assert "https://example.com/verify?token=abc" in body
 
 
+@pytest.mark.parametrize(
+    ("from_address", "sender"),
+    [("hello@example.org", "hello@example.org"), ("", "sender@example.com")],
+)
+async def test_the_sender_is_its_own_setting_or_the_smtp_login(
+    from_address: str, sender: str, send_mock: AsyncMock
+) -> None:
+    """The login of SendGrid or SES is no address at all."""
+    mailer = SmtpMailer(build_config(EMAIL_FROM_ADDRESS=from_address))
+
+    await mailer.send_with_attachments("Report", ["first@example.com"], "Body", [])
+
+    assert sent_message(send_mock)["From"] == f"Example App <{sender}>"
+    assert send_mock.await_args.kwargs["username"] == "sender@example.com"
+
+
 async def test_send_template_supplies_the_year_and_the_logo(
     send_mock: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -885,3 +885,26 @@ def test_unverified_s3_certificates_are_reported_while_s3_is_enabled(
         if enabled == "true"
         else []
     )
+
+
+@pytest.mark.parametrize("from_address", ["", "apikey", None])
+def test_a_login_that_is_no_address_needs_a_sender(from_address: str | None) -> None:
+    """SendGrid's login is the word `apikey`: every mail would leave with it as
+    the sender and be refused."""
+    actual = {**_deployable_env(), "EMAIL_USER": "apikey"}
+    if from_address is not None:
+        actual["EMAIL_FROM_ADDRESS"] = from_address
+
+    assert collect_problems(EXAMPLE, actual) == [
+        "EMAIL_FROM_ADDRESS, or EMAIL_USER when it is blank, must be an email address"
+    ]
+
+
+def test_a_sender_address_makes_any_login_deployable() -> None:
+    actual = {
+        **_deployable_env(),
+        "EMAIL_USER": "apikey",
+        "EMAIL_FROM_ADDRESS": "hello@example.org",
+    }
+
+    assert collect_problems(EXAMPLE, actual) == []

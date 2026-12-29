@@ -245,6 +245,13 @@ def collect_problems(example: dict[str, str], actual: dict[str, str]) -> list[st
     if email_tls in ([True, True], [False, False]):
         problems.append(f"Exactly one of {' and '.join(EMAIL_TLS_KEYS)} must be true")
 
+    sender = actual.get("EMAIL_FROM_ADDRESS") or actual.get("EMAIL_USER")
+    if sender is not None and "@" not in sender:
+        problems.append(
+            "EMAIL_FROM_ADDRESS, or EMAIL_USER when it is blank, must be an email "
+            "address"
+        )
+
     if s3_enabled and as_bool(actual.get(S3_VERIFY_SSL_KEY, "")) is False:
         problems.append(
             f"{S3_VERIFY_SSL_KEY}=false is not allowed outside local development"
