@@ -24,7 +24,7 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 # Own rows sit at the end of the id range, past anything another test left.
 BEFORE_OWN_IDS = UUID(int=2**128 - 100)
-KEPT_IDS = [UUID(int=BEFORE_OWN_IDS.int + number) for number in (4, 5, 6)]
+KEPT_IDS = [UUID(int=BEFORE_OWN_IDS.int + number) for number in (4, 5, 6, 7)]
 
 Sessions = async_sessionmaker[AsyncSession]
 
@@ -45,12 +45,13 @@ def _user(**values: object) -> User:
 
 @pytest_asyncio.fixture(loop_scope="session")
 async def stale(sessions: Sessions) -> AsyncGenerator[list[UUID]]:
-    """Three users the cleanup takes, ids ascending, and three it must leave."""
+    """Three users the cleanup takes, ids ascending, and four it must leave."""
     expired = [_user(id=UUID(int=BEFORE_OWN_IDS.int + number)) for number in (3, 1, 2)]
     kept = [
         _user(is_verified=True),
         _user(created_at=func.now()),
         _user(is_deleted=True, deleted_at=func.now()),
+        _user(is_active=False),
     ]
     for user_id, user in zip(KEPT_IDS, kept, strict=True):
         user.id = user_id

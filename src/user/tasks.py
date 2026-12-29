@@ -47,7 +47,8 @@ async def cleanup_unverified_users(
     cache: Annotated[Cache, TaskiqDepends(get_cache)],
 ) -> str:
     """
-    Soft-delete users that never verified their account within the max age.
+    Soft-delete users that never verified their account within the max age,
+    blocked ones excepted.
 
     Works in batches, one transaction each, in ascending id order. A batch that
     fails is reported and passed over: the next run takes its users again. A
