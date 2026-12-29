@@ -93,6 +93,22 @@ def test_a_name_inside_a_template_message_is_escaped(template_name: str) -> None
     assert "<i>" not in html
 
 
+@pytest.mark.parametrize("is_approved", [True, False])
+@pytest.mark.parametrize("template_name", sorted({body.values[0] for body in BODIES}))
+def test_no_field_of_any_template_reaches_the_mail_as_markup(
+    template_name: str, is_approved: bool
+) -> None:
+    hostile = '"><script>x</script>'
+    fields = ("title", "name", "link", "message", "reason", "logo_url", "year")
+
+    html = render(
+        template_name, **dict.fromkeys(fields, hostile), is_approved=is_approved
+    )
+
+    assert "&lt;script&gt;" in html
+    assert "<script>" not in html
+
+
 def test_the_notification_body_fills_its_template() -> None:
     body = MailTemplateNotificationBody(title="Title", message="Disk is full")
 
