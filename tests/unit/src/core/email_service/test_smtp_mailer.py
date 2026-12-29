@@ -246,6 +246,7 @@ async def test_a_partly_refused_mail_is_reported_and_not_raised(
         )
 
     assert "refused 1 of 2 recipients" in caplog.text
+    assert "accepted 1 of 2 recipients" in caplog.text
     capture_message.assert_called_once()
     for text in (caplog.text, str(capture_message.call_args)):
         assert "550" in text

@@ -146,6 +146,11 @@ class SmtpMailer(AbstractMailer):
             start_tls=self._config.EMAIL_STARTTLS,
             validate_certs=self._config.VALIDATE_CERTS,
         )
+        logger.info(
+            "SMTP server accepted %d of %d recipients",
+            len(recipients) - len(refused),
+            len(recipients),
+        )
         if refused:
             self._report_refused(refused, len(recipients))
 

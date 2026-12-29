@@ -230,6 +230,21 @@ async def test_a_refused_recipient_stays_out_of_the_log_and_the_raised_error(
         assert ADDRESS not in text
 
 
+async def test_a_finished_mail_is_not_logged_as_delivered_to_everyone(
+    mock_mailer: MockMailer,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The server may have refused some of the recipients."""
+    monkeypatch.setattr(tasks, "get_mailer", ProvideValue(mock_mailer))
+
+    with capture_logger(caplog, tasks.logger):
+        await send_email_task("Subj", [ADDRESS], "tpl.html", {"k": "v"}, "html")
+
+    assert "handed to the SMTP server for ['a***@b.***']" in caplog.text
+    assert ADDRESS not in caplog.text
+
+
 async def test_a_failure_with_s3_attachments_logs_no_address(
     fake_s3: InMemoryS3Client,
     mock_mailer: MockMailer,

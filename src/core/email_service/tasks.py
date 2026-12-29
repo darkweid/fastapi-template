@@ -79,7 +79,8 @@ async def send_email_task(
             subtype=MessageType(subtype),
         )
         logger.info(
-            "Email successfully sent to %s", [mask_email(r) for r in recipients]
+            "Email handed to the SMTP server for %s",
+            [mask_email(r) for r in recipients],
         )
     except Exception as error:
         failure = delivery_failure(error)
@@ -137,7 +138,8 @@ async def send_email_with_s3_attachments_task(
                         failed_keys,
                     )
         logger.info(
-            "Email with S3 attachments sent to %s", [mask_email(r) for r in recipients]
+            "Email with S3 attachments handed to the SMTP server for %s",
+            [mask_email(r) for r in recipients],
         )
     except Exception as error:
         failure = delivery_failure(error)
