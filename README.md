@@ -210,7 +210,7 @@ password. `.env` must carry the key, blank or not: the deploy gate
 - `bandit` scans application, migration, and script code for insecure patterns.
 - `pip-audit` checks pinned files `infra/requirements/base.txt`, `infra/requirements/dev.txt`, and `infra/requirements/prod.txt` for known vulnerable packages, and `infra/requirements/ansible.txt` in a separate call (its pins conflict with the dev ones in a single resolve). It runs unfiltered: an advisory that cannot be fixed yet has to be ignored with an explicit `--ignore-vuln` in the workflow, and the reason belongs next to the flag.
 - `gitleaks` scans the repository for committed secrets.
-- `gitleaks` keeps history scanning enabled and uses a repo allowlist only for known example/test placeholders.
+- `gitleaks` scans the whole history and uses a repo allowlist only for known example/test placeholders.
 - These checks are intended to fail the pipeline on real findings, so dependency updates should keep the pinned requirement files current.
 
 ## Bare VPS to Production: Two Runs and a Deploy Key

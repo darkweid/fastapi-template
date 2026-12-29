@@ -25,14 +25,13 @@ jobs:
       # A pull request validates code; it must not publish an image.
       push_image: ${{ github.event_name == 'push' }}
       moving_tag: latest
-    # Not `secrets: inherit`: CI runs third-party actions on every push and pull
-    # request, so it gets only the one secret _ci.yml actually declares.
-    secrets:
-      GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+    # No `secrets:` here: CI runs third-party actions on every push and pull
+    # request, and needs nothing beyond the automatic GITHUB_TOKEN.
     # The ceiling for _ci.yml: a called workflow can never hold more than the
     # job that calls it, and this block - not the workflow-level one above -
     # is what that job holds. Coveralls comments on the pull request with the
-    # token CI hands it, and only _ci.yml's unit-tests job takes the write.
+    # token CI hands it, and only _ci.yml's unit-tests job takes that write; only
+    # build-and-push, which never runs on a pull request, takes `packages`.
     permissions:
       contents: read
       packages: write

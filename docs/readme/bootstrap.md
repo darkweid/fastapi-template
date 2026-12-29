@@ -328,7 +328,6 @@ before the environment resolves and would read an environment variable as empty.
 | `SSH_PORT` | Environment variable | The server's SSH port, when it is not 22 (some providers hand servers over on 22022). |
 | `SSH_PRIVATE_KEY`, `SSH_KNOWN_HOSTS`, `SSH_USER`, `SERVER_IP` | Environment secret | Access to that environment's server. Per environment, so a staging key cannot reach production. `SSH_USER` is `deploy`; `SERVER_IP` and `SSH_KNOWN_HOSTS` are printed by `make server-provision`, read from the server over a connection you verified. |
 | `ALERT_BOT_TOKEN`, `ALERT_CHAT_ID` | Environment secret | Telegram deploy notifications. |
-| `GITLEAKS_LICENSE` | Repository secret, optional | Only needed when the repository is owned by an organization. |
 | `PRECOMMIT_BOT_TOKEN` | Repository secret, optional | Lets the pre-commit autoupdate workflow open PRs that trigger CI. |
 
 Details, including how to mint `PRECOMMIT_BOT_TOKEN`, are in
