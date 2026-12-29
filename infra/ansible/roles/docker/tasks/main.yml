@@ -67,10 +67,20 @@
     owner: root
     group: root
     mode: "0644"
-  notify: Restart docker
 
 - name: Start Docker on boot
   ansible.builtin.systemd_service:
     name: docker
     enabled: true
     state: started
+
+# Asks the files, not whether this run wrote them: a run stopped before its restart
+# leaves the next one nothing to change and a daemon on the old settings.
+- name: Look for Docker settings newer than the running daemon
+  ansible.builtin.shell: >-
+    find /etc/docker/daemon.json
+    -newermt "$(systemctl show --timestamp=us+utc --property=InactiveExitTimestamp --value docker.service)"
+  register: docker_newer_files
+  changed_when: docker_newer_files.stdout | length > 0
+  check_mode: false
+  notify: Restart docker

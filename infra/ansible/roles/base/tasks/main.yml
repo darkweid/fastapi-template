@@ -95,6 +95,16 @@
     owner: root
     group: root
     mode: "0644"
+
+# Asks the files, not whether this run wrote them: a run stopped before its restart
+# leaves the next one nothing to change and a daemon on the old settings.
+- name: Look for journald settings newer than the running journald
+  ansible.builtin.shell: >-
+    find /etc/systemd/journald.conf.d
+    -newermt "$(systemctl show --timestamp=us+utc --property=InactiveExitTimestamp --value systemd-journald.service)"
+  register: base_journald_newer_files
+  changed_when: base_journald_newer_files.stdout | length > 0
+  check_mode: false
   notify: Restart journald
 
 # A release without rsyslog may still ship /etc/rsyslog.d from another package.
@@ -114,7 +124,16 @@
     group: root
     mode: "0644"
   when: base_rsyslog.stat.exists
+
+- name: Look for rsyslog settings newer than the running rsyslog
+  ansible.builtin.shell: >-
+    find /etc/rsyslog.d
+    -newermt "$(systemctl show --timestamp=us+utc --property=InactiveExitTimestamp --value rsyslog.service)"
+  register: base_rsyslog_newer_files
+  changed_when: base_rsyslog_newer_files.stdout | length > 0
+  check_mode: false
   notify: Restart rsyslog
+  when: base_rsyslog.stat.exists
 
 - name: Manage swap
   ansible.builtin.import_tasks: swap.yml

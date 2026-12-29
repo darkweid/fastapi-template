@@ -50,8 +50,7 @@
     group: root
     mode: "0755"
 
-# Read before the drop-in: force_handlers runs the restart even when a later
-# task fails, and the restart needs this. A command, not systemd_service: the module fails on a server without ssh.socket.
+# A command, not systemd_service: the module fails on a server without ssh.socket.
 - name: Read whether sshd is socket-activated
   ansible.builtin.command: systemctl is-enabled ssh.socket  # noqa: command-instead-of-module
   register: sshd_socket
@@ -68,9 +67,6 @@
     mode: "0644"
     validate: /usr/sbin/sshd -t -f %s
   register: sshd_dropin
-  notify:
-    - Reload systemd units for sshd
-    - Restart sshd
 
 # After the drop-in, so a drop-in that fails validation leaves sshd on the
 # provider's port. OpenSSH adds up Port lines across files rather than keeping
@@ -81,9 +77,6 @@
     regexp: '^(Port\s.*)$'
     replace: '# \1  # set in sshd_config.d/00-hardening.conf'
   register: sshd_main_port
-  notify:
-    - Reload systemd units for sshd
-    - Restart sshd
 
 - name: Check the whole configuration
   ansible.builtin.command: /usr/sbin/sshd -t
@@ -123,3 +116,19 @@
     quiet: true
   # A preview (--check) does not write the drop-in, so sshd still reports the old one.
   when: not (ansible_check_mode and (sshd_dropin is changed or sshd_main_port is changed))
+
+# Asks the files, not whether this run wrote them: a run stopped before its restart
+# leaves the next one nothing to change and a daemon on the old settings.
+# Last in the role: force_handlers runs a notified restart even after a failed task,
+# and sshd does not come back on a configuration the checks above refused.
+- name: Look for sshd settings newer than the running sshd
+  ansible.builtin.shell: >-
+    find /etc/ssh/sshd_config /etc/ssh/sshd_config.d
+    -newermt "$(systemctl show --timestamp=us+utc --property=InactiveExitTimestamp --value {{ item }})"
+  register: sshd_newer_files
+  changed_when: sshd_newer_files.stdout | length > 0
+  check_mode: false
+  notify:
+    - Reload systemd units for sshd
+    - Restart sshd
+  loop: "{{ ['ssh.service'] + (['ssh.socket'] if sshd_socket.stdout == 'enabled' else []) }}"

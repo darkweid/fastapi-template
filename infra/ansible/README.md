@@ -110,6 +110,19 @@ Then:
 3. First deploy, building on the server: `ssh -p <sshd_port> ops@<host>`, then
    `sudo -iu deploy bash -c 'cd /srv/<app_name> && bash infra/deploy/deploy.sh'`.
 
+### When bootstrap stops halfway
+
+Fix what the failed task names, then see who can still log in:
+
+- The provider's account can: run the same `make server-bootstrap` again.
+- It cannot, but `ssh -p <port> ops@<host>` works: bootstrap has already closed
+  that account. Go on with `make server-provision ENV=production`, adding
+  `CURRENT_SSH_PORT=<port>` when `<port>` is not `sshd_port` yet.
+
+A restart the stopped run never reached still happens: the next run restarts sshd,
+Docker, journald, rsyslog and the firewall rules when a configuration file is newer
+than the running service.
+
 ## Later
 
 - `make server-provision ENV=production` - converge again after changing the
@@ -188,12 +201,14 @@ it were a fresh server: bootstrap, a second run that must change nothing, and th
 checks in `tests/ci/verify.sh`. The runner's sshd starts as a cloud image ships
 it: socket-activated, with a `Port 22` line in `sshd_config` and its host key
 trusted on 22 alone. Bootstrap moves it to 22022 on the way. The scripts after it
-cover a `CHECK=1` preview (`check_mode.sh`), a provider drop-in that adds a port
-(`provider_dropin.sh`), a run before the deploy key is added
-(`missing_deploy_key.sh`), and port moves (`port_change.sh`): to a port it cannot
-reach, onto a port another service holds, and to a new port and back. It never
-runs on a self-hosted runner: it hardens the machine it runs on
-(`tests/unit/test_ansible_workflow.py`).
+cover published ports as a client outside the host sees them, over IPv4 and IPv6
+(`published_ports.sh`), a `CHECK=1` preview (`check_mode.sh`), the run after an
+interrupted one (`interrupted_run.sh`), a change of the operators' keys
+(`operator_keys.sh`), a provider drop-in that adds a user (`provider_dropin.sh`), a
+run before the deploy key is added (`missing_deploy_key.sh`), and port moves
+(`port_change.sh`): to a port it cannot reach, onto a port another service holds,
+and to a new port and back. It never runs on a self-hosted runner: it hardens the
+machine it runs on (`tests/unit/test_ansible_workflow.py`).
 
 Two things CI cannot do, so check them by hand on a throwaway VM before relying on
 a change to them: `reboot.yml`, and Ubuntu 26.04 until GitHub publishes a 26.04
