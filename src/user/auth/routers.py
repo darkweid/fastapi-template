@@ -7,6 +7,7 @@ from src.core.auth.credentials import SessionIdentity
 from src.core.auth.jwt_payload_schema import JWTPayload
 from src.core.auth.token_transport import TokenTransport, get_token_transport
 from src.core.auth.usecases.refresh_access import RefreshAccessUseCase
+from src.core.errors.exceptions import UnauthorizedException
 from src.core.limiter.depends import RateLimiter
 from src.core.request_ip import get_client_ip
 from src.core.schemas import SuccessResponse, TokenModel
@@ -219,16 +220,19 @@ async def logout_user(
     """
     Invalidate the current session or all user sessions and clear the auth cookies.
 
-    Works with an expired access token, so a client can always log out.
+    Works with an expired access token, so a client can always log out. Ending all
+    sessions needs the newest access token of a live session: with any other the
+    answer is 401 and the cookies stay, so the client can refresh and try again.
     """
+    terminate_all_sessions = data is not None and data.terminate_all_sessions
     if identity is not None:
         await use_case.execute(
             identity=identity,
-            terminate_all_sessions=(
-                data.terminate_all_sessions if data is not None else False
-            ),
+            terminate_all_sessions=terminate_all_sessions,
             ip=get_client_ip(request),
         )
+    elif terminate_all_sessions:
+        raise UnauthorizedException("Could not validate credentials")
     responder.clear(response, transport)
     return SuccessResponse(success=True)
 

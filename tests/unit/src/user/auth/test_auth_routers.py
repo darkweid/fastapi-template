@@ -587,6 +587,19 @@ async def test_logout_without_credentials_clears_cookies_and_revokes_nothing(
 
 
 @pytest.mark.asyncio
+async def test_logout_everywhere_without_credentials_is_refused(
+    async_client_with_fakes,
+) -> None:
+    """A success here told the user that their other devices were signed out."""
+    response = await async_client_with_fakes.post(
+        "/v1/users/auth/logout", json={"terminate_all_sessions": True}
+    )
+
+    assert response.status_code == 401
+    assert response.headers.get_list("set-cookie") == []
+
+
+@pytest.mark.asyncio
 async def test_logout_everywhere_with_a_token_of_an_ended_session_wipes_nothing(
     async_client_with_fakes,
     fake_redis: InMemoryRedis,
@@ -611,9 +624,8 @@ async def test_logout_everywhere_with_a_token_of_an_ended_session_wipes_nothing(
         json={"terminate_all_sessions": True},
     )
 
-    assert response.status_code == 200
-    set_cookie = response.headers.get_list("set-cookie")
-    assert any(h.startswith(f"{REFRESH_COOKIE_NAME}=") for h in set_cookie)
+    assert response.status_code == 401
+    assert response.headers.get_list("set-cookie") == []
     await verify_jti(live.refresh_token, fake_redis, realm=USER_AUTH_REALM)
     await verify_jti(live.access_token, fake_redis, realm=USER_AUTH_REALM)
 
@@ -669,7 +681,8 @@ async def test_logout_everywhere_with_a_rotated_out_access_token_wipes_nothing(
     fake_redis: InMemoryRedis,
 ) -> None:
     """The session is live, but a refresh has replaced this access token: a copy
-    leaked before that refresh must not log the subject out everywhere."""
+    leaked before that refresh must not log the subject out everywhere. Nor may a
+    client holding it be told that every session ended: it refreshes and retries."""
     subject_id = str(build_user().id)
     first = await issue_session_pair(
         realm=USER_AUTH_REALM,
@@ -691,7 +704,8 @@ async def test_logout_everywhere_with_a_rotated_out_access_token_wipes_nothing(
         json={"terminate_all_sessions": True},
     )
 
-    assert response.status_code == 200
+    assert response.status_code == 401
+    assert response.headers.get_list("set-cookie") == []
     await verify_jti(rotated.refresh_token, fake_redis, realm=USER_AUTH_REALM)
     await verify_jti(rotated.access_token, fake_redis, realm=USER_AUTH_REALM)
 
