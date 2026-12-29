@@ -94,6 +94,8 @@ async def test_argon2_runs_with_no_transaction_open(
         repo.get_single.return_value = None
         await create_admin.ensure_admin(
             uow,
+            fake_redis,
+            cache,
             email=user.email,
             password=NEW,
             first_name="Admin",

@@ -349,8 +349,12 @@ for `app.conf` once the certificate is in place.
 ## Bootstrap the First Admin
 `make create-admin` runs `scripts/app/create_admin.py` inside the app container. It
 creates the first admin user, or — if an account with that email already
-exists — promotes it to `role=admin` and marks it active/verified without
-touching its stored password. Requires migrations applied first (`make migrate`).
+exists — promotes it: `role=admin`, active, verified, its password replaced by
+`ADMIN_PASSWORD`, its sessions and mailed links ended. Anyone may have registered
+the address before you, so its old password is not kept. An account that is
+already an admin is left unchanged, password included, and the script says so.
+Each grant is recorded as `user.role_granted` in the event log. Requires
+migrations applied first (`make migrate`).
 
 Required env:
 - `ADMIN_EMAIL`
@@ -367,8 +371,7 @@ ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD='StrongPass1!' make create-admin
 ```
 
 Exits with code `2` and a usage message if `ADMIN_EMAIL`/`ADMIN_PASSWORD` are
-missing or the password fails validation; exits with an error if the account is
-deleted while it is being promoted; the password itself is never logged
+missing or the password fails validation; the password itself is never logged
 or printed.
 
 ## Manual Deploy Dispatch
