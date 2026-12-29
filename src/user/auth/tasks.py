@@ -19,11 +19,10 @@ from src.core.email_service.schemas import (
 )
 from src.core.email_service.service import EmailService
 from src.core.email_service.tasks import (
-    DELIVERY_ECHOING_ERRORS,
     DELIVERY_RETRY_LABELS,
+    delivery_failure,
     get_mailer,
 )
-from src.core.errors.describe import reportable
 from src.core.utils.security import mask_email
 from src.core.utils.urls import build_public_url
 from src.event_log.enums import ObjectType
@@ -153,10 +152,7 @@ async def _deliver_tokenized_email(
                 await release_send_slot(
                     ThrottleSlot(throttle_key, throttle_owner), redis_client
                 )
-        # An SMTP error quotes the address and a Redis one its command, and taskiq
-        # logs whatever leaves the task, so a stand-in is raised, unchained; an error
-        # that echoes nothing is raised as it is.
-        failure = reportable(error, DELIVERY_ECHOING_ERRORS)
+        failure = delivery_failure(error)
         logger.error(
             "Failed to process %s email task for %s",
             purpose,

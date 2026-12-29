@@ -1,6 +1,7 @@
 from pathlib import PurePosixPath
 from typing import Any
 
+from aiosmtplib import SMTPRecipientsRefused
 from botocore.exceptions import BotoCoreError, ClientError
 from jinja2 import TemplateRuntimeError
 
@@ -10,6 +11,7 @@ from src.core.email_service.interfaces import AbstractMailer
 from src.core.email_service.smtp_mailer import SmtpMailer
 from src.core.errors.describe import reportable
 from src.core.errors.exceptions import InfrastructureException
+from src.core.errors.scrubbed import NotRetryableError
 from src.core.storage.s3.dependencies import build_s3_adapter
 from src.core.utils.security import mask_email
 from src.main.config import config
@@ -35,6 +37,23 @@ DELIVERY_RETRY_LABELS: dict[str, Any] = {
     "max_retries": 8,
     "max_retry_delay": 1800,
 }
+
+
+def delivery_failure(error: Exception) -> BaseException:
+    """
+    What a mail task logs and raises in place of `error`.
+
+    An SMTP error quotes the recipients, and taskiq logs whatever leaves the
+    task; an error that echoes nothing is answered as it is. A server that
+    refuses every recipient for good (5xx) would refuse each retry too.
+    """
+    if isinstance(error, SMTPRecipientsRefused):
+        codes = sorted({refusal.code for refusal in error.recipients})
+        if all(code >= 500 for code in codes):
+            return NotRetryableError(
+                f"SMTPRecipientsRefused codes={codes}"
+            ).with_traceback(error.__traceback__)
+    return reportable(error, DELIVERY_ECHOING_ERRORS)
 
 
 def get_mailer() -> AbstractMailer:
@@ -63,10 +82,7 @@ async def send_email_task(
             "Email successfully sent to %s", [mask_email(r) for r in recipients]
         )
     except Exception as error:
-        # An SMTP error quotes the recipients, and taskiq logs whatever leaves the
-        # task, so a stand-in is raised, unchained; an error that echoes nothing
-        # is raised as it is.
-        failure = reportable(error, DELIVERY_ECHOING_ERRORS)
+        failure = delivery_failure(error)
         logger.error("Failed to send email", exc_info=failure)
         if failure is error:
             raise
@@ -124,7 +140,7 @@ async def send_email_with_s3_attachments_task(
             "Email with S3 attachments sent to %s", [mask_email(r) for r in recipients]
         )
     except Exception as error:
-        failure = reportable(error, DELIVERY_ECHOING_ERRORS)
+        failure = delivery_failure(error)
         logger.error("Failed to send email with S3 attachments", exc_info=failure)
         if failure is error:
             raise

@@ -7,7 +7,7 @@ import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy.exc import OperationalError
 
-from src.core.errors.scrubbed import ScrubbedError
+from src.core.errors.scrubbed import NotRetryableError, ScrubbedError
 from src.core.utils.datetime_utils import get_utc_now
 from src.event_log.enums import ObjectType
 from src.user.auth import tasks as auth_tasks
@@ -562,3 +562,24 @@ async def test_a_retry_that_cannot_read_the_account_fails_and_is_retried(
 
     assert EMAIL not in str(caught.value)
     assert mailer.sent_template_emails == []
+
+
+async def test_a_mail_refused_for_good_gives_its_slot_back_and_is_not_retried(
+    mailer: MockMailer, fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refused = SMTPRecipientsRefused([SMTPRecipientRefused(550, "unknown", EMAIL)])
+    monkeypatch.setattr(mailer, "send_template", AsyncMock(side_effect=refused))
+    await fake_redis.zadd("throttle:key", {"owner": 1})
+
+    with pytest.raises(NotRetryableError):
+        await send_reset_password_email_task(
+            EMAIL,
+            "John Doe",
+            throttle_key="throttle:key",
+            throttle_owner="owner",
+            retry=False,
+            redis_client=fake_redis,
+            session=FakeAsyncSession(),
+        )
+
+    assert await fake_redis.exists("throttle:key") == 0

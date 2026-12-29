@@ -9,5 +9,9 @@ class ScrubbedError(Exception):
     """
 
 
+class NotRetryableError(ScrubbedError):
+    """A task failure that every further run would meet again."""
+
+
 def scrubbed(summary: str, original: BaseException) -> ScrubbedError:
     return ScrubbedError(summary).with_traceback(original.__traceback__)
