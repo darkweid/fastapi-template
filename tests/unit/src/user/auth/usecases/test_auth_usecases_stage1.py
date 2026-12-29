@@ -413,6 +413,26 @@ async def test_reset_password_confirm_success(
     assert uow.published_codes == ["user.password_reset"]
 
 
+async def test_a_reset_verifies_an_unverified_account(
+    fake_session: FakeAsyncSession,
+    fake_redis: InMemoryRedis,
+    cache: InMemoryCache,
+) -> None:
+    """Without it the reset succeeds and the new password still cannot sign in."""
+    user = build_user(is_verified=False)
+    users_repo = FakeUsersRepository(user=user, updated_user=user)
+    uow = build_uow(fake_session, users_repo)
+    token = await build_reset_password_token({"email": user.email}, fake_redis)
+
+    result = await ResetPasswordConfirmUseCase(uow, fake_redis, cache).execute(
+        ResetPasswordModel(token=token, password="StrongPass1!")
+    )
+
+    assert result == SuccessResponse(success=True)
+    assert users_repo.update.await_args.args[1]["is_verified"] is True
+    assert uow.published_codes == ["user.password_reset", "user.email_verified"]
+
+
 @pytest.mark.asyncio
 async def test_reset_password_confirm_invalid_mode(
     fake_session: FakeAsyncSession,

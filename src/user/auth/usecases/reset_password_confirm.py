@@ -20,8 +20,8 @@ from src.event_log.actor import Actor
 from src.user.auth.realm import RESET_PASSWORD_PURPOSE, USER_AUTH_REALM
 from src.user.auth.schemas import ResetPasswordModel
 from src.user.cache_keys import user_cache_keys
-from src.user.events import UserPasswordReset
-from src.user.policies import account_blocked
+from src.user.events import UserEmailVerified, UserPasswordReset
+from src.user.policies import account_blocked, verification_pending
 
 logger = get_logger(__name__)
 
@@ -36,8 +36,13 @@ class ResetPasswordConfirmUseCase:
     alone; that is decided on the locked row and after hashing, so neither the
     answer nor its timing tells it apart.
 
+    An unverified account is verified by the reset: the link reached the same
+    mailbox a verification mail would, and without it the new password could not
+    sign in.
+
     Side effects:
-    - Appends `user.password_reset` to the event log, in this transaction.
+    - Appends `user.password_reset` to the event log, in this transaction, and
+      `user.email_verified` when the reset verified the account.
     - Deletes every session key of the user before the commit rather than
       after: with Redis unavailable the change then fails as a whole, instead
       of leaving a new password alongside sessions that still hold the old one.
@@ -101,9 +106,10 @@ class ResetPasswordConfirmUseCase:
                 )
                 return SuccessResponse(success=False)
 
+            verifies = verification_pending(locked_user)
             user = await uow.users.update(
                 uow.session,
-                {"password_hash": new_password_hash},
+                {"password_hash": new_password_hash, "is_verified": True},
                 id=locked_user.id,
             )
             if not user:
@@ -129,6 +135,11 @@ class ResetPasswordConfirmUseCase:
                 Actor.user(user.id, ip=ip),
                 UserPasswordReset(object_id=user.id),
             )
+            if verifies:
+                await uow.publish(
+                    Actor.user(user.id, ip=ip),
+                    UserEmailVerified(object_id=user.id),
+                )
             await uow.commit()
             logger.debug(
                 "[ResetPasswordConfirm] All user %s sessions invalidated.",
