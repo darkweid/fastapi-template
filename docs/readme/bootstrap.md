@@ -343,7 +343,9 @@ forward, or runs `unit-tests` when none can be carried), and does not deploy. `l
 markdown: gating it would let a documentation PR merge a violation that then
 fails the next code PR, on a commit that did not cause it. The `changes` job in `_ci.yml`
 calls `.github/actions/docs-only-change`, which asks
-`scripts/ops/docs_only_change.py` whether every changed path is documentation;
+`scripts/ops/docs_only_change.py` whether every changed path is documentation. A
+push is compared with the last commit whose CI succeeded on that branch, so code
+from a cancelled or failed run still counts;
 `_deploy.yml` deploys only when that run's image build succeeded, and
 fails, rather than skip the deploy, when GitHub's answer about the run still
 lacks the build job after a minute of retries; run CD by hand then. On

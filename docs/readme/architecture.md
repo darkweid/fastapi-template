@@ -137,7 +137,7 @@ the escape hatch for roles that may reach another user's object.
 ---
 ## Project Layout
 ```
-├── .github/                             # CI/CD workflows, docs-only-change action, dependabot
+├── .github/                             # CI/CD workflows, their scripts, docs-only-change action, dependabot
 ├── docs/                                # Project documentation (docs/readme/*.md)
 ├── infra/                               # Infrastructure and deployment assets
 │   ├── ansible/                         # Server provisioning: bootstrap/site/reboot playbooks and roles

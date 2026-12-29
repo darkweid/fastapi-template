@@ -25,7 +25,7 @@ permissions:
   contents: read
   pull-requests: read
   # The `changes` gate lists this repository's artifacts to find a passing run
-  # of the same tree.
+  # of the same tree, and its runs to find the commit a push is compared with.
   actions: read
 
 jobs:
@@ -50,11 +50,21 @@ jobs:
           # The action diffs two commits; shallow history cannot reach the base.
           fetch-depth: 0
 
+      - name: Find the commit this push is compared with
+        id: base
+        if: ${{ github.event_name == 'push' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base="$(.github/scripts/push_base.sh)"
+          echo "sha=${base}" >> "$GITHUB_OUTPUT"
+
       - name: Classify the changed paths
         id: classify
         uses: ./.github/actions/docs-only-change
         with:
-          base: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          base: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || steps.base.outputs.sha }}
           head: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
       # A squash merge lands a new commit whose tree is byte-for-byte the tree the
