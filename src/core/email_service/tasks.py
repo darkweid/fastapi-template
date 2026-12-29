@@ -28,12 +28,21 @@ DELIVERY_ECHOING_ERRORS = (
 )
 
 
+# `max_retries` counts the first run: 8 attempts over about 90 minutes, so a mail
+# outlives an outage of the SMTP server.
+DELIVERY_RETRY_LABELS: dict[str, Any] = {
+    "retry_on_error": True,
+    "max_retries": 8,
+    "max_retry_delay": 1800,
+}
+
+
 def get_mailer() -> AbstractMailer:
     """Build a mailer from config; tasks construct it per run."""
     return SmtpMailer(config.broadcasting)
 
 
-@broker.task(task_name="send_email", retry_on_error=True)
+@broker.task(task_name="send_email", **DELIVERY_RETRY_LABELS)
 async def send_email_task(
     subject: str,
     recipients: list[str],
@@ -64,7 +73,7 @@ async def send_email_task(
         raise failure from None
 
 
-@broker.task(task_name="send_email_with_s3_attachments", retry_on_error=True)
+@broker.task(task_name="send_email_with_s3_attachments", **DELIVERY_RETRY_LABELS)
 async def send_email_with_s3_attachments_task(
     subject: str,
     recipients: list[str],
@@ -100,7 +109,7 @@ async def send_email_with_s3_attachments_task(
                 failed_keys: list[str] = []
                 for key in attachment_keys:
                     # Delivery already succeeded above; a delete failure must never
-                    # propagate here, or SmartRetryMiddleware would rerun the whole
+                    # propagate here, or RetryMiddleware would rerun the whole
                     # task and resend the email that already went out.
                     try:
                         await s3.delete_object(key)

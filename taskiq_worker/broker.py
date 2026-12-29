@@ -1,10 +1,9 @@
 from taskiq import InMemoryBroker
 from taskiq.abc.broker import AsyncBroker
-from taskiq.middlewares import SmartRetryMiddleware
 from taskiq_redis import ListRedisScheduleSource, RedisStreamBroker
 
 from src.main.config import config
-from taskiq_worker.middlewares import SentryMiddleware
+from taskiq_worker.middlewares import RetryMiddleware, SentryMiddleware
 
 # taskiq_redis never removes acked entries (XACK only clears the consumer
 # group's pending-entries list), so an uncapped stream grows forever. XADD
@@ -35,7 +34,7 @@ def create_retry_schedule_source() -> RetryScheduleSource:
     return RetryScheduleSource(config.redis.tasks_dsn)
 
 
-# Shared by SmartRetryMiddleware (writes one-shot retry schedules) and the
+# Shared by RetryMiddleware (writes one-shot retry schedules) and the
 # scheduler (fires them when due). None under TESTING: the in-memory broker
 # retries nothing and the scheduler never runs in tests.
 retry_schedule_source: RetryScheduleSource | None = (
@@ -61,7 +60,7 @@ def create_production_broker() -> AsyncBroker:
     # retry fires back-to-back. Delayed retries therefore require a running
     # scheduler process.
     stream_broker.add_middlewares(
-        SmartRetryMiddleware(
+        RetryMiddleware(
             default_retry_count=3,
             default_delay=RETRY_DELAY_SECONDS,
             use_jitter=True,

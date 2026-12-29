@@ -2,7 +2,7 @@
 
 Run exactly one instance: taskiq has no duplicate-fire protection, N
 schedulers fire every cron N times. Delayed retries also flow through this
-process (SmartRetryMiddleware writes them to retry_schedule_source).
+process (RetryMiddleware writes them to retry_schedule_source).
 """
 
 from taskiq import TaskiqScheduler

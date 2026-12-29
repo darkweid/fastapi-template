@@ -13,7 +13,11 @@ from src.core.email_service.schemas import (
     MailTemplateVerificationBody,
 )
 from src.core.email_service.service import EmailService
-from src.core.email_service.tasks import DELIVERY_ECHOING_ERRORS, get_mailer
+from src.core.email_service.tasks import (
+    DELIVERY_ECHOING_ERRORS,
+    DELIVERY_RETRY_LABELS,
+    get_mailer,
+)
 from src.core.errors.describe import reportable
 from src.core.utils.security import mask_email
 from src.core.utils.urls import build_public_url
@@ -112,7 +116,7 @@ async def _deliver_tokenized_email(
         raise failure from None
 
 
-@broker.task(task_name="send_verification_email", retry_on_error=True)
+@broker.task(task_name="send_verification_email", **DELIVERY_RETRY_LABELS)
 async def send_verification_email_task(
     email: str,
     full_name: str,
@@ -140,7 +144,7 @@ async def send_verification_email_task(
     )
 
 
-@broker.task(task_name="send_reset_password_email", retry_on_error=True)
+@broker.task(task_name="send_reset_password_email", **DELIVERY_RETRY_LABELS)
 async def send_reset_password_email_task(
     email: str,
     full_name: str,

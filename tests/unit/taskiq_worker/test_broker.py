@@ -1,9 +1,19 @@
+from typing import Any
 from unittest.mock import AsyncMock
 
-from taskiq import InMemoryBroker
+import pytest
+from taskiq import InMemoryBroker, TaskiqMessage
 from taskiq.middlewares import SmartRetryMiddleware
 from taskiq_redis import RedisStreamBroker
 
+from src.core.email_service.tasks import (
+    send_email_task,
+    send_email_with_s3_attachments_task,
+)
+from src.user.auth.tasks import (
+    send_reset_password_email_task,
+    send_verification_email_task,
+)
 from taskiq_worker.broker import (
     RetryScheduleSource,
     broker,
@@ -42,3 +52,41 @@ async def test_retry_schedule_source_shutdown_disconnects_its_pool() -> None:
     await source.shutdown()
 
     disconnect.assert_awaited_once()
+
+
+def _retry_delays(labels: dict[str, Any], attempts: int) -> list[float]:
+    """Seconds before each retry, as the production broker schedules them."""
+    middleware = next(
+        m
+        for m in create_production_broker().middlewares
+        if isinstance(m, SmartRetryMiddleware)
+    )
+    message = TaskiqMessage(
+        task_id="id", task_name="task", labels=labels, args=[], kwargs={}
+    )
+    return [
+        middleware.make_delay(message, retries=number) for number in range(1, attempts)
+    ]
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        send_email_task,
+        send_email_with_s3_attachments_task,
+        send_verification_email_task,
+        send_reset_password_email_task,
+    ],
+    ids=lambda task: task.task_name,
+)
+def test_a_mail_is_retried_for_an_hour_and_a_half(task: Any) -> None:
+    """Three attempts a minute apart lost every mail of a longer SMTP outage."""
+    delays = _retry_delays(task.labels, attempts=int(task.labels["max_retries"]))
+
+    assert delays == [60, 120, 240, 480, 960, 1800, 1800]
+
+
+def test_a_task_without_the_label_keeps_the_even_delay() -> None:
+    delays = _retry_delays({"retry_on_error": True}, attempts=3)
+
+    assert delays == [pytest.approx(60.5, abs=0.5)] * 2
