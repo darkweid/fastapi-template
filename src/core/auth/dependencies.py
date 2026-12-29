@@ -70,7 +70,7 @@ class RealmAuth(Generic[PrincipalT]):
     authenticated_principal: Callable[..., Coroutine[Any, Any, PrincipalT]]
     logout_identity: Callable[..., Coroutine[Any, Any, SessionIdentity | None]]
     access_by_refresh: Callable[..., Coroutine[Any, Any, tuple[PrincipalT, JWTPayload]]]
-    principal_id_from_refresh_token: Callable[..., Coroutine[Any, Any, str]]
+    session_id_from_refresh_token: Callable[..., Coroutine[Any, Any, str]]
     principal_id_from_access_token: Callable[..., Coroutine[Any, Any, str]]
 
 
@@ -284,8 +284,11 @@ def build_realm_auth(
 
         return principal, payload
 
-    async def principal_id_from_refresh_token(request: Request) -> str:
-        """Subject id of the refresh token, for the rate limiter key.
+    async def session_id_from_refresh_token(request: Request) -> str:
+        """Session id of the refresh token, for the rate limiter key.
+
+        The session and not the subject: the devices of one account must not
+        spend one another's refreshes.
 
         Only routes the refresh cookie is path-scoped to can use this; every
         other authenticated route carries an access token instead and buckets
@@ -299,10 +302,7 @@ def build_realm_auth(
         payload = await verify_token(request, credentials.token, redis_client)
         if payload.get("mode") != "refresh_token":
             raise UnauthorizedException(credentials_error)
-        try:
-            return payload["sub"]
-        except KeyError:
-            raise UnauthorizedException("Invalid or expired token") from None
+        return payload["session_id"]
 
     async def principal_id_from_access_token(request: Request) -> str:
         """Subject id of the access token, for the rate limiter key.
@@ -339,6 +339,6 @@ def build_realm_auth(
         authenticated_principal=authenticated_principal,
         logout_identity=logout_identity,
         access_by_refresh=access_by_refresh,
-        principal_id_from_refresh_token=principal_id_from_refresh_token,
+        session_id_from_refresh_token=session_id_from_refresh_token,
         principal_id_from_access_token=principal_id_from_access_token,
     )

@@ -11,12 +11,14 @@ from src.core.auth.session_issuance import issue_session_pair
 from src.core.auth.tokens import rotate_session_tokens
 from src.core.database.session import get_unit_of_work
 from src.core.errors.exceptions import UnauthorizedException
+from src.core.limiter import default_identifier
 from src.core.limiter.depends import RateLimiter
 from src.core.redis.dependencies import get_redis_client
 from src.core.schemas import SuccessResponse, TokenModel
 from src.user.auth.dependencies import (
     get_access_by_refresh_token,
     get_logout_identity,
+    get_session_id_from_refresh_token,
     verify_csrf,
 )
 from src.user.auth.realm import USER_AUTH_REALM
@@ -445,6 +447,22 @@ def test_login_route_rate_limit_tolerates_shared_ips() -> None:
     assert len(rate_limiters) == 1
     assert rate_limiters[0].times == 5
     assert rate_limiters[0].milliseconds == 60_000
+
+
+def test_refresh_route_rate_limits_tolerate_reloads_and_shared_ips() -> None:
+    """A single-page app that keeps its access token in memory refreshes on every
+    reload, and an office of them shares one address."""
+    route = _get_auth_route(path="/login/refresh", method="POST")
+
+    limits = {
+        limiter.identifier: (limiter.times, limiter.milliseconds)
+        for limiter in _get_route_rate_limiters(route)
+    }
+
+    assert limits == {
+        default_identifier: (300, 15 * 60_000),
+        get_session_id_from_refresh_token: (30, 15 * 60_000),
+    }
 
 
 @pytest.mark.asyncio

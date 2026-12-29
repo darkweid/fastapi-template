@@ -124,7 +124,7 @@ CSRF check fails → 403 (`CsrfFailedError`, `csrf_failed`).
 
 ## 2) Incoming refresh request
 - Endpoint `POST /v1/users/auth/login/refresh` resolves the refresh token via `get_refresh_credentials` (cookie first, `Authorization` header second — see "Transport: cookie vs body" above), runs the CSRF gate (`verify_csrf`) when the token came from the cookie, then uses `get_access_by_refresh_token` to decode the token.
-- Dependency order on the route matters and is pinned by a test. `verify_csrf` is declared as a route-level dependency *between* the IP-based rate limiter and the user-scoped one, because the user-scoped limiter's identifier (`get_user_id_from_refresh_token`) reads and verifies the refresh cookie. Were CSRF checked later, a forged cross-site request would consume the victim's refresh budget — and could reach reuse detection — before being rejected with 403.
+- Dependency order on the route matters and is pinned by a test. `verify_csrf` is declared as a route-level dependency *between* the IP-based rate limiter (300 per 15 minutes) and the session-scoped one (30 per 15 minutes), because the session-scoped limiter's identifier (`get_session_id_from_refresh_token`) reads and verifies the refresh cookie. Were CSRF checked later, a forged cross-site request would consume the victim's refresh budget — and could reach reuse detection — before being rejected with 403.
 - `verify_jti` (`src/core/auth/credentials.py`):
   - Strips `Bearer` prefix if present and decodes JWT with the realm's secret (`JWT_USER_SECRET_KEY` for this realm) through `decode_token`, which also checks `iss` and `aud`.
   - Extracts `jti`, `mode`, `sub` (user_id), `session_id`.

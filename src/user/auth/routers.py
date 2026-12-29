@@ -15,8 +15,8 @@ from src.user.auth.dependencies import (
     get_access_by_refresh_token,
     get_logout_identity,
     get_refresh_transport,
+    get_session_id_from_refresh_token,
     get_token_cookie_responder,
-    get_user_id_from_refresh_token,
     verify_csrf,
 )
 from src.user.auth.schemas import (
@@ -148,21 +148,22 @@ async def login_user(
     dependencies=[
         Depends(  # IP-based rate limiting: bounds an unauthenticated flood
             RateLimiter(
-                times=20,
+                times=300,
                 minutes=15,
             )
         ),
-        # The CSRF gate must precede the user-scoped limiter: its identifier reads the
-        # refresh cookie and verifies it, so a forged cross-site request would
+        # The CSRF gate must precede the session-scoped limiter: its identifier reads
+        # the refresh cookie and verifies it, so a forged cross-site request would
         # otherwise burn the victim's refresh budget (and reach reuse detection)
         # before being rejected. FastAPI caches get_refresh_credentials, so the token
         # is still resolved only once per request.
         Depends(verify_csrf),
-        Depends(  # User-based rate limiting
+        # A page that keeps its access token in memory refreshes on every reload.
+        Depends(
             RateLimiter(
-                times=5,
+                times=30,
                 minutes=15,
-                identifier=get_user_id_from_refresh_token,
+                identifier=get_session_id_from_refresh_token,
             )
         ),
     ],

@@ -4,8 +4,8 @@ from fastapi.routing import APIRoute
 
 from src.core.limiter.depends import RateLimiter
 from src.user.auth.dependencies import (
+    get_session_id_from_refresh_token,
     get_user_id_from_access_token,
-    get_user_id_from_refresh_token,
 )
 from src.user.auth.realm import USER_AUTH_REALM
 
@@ -48,7 +48,8 @@ def test_the_refresh_bound_identifier_is_only_used_where_the_cookie_reaches(
         path
         for path, limiters in limited.items()
         if any(
-            limiter.identifier is get_user_id_from_refresh_token for limiter in limiters
+            limiter.identifier is get_session_id_from_refresh_token
+            for limiter in limiters
         )
         and not path.startswith(USER_AUTH_REALM.refresh_cookie_path)
     ]
