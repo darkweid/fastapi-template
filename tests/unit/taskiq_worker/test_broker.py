@@ -79,9 +79,18 @@ def _retry_delays(labels: dict[str, Any], attempts: int) -> list[float]:
     ],
     ids=lambda task: task.task_name,
 )
-def test_a_mail_is_retried_for_an_hour_and_a_half(task: Any) -> None:
-    """Three attempts a minute apart lost every mail of a longer SMTP outage."""
-    delays = _retry_delays(task.labels, attempts=int(task.labels["max_retries"]))
+@pytest.mark.parametrize("label_type", [None, str], ids=["declared", "as-text"])
+def test_a_mail_is_retried_for_an_hour_and_a_half(
+    task: Any, label_type: type[str] | None
+) -> None:
+    """Three attempts a minute apart lost every mail of a longer SMTP outage. A
+    scheduled retry comes back with its labels as text."""
+    labels = {
+        name: label_type(value) if label_type else value
+        for name, value in task.labels.items()
+    }
+
+    delays = _retry_delays(labels, attempts=int(labels["max_retries"]))
 
     assert delays == [60, 120, 240, 480, 960, 1800, 1800]
 
