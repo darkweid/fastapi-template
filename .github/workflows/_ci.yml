@@ -180,60 +180,6 @@ jobs:
           export PATH="$PWD/.venv/bin:$PATH"
           make lint
 
-  migration-heads:
-    name: Migration HEADs
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.verified != 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Python
-        id: setup-python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.14'
-          cache: 'pip'
-          cache-dependency-path: |
-            infra/requirements/base.txt
-            infra/requirements/prod.txt
-
-      - name: Cache venv
-        id: cache-venv
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .venv
-          key: venv-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('infra/requirements/prod.txt') }}
-
-      - name: Create venv and install deps
-        if: steps.cache-venv.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          python -m venv .venv
-          ./.venv/bin/python -m pip install --upgrade pip
-          ./.venv/bin/pip install -r infra/requirements/prod.txt
-
-      - name: Create .env file from .env.example
-        run: cp .env.example .env
-
-      - name: Check migration HEADs
-        shell: bash
-        run: |
-          PYTHONPATH=$(pwd)
-          export PYTHONPATH
-          echo "--- Alembic heads ---"
-          ./.venv/bin/alembic heads
-          HEADS_COUNT=$(.venv/bin/alembic heads | wc -l)
-          if [ "$HEADS_COUNT" -gt 1 ]; then
-            echo "ERROR: Multiple Alembic heads detected ($HEADS_COUNT)."
-            exit 1
-          else
-            echo "OK: Only one Alembic head found."
-          fi
-
   unit-tests:
     name: Unit tests
     needs: changes
@@ -557,34 +503,6 @@ jobs:
           BACKUP_SMOKE_SUFFIX: ${{ github.run_id }}-${{ github.run_attempt }}
         run: make test-backup
 
-  bandit:
-    name: Bandit
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.verified != 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.14'
-          cache: 'pip'
-          cache-dependency-path: infra/requirements/security.txt
-
-      - name: Install Bandit
-        shell: bash
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r infra/requirements/security.txt
-
-      - name: Run Bandit
-        shell: bash
-        run: bandit -r src scripts migrations -q
-
   pip-audit:
     name: pip-audit
     needs: changes
@@ -671,7 +589,7 @@ jobs:
   # failure or cancellation and nothing is recorded either.
   record-pass:
     name: Record passing tree
-    needs: [changes, lint, migration-heads, unit-tests, integration-tests, backup-smoke, bandit, pip-audit, gitleaks]
+    needs: [changes, lint, unit-tests, integration-tests, backup-smoke, pip-audit, gitleaks]
     if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.changes.outputs.verified != 'true' && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -694,7 +612,7 @@ jobs:
   # human reaches for when they mean production.
   build-and-push:
     name: Build & push image
-    needs: [changes, lint, migration-heads, unit-tests, integration-tests, backup-smoke, bandit, pip-audit, gitleaks]
+    needs: [changes, lint, unit-tests, integration-tests, backup-smoke, pip-audit, gitleaks]
     # Branch and event filtering happens in the caller; here the decision arrives
     # as a single input so stage and prod share one implementation.
     # Checks skipped by a gate count as passed; the explicit status test is what

@@ -17,9 +17,9 @@
 - Coverage follows the same tree. `Unit tests` keeps its `coverage.xml` as a `coverage-<tree id>` artifact. On a push whose checks the gate skips (an already-checked tree, or a documentation-only change), `changes` looks for the report of the nearest first-parent commit whose tree was tested, walking back only past documentation-only commits, and `carry-coverage` uploads it to Coveralls for the pushed commit and saves it again under the pushed tree. When there is none to carry - a code commit without a report, a report expired after 30 days, an API error - `Unit tests` runs on that push instead. Either way every pushed commit gets a Coveralls build, which is what a pull request's coverage change is computed against ("No base build found" otherwise).
 - Callers pass no secrets: CI runs third-party actions on every push and pull request, and needs only the automatic `GITHUB_TOKEN`.
 - Caching: venv by `infra/requirements/dev.txt` hash, pre-commit, deps.
-- Quality: `make lint`, Alembic head check.
+- Quality: `make lint`, which includes Bandit and the single Alembic head check.
 - Tests: generates `.env` from example and runs `make test-cov`.
-- Security: separate `bandit`, `pip-audit`, and `gitleaks` jobs run security checks.
+- Security: `pip-audit` and `gitleaks` have jobs of their own; Bandit runs in `lint`.
 - Dependency audit uses pinned files `infra/requirements/base.txt`, `infra/requirements/dev.txt`, and `infra/requirements/prod.txt` instead of floating installs.
 - `gitleaks` scans every commit reachable from the checked-out one and relies on a narrow repo allowlist only for known example/test placeholders. A secret that was committed fails every later run: revoke it, then add the fingerprint from the job's log to `.gitleaksignore`. CI downloads the release binary; bump `GITLEAKS_VERSION` and `GITLEAKS_SHA256` in `_ci.yml` together, from the release's `checksums.txt`, since Dependabot does not see them.
 - Security jobs are expected to fail on real findings, so dependency bumps should keep lockfiles current.

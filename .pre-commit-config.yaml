@@ -108,8 +108,7 @@ repos:
           - types-requests==2.33.0.20261030
           - types-ujson==5.10.0.20250822
 
-  # Mirrors CI's `bandit -r src scripts migrations -q`: without it a B-finding
-  # first appears minutes after a push, on a run that is otherwise green.
+  # The only Bandit run: CI has no job of its own, its lint job runs this hook.
   - repo: https://github.com/PyCQA/bandit
     rev: 1.9.4
     hooks:
