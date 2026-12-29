@@ -43,6 +43,10 @@ What a provisioned server has:
   provider's console shows. Host key checking stays on; when a run moves sshd to
   another port, it adds the same keys under that port to your `known_hosts`
   itself, read over the connection you verified.
+- Your private key where ssh finds it by itself: a default name in `~/.ssh`, the
+  agent, or an `IdentityFile` in `~/.ssh/config`. For any other file, set
+  `ansible_ssh_private_key_file` in the inventory, or `ANSIBLE_PRIVATE_KEY_FILE` in
+  your shell when each operator keeps the key elsewhere.
 - If the provider has a firewall or security group of its own, it allows
   `sshd_port`, 80 and 443.
 
