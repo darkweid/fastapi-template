@@ -8,6 +8,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from src.core.cache.memory_cache import InMemoryCache
 from src.core.errors.exceptions import InstanceProcessingException
 from src.core.schemas import SuccessResponse
+from src.core.utils.datetime_utils import get_utc_now
 from src.event_log.enums import ActorType
 from src.main.config import config
 from src.user.auth.realm import (
@@ -39,6 +40,7 @@ from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
 from tests.helpers.logs import capture_logger
+from tests.helpers.providers import ProvideValue
 
 
 class FakeUsersRepository:
@@ -273,8 +275,12 @@ async def test_resend_verification_user_already_verified(
 
 @pytest.mark.asyncio
 async def test_reset_password_request_success(
-    fake_session: FakeAsyncSession,
+    fake_session: FakeAsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    now = get_utc_now()
+    monkeypatch.setattr(
+        "src.user.auth.usecases.reset_password_request.get_utc_now", ProvideValue(now)
+    )
     user = build_user()
     users_repo = FakeUsersRepository(user=user)
     uow = build_uow(fake_session, users_repo)
@@ -291,7 +297,7 @@ async def test_reset_password_request_success(
     assert result == SuccessResponse(success=True)
     expected_throttle_key = USER_AUTH_REALM.keys.throttle("password-reset", user.email)
     notifier.send.assert_awaited_once_with(
-        uow=uow, user=user, throttle_key=expected_throttle_key
+        uow=uow, user=user, throttle_key=expected_throttle_key, requested_at=now
     )
     uow.commit.assert_awaited_once()
     assert call_order == ["notify", "commit"]

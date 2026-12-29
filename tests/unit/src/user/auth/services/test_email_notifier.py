@@ -4,6 +4,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from src.core.errors.exceptions import InstanceProcessingException
+from src.core.utils.datetime_utils import get_utc_now
 from src.core.utils.security import build_throttle_key
 from src.user.auth.services.email_notifier import (
     EmailNotifier,
@@ -82,6 +83,21 @@ async def test_email_notifier_queues_task_with_expected_payload(
         "throttle_key": None,
         "throttle_owner": None,
     }
+
+
+async def test_the_request_time_travels_as_an_optional_keyword(
+    fake_redis: InMemoryRedis, fake_uow: FakeUnitOfWork
+) -> None:
+    dispatcher = AsyncMock()
+    notifier = build_notifier(
+        dispatcher, fake_redis, send_reset_password_email_task, "throttled", "log"
+    )
+    requested_at = get_utc_now()
+
+    await notifier.send(uow=fake_uow, user=build_user(), requested_at=requested_at)
+
+    kwargs = dispatcher.enqueue_transactional.await_args.kwargs
+    assert kwargs["requested_at"] == requested_at.isoformat()
 
 
 @pytest.mark.asyncio

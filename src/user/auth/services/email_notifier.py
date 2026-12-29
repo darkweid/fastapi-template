@@ -1,4 +1,5 @@
 from contextlib import suppress
+from datetime import datetime
 from typing import Annotated, Any, NamedTuple
 from uuid import uuid4
 
@@ -90,14 +91,19 @@ class EmailNotifier:
         uow: ApplicationUnitOfWork,
         user: User,
         throttle_key: str | None = None,
+        requested_at: datetime | None = None,
     ) -> ThrottleSlot | None:
         """Queue the email and answer the throttle slot it claimed.
 
         A busy slot raises InstanceProcessingException and queues nothing. The
         caller releases the slot when anything after this fails, the commit
-        included. Without a key nothing is claimed.
+        included. Without a key nothing is claimed. `requested_at` goes only to a
+        task that takes it.
         """
         slot = await self._claim_throttle_slot(throttle_key) if throttle_key else None
+        request_time = (
+            {"requested_at": requested_at.isoformat()} if requested_at else {}
+        )
         try:
             await self.dispatcher.enqueue_transactional(
                 uow,
@@ -106,6 +112,7 @@ class EmailNotifier:
                 user.full_name,
                 throttle_key=slot.key if slot else None,
                 throttle_owner=slot.owner if slot else None,
+                **request_time,
             )
         except Exception as error:
             # The outbox insert failed with the transaction still open: release

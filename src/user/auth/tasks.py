@@ -1,13 +1,17 @@
 from contextlib import suppress
+from datetime import datetime
 from typing import Annotated
 
 from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession
 from taskiq import TaskiqDepends
 
 from loggers import get_logger
 from src.core.auth.challenges import ActiveChallengeRegistry, delete_if_value
 from src.core.auth.errors import ChallengeAlreadyLiveError
 from src.core.auth.one_time_tokens import issue_one_time_token
+from src.core.database.filters import FilterCondition
+from src.core.database.uow import ApplicationUnitOfWork
 from src.core.email_service.schemas import (
     MailTemplateResetPasswordBody,
     MailTemplateVerificationBody,
@@ -21,21 +25,57 @@ from src.core.email_service.tasks import (
 from src.core.errors.describe import reportable
 from src.core.utils.security import mask_email
 from src.core.utils.urls import build_public_url
+from src.event_log.enums import ObjectType
 from src.main.config import config
 from src.user.auth.realm import (
     RESET_PASSWORD_PURPOSE,
     USER_AUTH_REALM,
     VERIFICATION_PURPOSE,
 )
+from src.user.events import UserPasswordChanged, UserPasswordReset
+from src.user.policies import account_blocked, verification_pending
 from taskiq_worker.broker import broker
-from taskiq_worker.dependencies import get_tasks_redis_client, is_retry
+from taskiq_worker.dependencies import (
+    get_tasks_redis_client,
+    get_tasks_session,
+    is_retry,
+)
 
 logger = get_logger(__name__)
+
+
+async def _still_needed(
+    session: AsyncSession, email: str, purpose: str, requested_at: str | None
+) -> bool:
+    """Whether a mail queued up to 90 minutes ago still has a use.
+
+    A blocked or deleted account gets no link, a verified one no verification,
+    and a password set after the reset was asked for ends the need for it.
+    """
+    async with ApplicationUnitOfWork(session) as uow:
+        user = await uow.users.get_single(uow.session, email=email)
+        if user is None or account_blocked(user):
+            return False
+        if purpose == VERIFICATION_PURPOSE:
+            return verification_pending(user)
+        if requested_at is None:
+            return True
+        password_events = await uow.event_logs.get_list(
+            uow.session,
+            conditions=FilterCondition(
+                in_={"event_type": [UserPasswordReset.code, UserPasswordChanged.code]},
+                gt={"created_at": datetime.fromisoformat(requested_at)},
+            ),
+            object_type=ObjectType.USER,
+            object_id=user.id,
+        )
+        return not password_events
 
 
 async def _deliver_tokenized_email(
     *,
     redis_client: Redis,
+    session: AsyncSession,
     email: str,
     purpose: str,
     mode: str,
@@ -47,6 +87,7 @@ async def _deliver_tokenized_email(
     throttle_key: str | None,
     throttle_owner: str | None,
     retry: bool,
+    requested_at: str | None = None,
 ) -> None:
     """Issue a one-time token, send its link by email, clean up on failure.
 
@@ -56,7 +97,8 @@ async def _deliver_tokenized_email(
     sends nothing for the same reason - the newer link reaches the same mailbox.
     One exception: if the failed run could not retire its own challenge (Redis
     unreachable), the retry stops at that one and the user asks for a new link.
-    The retry cannot tell the two apart, hence the warning.
+    The retry cannot tell the two apart, hence the warning. A retry also sends
+    nothing once the account no longer needs the mail.
 
     Token creation happens inside the cleanup scope on purpose: if it fails
     (for example a transient Redis error), the throttle key must be released
@@ -70,6 +112,13 @@ async def _deliver_tokenized_email(
     email_service = EmailService(get_mailer())
     jti: str | None = None
     try:
+        if retry and not await _still_needed(session, email, purpose, requested_at):
+            logger.info(
+                "Skipped a retried %s email for %s: no longer needed",
+                purpose,
+                mask_email(email),
+            )
+            return
         token, jti = await issue_one_time_token(
             realm=USER_AUTH_REALM,
             purpose=purpose,
@@ -125,9 +174,11 @@ async def send_verification_email_task(
     throttle_owner: str | None = None,
     retry: Annotated[bool, TaskiqDepends(is_retry)],
     redis_client: Annotated[Redis, TaskiqDepends(get_tasks_redis_client)],
+    session: Annotated[AsyncSession, TaskiqDepends(get_tasks_session)],
 ) -> None:
     await _deliver_tokenized_email(
         redis_client=redis_client,
+        session=session,
         email=email,
         purpose=VERIFICATION_PURPOSE,
         mode="verification_token",
@@ -151,11 +202,14 @@ async def send_reset_password_email_task(
     *,
     throttle_key: str | None = None,
     throttle_owner: str | None = None,
+    requested_at: str | None = None,
     retry: Annotated[bool, TaskiqDepends(is_retry)],
     redis_client: Annotated[Redis, TaskiqDepends(get_tasks_redis_client)],
+    session: Annotated[AsyncSession, TaskiqDepends(get_tasks_session)],
 ) -> None:
     await _deliver_tokenized_email(
         redis_client=redis_client,
+        session=session,
         email=email,
         purpose=RESET_PASSWORD_PURPOSE,
         mode="reset_password_token",
@@ -169,4 +223,5 @@ async def send_reset_password_email_task(
         throttle_key=throttle_key,
         throttle_owner=throttle_owner,
         retry=retry,
+        requested_at=requested_at,
     )

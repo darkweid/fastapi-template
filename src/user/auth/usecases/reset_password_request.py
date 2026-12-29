@@ -7,6 +7,7 @@ from src.core.database.session import get_unit_of_work
 from src.core.database.uow import ApplicationUnitOfWork
 from src.core.errors.exceptions import InstanceProcessingException
 from src.core.schemas import SuccessResponse
+from src.core.utils.datetime_utils import get_utc_now
 from src.core.utils.security import mask_email
 from src.event_log.actor import Actor
 from src.user.auth.realm import USER_AUTH_REALM
@@ -69,6 +70,7 @@ class ResetPasswordRequestUseCase:
                     uow=uow,
                     user=user,
                     throttle_key=throttle_key,
+                    requested_at=get_utc_now(),
                 )
             except InstanceProcessingException:
                 logger.debug(

@@ -45,7 +45,7 @@ The window has a cost: a thief who replays inside it gets the same pair as the o
 - Parameters: 64 MB memory, 3 iterations, 2 threads.
 - Hashing and verification run off the event loop on a dedicated bounded executor (4 workers), capping concurrent Argon2 memory under request bursts.
 - `needs_password_rehash()` detects outdated hash parameters; `LoginUserUseCase._rehash_if_needed()` upgrades the hash on a successful sign-in. Hashing runs outside the transaction, and the new hash is written only over the one that was verified.
-- A self-service password change retires a reset link that is live at that moment. It does not stop a reset mail still queued, whose link is issued later, or a confirm already past its link check.
+- A self-service password change retires a reset link that is live at that moment. It does not stop a reset mail whose first attempt is still queued, since its link is issued later (a retry of that mail does stop), or a confirm already past its link check.
 
 **Why it matters:** Argon2's memory-hardness makes GPU/ASIC brute-force impractical. Auto-rehash ensures that strengthening parameters takes effect without requiring users to reset passwords.
 
@@ -438,6 +438,7 @@ another" once a shared cache sits on the request path.
 - The worker's Redis client (`get_tasks_redis_client`) is one per worker process, shared across task runs and closed at worker shutdown (`close_tasks_redis_client`).
 - A failed run takes back only what it holds: it retires its own challenge and releases the throttle slot it owns, both by compare-and-delete, then re-raises. That covers a challenge whose store failed, since Redis may have applied it and lost the reply. A newer send to the same address keeps its slot and its link.
 - A retry that finds a challenge live sends nothing: a newer send reached the same mailbox. If the failed run could not retire its own challenge (Redis unreachable), the retry stops at that one too and the user asks for a new link. The retry cannot tell the two apart, so a skip is logged as a warning.
+- A retry re-reads the account first and sends nothing once the mail has no use: the account is blocked or deleted, the address is already verified (verification mail), or the password was reset or changed after the request (reset mail). The last one is read from the event log against the `requested_at` argument of the task.
 - Registration claims the same per-address window as a resend. A busy window skips the email and the registration still succeeds.
 - `RetryMiddleware` (`taskiq_worker/middlewares.py`) retries tasks opted in via `retry_on_error=True`. By default a task runs at most 3 times, about 60 s apart. A `max_retry_delay` label doubles the delay before each retry up to that many seconds: the email tasks (`DELIVERY_RETRY_LABELS`, `src/core/email_service/tasks.py`) run up to 8 times over about 90 minutes, the longest delay 30 minutes. Each retry is written to a Redis schedule source (`ListRedisScheduleSource`, `taskiq_worker/broker.py`) and fired by the scheduler process, so delayed retries need the scheduler running; idempotence-free tasks stay out.
 - Redis Streams delivery is at-least-once: a worker XACKs a message only after the task finishes, so a worker crash between sending the email and acking can redeliver the task and duplicate the send — an accepted trade-off, not a defect.
