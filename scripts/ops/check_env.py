@@ -13,6 +13,9 @@ from urllib.parse import urlparse
 # (PGBACKREST_REPO1_CIPHER_PASS).
 SECRET_KEY_PATTERN = re.compile(r"(PASSWORD|PASS|SECRET|TOKEN|DSN|KEY|KEY_ID)$")
 
+# A bare address: a display name or a list gives a broken From header.
+EMAIL_ADDRESS_PATTERN = re.compile(r"[^@\s<>,]+@[^@\s<>,]+")
+
 # Placeholder suffix .env.example uses, checked separately so an edited
 # .env.example cannot quietly turn the comparison above into a no-op.
 PLACEHOLDER_MARKER = "-not-real"
@@ -246,7 +249,7 @@ def collect_problems(example: dict[str, str], actual: dict[str, str]) -> list[st
         problems.append(f"Exactly one of {' and '.join(EMAIL_TLS_KEYS)} must be true")
 
     sender = actual.get("EMAIL_FROM_ADDRESS") or actual.get("EMAIL_USER")
-    if sender is not None and "@" not in sender:
+    if sender is not None and not EMAIL_ADDRESS_PATTERN.fullmatch(sender):
         problems.append(
             "EMAIL_FROM_ADDRESS, or EMAIL_USER when it is blank, must be an email "
             "address"

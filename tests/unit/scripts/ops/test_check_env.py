@@ -887,7 +887,10 @@ def test_unverified_s3_certificates_are_reported_while_s3_is_enabled(
     )
 
 
-@pytest.mark.parametrize("from_address", ["", "apikey", None])
+@pytest.mark.parametrize(
+    "from_address",
+    ["", "apikey", None, "App <hi@example.org>", "@", "a@b.c, d@e.f"],
+)
 def test_a_login_that_is_no_address_needs_a_sender(from_address: str | None) -> None:
     """SendGrid's login is the word `apikey`: every mail would leave with it as
     the sender and be refused."""
