@@ -2,6 +2,9 @@
 - name: Manage the ops account
   ansible.builtin.import_tasks: ops.yml
 
+- name: Remove operator keys no longer listed
+  ansible.builtin.import_tasks: remove_unlisted_ops_keys.yml
+
 # Created here rather than by the Docker package, so this role does not depend
 # on the docker role having run first.
 - name: Create the docker group

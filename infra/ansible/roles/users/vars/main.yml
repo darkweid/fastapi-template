@@ -1,0 +1,13 @@
+---
+users_ops_listed_keys_file: /run/ops-listed-keys
+users_ops_private_key_file: >-
+  {{ lookup('ansible.builtin.config', 'private_key_file', plugin_type='connection', plugin_name='ssh') }}
+users_ops_listed_keys_sshd: >-
+  ssh -o BatchMode=yes {{ ('-i ' ~ (users_ops_private_key_file | quote)) if users_ops_private_key_file else '' }}
+  {{ ansible_ssh_common_args | default('') }}
+  -p {{ ansible_port }} ops@{{ ansible_host | default(inventory_hostname) }}
+  sudo -n /usr/sbin/sshd -i
+  -o AuthorizedKeysFile={{ users_ops_listed_keys_file }}
+  -o AuthorizedKeysCommand=none
+  -o AuthenticationMethods=publickey
+  -o SetEnv=USERS_OPS_LISTED_KEYS_ONLY=yes

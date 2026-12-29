@@ -1,0 +1,55 @@
+---
+# One call with every key: exclusive: true in a loop would keep only the last one.
+- name: Look for keys that are no longer listed
+  ansible.posix.authorized_key:
+    user: ops
+    key: "{{ users_ops_authorized_keys | join('\n') }}"
+    exclusive: true
+  check_mode: true
+  register: users_ops_unlisted_keys
+
+# The operator may hold both an old and a new key, and the old one opens every
+# ordinary login. So this login goes to an sshd of its own, started through the
+# connection that already works, which accepts the listed keys and nothing else.
+- name: Prove a login with a listed key
+  when:
+    - users_ops_unlisted_keys is changed
+    - not ansible_check_mode
+  block:
+    - name: Write the listed keys to a file of their own
+      ansible.posix.authorized_key:
+        user: ops
+        path: "{{ users_ops_listed_keys_file }}"
+        manage_dir: false
+        key: "{{ users_ops_authorized_keys | join('\n') }}"
+        exclusive: true
+
+    # The variable is set by that sshd alone, so a login that reached the server's
+    # own sshd by another way proves nothing here.
+    - name: Log in with the listed keys only
+      ansible.builtin.command: printenv USERS_OPS_LISTED_KEYS_ONLY
+      become: false
+      register: users_ops_login
+      changed_when: false
+      failed_when: false
+      ignore_unreachable: true
+      vars:
+        # First on the command line, and ssh keeps the first value it is given: a
+        # ProxyJump in ansible_ssh_common_args applies to the inner ssh only.
+        ansible_ssh_args: >-
+          -o ControlPath=none -o {{ ('ProxyCommand=' ~ users_ops_listed_keys_sshd) | quote }}
+
+    - name: Keep every key when no listed one can log in
+      ansible.builtin.assert:
+        that: users_ops_login.stdout | default('') == 'yes'
+        fail_msg: >-
+          No key this machine logs in with is in users_ops_authorized_keys. The
+          listed keys were added and none was removed, so your current key still
+          works. Put your public key on the list and run this again.
+        quiet: true
+
+- name: Remove the keys that are no longer listed
+  ansible.posix.authorized_key:
+    user: ops
+    key: "{{ users_ops_authorized_keys | join('\n') }}"
+    exclusive: true

@@ -136,6 +136,16 @@ Then:
 - Reaching Postgres or Redis on the server: `ssh -L 5432:127.0.0.1:5432 myapp-prod`
   (and `6379` for Redis). Both are published on the server's loopback only.
 
+## Changing the operators' keys
+
+Edit `users_ops_authorized_keys` and run `make server-provision ENV=production`. The
+run adds the new keys, logs in once more with only the listed keys accepted, and
+then removes the others. When that login fails - your own key is not on the list, or
+it has a typo - the run stops with every old key still in place: fix the list and
+run it again. To replace your own key, have the new private key available to ssh
+before the run. That login comes through the server itself, so a key with a `from=`
+restriction does not pass it; keep one listed key without it.
+
 ## Changing the SSH port
 
 Set the new `sshd_port`, check that the provider's own firewall allows it, and run
@@ -154,7 +164,13 @@ the summary.
 If a run or a hand edit leaves you unable to log in, get a root shell through the
 provider: its web console where the account has a password (images that log in by
 key alone often have none, so set one before bootstrap if you want this way in),
-otherwise its rescue system. Then remove
+otherwise its rescue system.
+
+If sshd answers but refuses your key, append the public key to
+`/home/ops/.ssh/authorized_keys` (owner `ops`, mode 0600), put the same key in
+`users_ops_authorized_keys` and run `make server-provision ENV=production`.
+
+If sshd itself is the problem, remove
 `/etc/ssh/sshd_config.d/00-hardening.conf`, run `systemctl daemon-reload` and
 `systemctl restart ssh.socket ssh.service` (plain `systemctl restart ssh` where
 sshd is not socket-activated: `systemctl is-enabled ssh.socket`) and

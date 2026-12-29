@@ -22,9 +22,9 @@
     mode: "0440"
     validate: /usr/sbin/visudo -cf %s
 
-# One call with every key: exclusive: true in a loop would keep only the last one.
+# Only adds. A key that is no longer listed leaves in remove_unlisted_ops_keys.yml,
+# once a listed one has been proven to work.
 - name: Authorise the operators' keys for ops
   ansible.posix.authorized_key:
     user: ops
     key: "{{ users_ops_authorized_keys | join('\n') }}"
-    exclusive: true
