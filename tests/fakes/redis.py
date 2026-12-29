@@ -561,57 +561,52 @@ class InMemoryRedis:
             _normalize_key(key) for key in keys_and_args[:5]
         )
         expected_jti = _normalize_value(keys_and_args[5])
-        used_ttl_seconds = int(keys_and_args[6])
-        grace_seconds = int(keys_and_args[7])
-        session_id = _normalize_value(keys_and_args[8])
-        new_refresh_jti = _normalize_value(keys_and_args[9])
-        refresh_ttl_seconds = int(keys_and_args[10])
-        new_access_jti = _normalize_value(keys_and_args[11])
-        access_ttl_seconds = int(keys_and_args[12])
-        new_refresh_expires_at = int(keys_and_args[13])
-        new_access_expires_at = int(keys_and_args[14])
-        new_issued_at = int(keys_and_args[15])
+        grace_seconds = int(keys_and_args[6])
+        session_id = _normalize_value(keys_and_args[7])
+        new_refresh_jti = _normalize_value(keys_and_args[8])
+        refresh_ttl_seconds = int(keys_and_args[9])
+        new_access_jti = _normalize_value(keys_and_args[10])
+        access_ttl_seconds = int(keys_and_args[11])
+        new_refresh_expires_at = int(keys_and_args[12])
+        new_access_expires_at = int(keys_and_args[13])
+        new_issued_at = int(keys_and_args[14])
 
         now = int(self.wall_clock())
 
-        marker = self._read(used_key)
-        if marker is not None:
-            try:
-                used = json.loads(marker)
-            except ValueError:
-                used = None
-            if isinstance(used, dict):
+        live_jti = self._read(refresh_key)
+        if live_jti is None:
+            return "INVALID"
+        if live_jti != expected_jti:
+            marker = self._read(used_key)
+            if marker is not None:
                 try:
-                    used_at: int | None = int(used.get("at"))
-                except (TypeError, ValueError):
-                    used_at = None
-                if (
-                    used_at is not None
-                    and grace_seconds > 0
-                    and (now - used_at) <= grace_seconds
-                    and isinstance(used.get("refresh_jti"), str)
-                    and self._read(refresh_key) == used["refresh_jti"]
-                ):
-                    return ["REPLAY", marker]
+                    used = json.loads(marker)
+                except ValueError:
+                    used = None
+                if isinstance(used, dict) and used.get("refresh_jti") == live_jti:
+                    try:
+                        used_at = int(used["at"])
+                    except (KeyError, TypeError, ValueError):
+                        return "REUSED"
+                    if now - used_at <= grace_seconds:
+                        return ["REPLAY", marker]
             return "REUSED"
 
-        if self._read(refresh_key) != expected_jti:
-            return "INVALID"
-
-        self._write(
-            used_key,
-            json.dumps(
-                {
-                    "at": now,
-                    "refresh_jti": new_refresh_jti,
-                    "refresh_expires_at": new_refresh_expires_at,
-                    "access_jti": new_access_jti,
-                    "access_expires_at": new_access_expires_at,
-                    "issued_at": new_issued_at,
-                }
-            ),
-            ttl_seconds=used_ttl_seconds,
-        )
+        if grace_seconds > 0:
+            self._write(
+                used_key,
+                json.dumps(
+                    {
+                        "at": now,
+                        "refresh_jti": new_refresh_jti,
+                        "refresh_expires_at": new_refresh_expires_at,
+                        "access_jti": new_access_jti,
+                        "access_expires_at": new_access_expires_at,
+                        "issued_at": new_issued_at,
+                    }
+                ),
+                ttl_seconds=grace_seconds,
+            )
         self._write(refresh_key, new_refresh_jti, ttl_seconds=refresh_ttl_seconds)
         self._write(access_key, new_access_jti, ttl_seconds=access_ttl_seconds)
         self._write(

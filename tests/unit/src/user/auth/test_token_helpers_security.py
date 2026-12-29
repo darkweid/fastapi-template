@@ -6,7 +6,6 @@ import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from src.core.auth.credentials import verify_jti
-from src.core.auth.jwt_payload_schema import JWTPayload
 import src.core.auth.one_time_tokens as one_time_tokens
 import src.core.auth.token_helpers as token_helpers
 import src.core.auth.tokens as tokens
@@ -315,27 +314,6 @@ async def test_issue_one_time_token_invalidates_previous_jti_for_reset_password(
     )
 
 
-@pytest.mark.asyncio
-async def test_validate_token_structure_missing_fields(
-    fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """
-    Given: a refresh payload is missing required jti field.
-    When: refresh token structure validation is executed.
-    Then: UnauthorizedException is raised and all sessions for that user are invalidated.
-    """
-    invalidate_mock = AsyncMock()
-    monkeypatch.setattr(token_helpers, "invalidate_all_sessions", invalidate_mock)
-    payload: JWTPayload = {"sub": "u1", "session_id": "s1", "mode": "refresh_token"}
-
-    with pytest.raises(UnauthorizedException):
-        await token_helpers.validate_token_structure(
-            payload, fake_redis, keys=AUTH_KEYS
-        )
-
-    invalidate_mock.assert_awaited_once_with("u1", fake_redis, keys=AUTH_KEYS)
-
-
 SUCCESSOR = token_helpers.SessionPair(
     issued_at=FROZEN_NOW,
     refresh_jti="j2",
@@ -357,6 +335,7 @@ async def test_execute_token_rotation_reused(
 ) -> None:
     """A marker that names no pair can only be answered as reuse, and reuse ends
     the token's own session, not the subject's others."""
+    await fake_redis.set(refresh_jti_key("u1", "s1"), "successor", ex=600)
     await fake_redis.setex(used_refresh_key("u1", "j1"), 100, "used")
     invalidate_mock = AsyncMock()
     monkeypatch.setattr(token_helpers, "invalidate_session", invalidate_mock)
@@ -371,14 +350,16 @@ async def test_execute_token_rotation_reused(
 async def test_execute_token_rotation_invalid(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await fake_redis.set(refresh_jti_key("u1", "s1"), "wrong-jti", ex=600)
+    """Nothing is left to end once the session's refresh key is gone, whatever
+    its markers say."""
+    await fake_redis.setex(used_refresh_key("u1", "j1"), 100, "used")
     invalidate_mock = AsyncMock()
     monkeypatch.setattr(token_helpers, "invalidate_session", invalidate_mock)
 
     with pytest.raises(UnauthorizedException, match="invalidated or expired"):
         await _rotate(fake_redis)
 
-    invalidate_mock.assert_awaited_once_with("u1", "s1", fake_redis, keys=AUTH_KEYS)
+    invalidate_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio

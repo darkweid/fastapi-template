@@ -25,6 +25,8 @@ from src.core.auth.errors import (
     TokenExpiredError,
 )
 from src.core.auth.jwt_payload_schema import JWTPayload
+from src.core.auth.session_issuance import issue_session_pair
+from src.core.auth.tokens import decode_token, rotate_session_tokens
 from src.core.auth.usecases.refresh_access import RefreshAccessUseCase
 from src.core.errors.codes import ErrorCode
 from src.core.errors.exceptions import UnauthorizedException
@@ -333,6 +335,31 @@ async def test_verify_jti_rotated_out_token_is_reuse(
     invalidate_mock.assert_awaited_once_with(
         payload["sub"], payload["session_id"], fake_redis, keys=AUTH_KEYS
     )
+
+
+@pytest.mark.asyncio
+async def test_verify_jti_survives_a_rotation_between_its_reads(
+    fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two tabs refresh at once: the slower one reads Redis while the faster one
+    rotates. Reading the marker before the live jti would see neither the marker
+    nor its own jti, and end the session of an honest client."""
+    monkeypatch.setattr(config.jwt, "REFRESH_TOKEN_REUSE_GRACE_SECONDS", 30)
+    pair = await issue_session_pair(
+        realm=USER_AUTH_REALM, subject_id="user-1", claims={}, redis_client=fake_redis
+    )
+    payload = decode_token(pair.refresh_token, USER_AUTH_REALM.secret)
+    read = fake_redis.get
+
+    async def read_then_rotate(key: str) -> str | None:
+        value = await read(key)
+        monkeypatch.setattr(fake_redis, "get", read)
+        await rotate_session_tokens(payload, fake_redis, realm=USER_AUTH_REALM)
+        return value
+
+    monkeypatch.setattr(fake_redis, "get", read_then_rotate)
+
+    assert await verify_jti(pair.refresh_token, fake_redis, USER_AUTH_REALM) == payload
 
 
 @pytest.mark.asyncio

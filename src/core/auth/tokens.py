@@ -10,7 +10,6 @@ from src.core.auth.redis_keys import AuthRedisKeyBuilder
 from src.core.auth.token_helpers import (
     SessionPair,
     execute_token_rotation,
-    validate_token_structure,
 )
 from src.core.schemas import TokenModel
 from src.core.utils.datetime_utils import get_utc_now
@@ -272,21 +271,19 @@ async def rotate_session_tokens(
     A client whose rotation went through but whose answer was lost presents the
     old token again: inside the grace window, while the refresh token it was
     exchanged for has not been rotated yet, it gets that same pair, byte for
-    byte. Presenting a
-    rotated-out token in any other case is theft until proven otherwise and
-    ends the session, not just this request. The pair keeps the old session id,
+    byte. Presenting a rotated-out token in any other case is theft until proven
+    otherwise and ends the session, not just this request. `old_payload` comes
+    from `verify_jti`, which has checked its claims. The pair keeps the old session id,
     so a client that refreshes does not appear as a new login.
     """
 
-    subject_id, session_id, old_jti = await validate_token_structure(
-        old_payload, redis_client, keys=realm.keys
-    )
-
+    subject_id = old_payload["sub"]
+    session_id = old_payload["session_id"]
     issued_at = now_seconds()
     live_pair = await execute_token_rotation(
         subject_id,
         session_id,
-        old_jti,
+        old_payload["jti"],
         redis_client,
         keys=realm.keys,
         successor=SessionPair(

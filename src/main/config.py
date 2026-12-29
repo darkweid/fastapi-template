@@ -296,11 +296,10 @@ class JWTConfig(BaseSettings):
     # answered with the pair that rotation handed out, as long as the refresh
     # token of that pair has not been rotated yet: the client lost the answer,
     # typically on a mobile network. 0 disables the window and makes every
-    # replay a reuse that ends the session. The cost of the window: a thief
-    # replaying inside it gets the same pair as the owner. The theft is caught
-    # only if both go on refreshing, when one presents a token the other
-    # already rotated; a thief who stops after the replay keeps the access
-    # token until it expires - hence the hard upper bound.
+    # replay a reuse that ends the session. The cost of the window: a thief who
+    # replays inside it gets the same pair as the owner, and one who does so
+    # after every rotation shares the session without being detected. The upper
+    # bound only shortens the time a thief has after each rotation.
     REFRESH_TOKEN_REUSE_GRACE_SECONDS: int = Field(30, ge=0, le=60)
 
     model_config = SettingsConfigDict(extra="ignore")

@@ -1,18 +1,20 @@
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 import json
 from typing import Any, cast
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import jwt
 import pytest
 from redis.asyncio import Redis
 
+from src.core.auth.credentials import verify_jti
 from src.core.auth.errors import RefreshTokenReuseError
 from src.core.auth.jwt_payload_schema import JWTPayload
 from src.core.auth.session_issuance import issue_session_pair
-from src.core.auth.token_helpers import invalidate_session
+from src.core.auth.token_helpers import invalidate_all_sessions, invalidate_session
 import src.core.auth.tokens as tokens
 from src.core.auth.tokens import rotate_session_tokens
 from src.core.errors.exceptions import UnauthorizedException
@@ -22,6 +24,7 @@ from src.main.config import config
 from src.user.auth.realm import USER_AUTH_REALM
 
 KEYS = USER_AUTH_REALM.keys
+AGED_SECONDS = 20
 
 
 def _claims(token: str | None) -> dict[str, Any]:
@@ -89,6 +92,13 @@ async def test_second_use_inside_the_grace_window_gets_the_same_pair(
     subject_id = str(uuid4())
     old = await _login(redis_backend, subject_id)
     rotated = await rotate_session_tokens(old, redis_backend, realm=USER_AUTH_REALM)
+    keys = [
+        *_session_keys(subject_id, old["session_id"]),
+        KEYS.sessions(subject_id),
+        KEYS.used(subject_id, old["jti"]),
+    ]
+    for key in keys:
+        await redis_backend.expire(key, AGED_SECONDS)
     # A retry a second or more later must still get the pair signed at rotation.
     later = get_utc_now() + timedelta(seconds=5)
     monkeypatch.setattr(tokens, "get_utc_now", lambda: later)
@@ -104,6 +114,9 @@ async def test_second_use_inside_the_grace_window_gets_the_same_pair(
         await redis_backend.get(KEYS.access(subject_id, old["session_id"]))
         == _claims(rotated.access_token)["jti"]
     )
+    # A replay that renewed anything would stretch the window or the session.
+    for key in keys:
+        assert 0 < await redis_backend.ttl(key) <= AGED_SECONDS, key
 
 
 async def test_second_use_after_the_pair_was_used_is_reuse(
@@ -127,7 +140,7 @@ async def test_second_use_after_the_pair_was_used_is_reuse(
     )
 
 
-async def test_reuse_after_the_grace_window_ends_only_that_session(
+async def test_reuse_without_a_grace_window_ends_only_that_session(
     redis_backend: Redis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A rotated-out token presented again means it leaked, but it reaches only
@@ -137,6 +150,7 @@ async def test_reuse_after_the_grace_window_ends_only_that_session(
     first = await _login(redis_backend, subject_id)
     second = await _login(redis_backend, subject_id)
     await rotate_session_tokens(first, redis_backend, realm=USER_AUTH_REALM)
+    assert await redis_backend.exists(KEYS.used(subject_id, first["jti"])) == 0
 
     with pytest.raises(UnauthorizedException, match="reuse detected"):
         await rotate_session_tokens(first, redis_backend, realm=USER_AUTH_REALM)
@@ -164,6 +178,7 @@ async def test_reuse_after_the_grace_window_ends_only_that_session(
                     "refresh_expires_at": now + 600,
                     "access_jti": "a",
                     "access_expires_at": now + 60,
+                    "issued_at": now - 60,
                 }
             ),
             id="stale",
@@ -217,40 +232,117 @@ async def test_rotation_prunes_lapsed_sessions_from_the_index(
     ]
 
 
-async def test_the_rotated_access_jti_outlives_the_access_token(
-    redis_backend: Redis,
+async def test_a_rotation_renews_every_lifetime_of_the_session(
+    redis_backend: Redis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Logout names the session by its newest access token even after that token
-    expired, so the record of it must last as long as the refresh token can."""
+    """A wipe finds sessions through the index, so the index and the session's
+    score in it must last as long as its longest key. Logout names the session
+    by its newest access token, expired or not. A used marker has no use past
+    the grace window, and `noeviction` would keep each one."""
+    monkeypatch.setattr(config.jwt, "REFRESH_TOKEN_REUSE_GRACE_SECONDS", 30)
     access_seconds = config.jwt.ACCESS_TOKEN_EXPIRE_MINUTES * 60
     refresh_seconds = config.jwt.REFRESH_TOKEN_EXPIRE_MINUTES * 60
-    assert refresh_seconds > access_seconds
     subject_id = str(uuid4())
     old = await _login(redis_backend, subject_id)
+    session_id = old["session_id"]
+    index_key = KEYS.sessions(subject_id)
+    # The login set the same lifetimes: aged, they show what the rotation renews.
+    for key in [*_session_keys(subject_id, session_id), index_key]:
+        await redis_backend.expire(key, AGED_SECONDS)
+    rotated_at, _ = await redis_backend.time()
+    await redis_backend.zadd(index_key, {session_id: rotated_at + AGED_SECONDS})
 
     await rotate_session_tokens(old, redis_backend, realm=USER_AUTH_REALM)
 
-    latest_access_ttl = await redis_backend.ttl(
-        KEYS.latest_access(subject_id, old["session_id"])
+    lifetimes = {
+        KEYS.access(subject_id, session_id): access_seconds,
+        KEYS.refresh(subject_id, session_id): refresh_seconds,
+        KEYS.latest_access(subject_id, session_id): refresh_seconds,
+        index_key: refresh_seconds,
+        KEYS.used(subject_id, old["jti"]): 30,
+    }
+    for key, seconds in lifetimes.items():
+        assert seconds - 10 < await redis_backend.ttl(key) <= seconds, key
+    score = await redis_backend.zscore(index_key, session_id)
+    assert score is not None
+    assert 0 <= score - (rotated_at + refresh_seconds) < 10
+
+
+async def _live(redis_client: Redis, old: JWTPayload) -> None:
+    pass
+
+
+async def _just_rotated(redis_client: Redis, old: JWTPayload) -> None:
+    await rotate_session_tokens(old, redis_client, realm=USER_AUTH_REALM)
+
+
+async def _successor_rotated(redis_client: Redis, old: JWTPayload) -> None:
+    first = await rotate_session_tokens(old, redis_client, realm=USER_AUTH_REALM)
+    await rotate_session_tokens(
+        cast(JWTPayload, _claims(first.refresh_token)),
+        redis_client,
+        realm=USER_AUTH_REALM,
     )
-    assert access_seconds < latest_access_ttl <= refresh_seconds
 
 
-async def test_a_jti_the_session_never_held_is_invalid_and_ends_the_session(
+async def _window_over(redis_client: Redis, old: JWTPayload) -> None:
+    await _just_rotated(redis_client, old)
+    await redis_client.delete(KEYS.used(old["sub"], old["jti"]))
+
+
+async def _wiped_inside_the_window(redis_client: Redis, old: JWTPayload) -> None:
+    await _just_rotated(redis_client, old)
+    await invalidate_all_sessions(old["sub"], redis_client, keys=KEYS)
+
+
+async def _expired(redis_client: Redis, old: JWTPayload) -> None:
+    await redis_client.delete(KEYS.refresh(old["sub"], old["session_id"]))
+
+
+@pytest.mark.parametrize("entry", ["verify_jti", "rotation"])
+@pytest.mark.parametrize(
+    ("arrange", "refusal"),
+    [
+        (_live, None),
+        (_just_rotated, None),
+        (_successor_rotated, RefreshTokenReuseError),
+        (_window_over, RefreshTokenReuseError),
+        (_wiped_inside_the_window, UnauthorizedException),
+        (_expired, UnauthorizedException),
+    ],
+)
+async def test_the_pre_check_and_the_rotation_judge_a_token_alike(
     redis_backend: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+    entry: str,
+    arrange: Callable[[Redis, JWTPayload], Awaitable[None]],
+    refusal: type[UnauthorizedException] | None,
 ) -> None:
-    """A refresh token whose jti is not the session's live one was never minted
-    for it; rotation must neither accept it nor leave the session usable."""
-    subject_id = str(uuid4())
-    old = await _login(redis_backend, subject_id)
-    forged = cast(JWTPayload, {**old, "jti": str(uuid4())})
+    """A token `verify_jti` refuses never reaches the rotation, and a reuse
+    named for a session that already ended would record a theft nobody saw."""
+    monkeypatch.setattr(config.jwt, "REFRESH_TOKEN_REUSE_GRACE_SECONDS", 30)
+    old = await _login(redis_backend, str(uuid4()))
+    await arrange(redis_backend, old)
+    # A verdict of reuse would name the session whether or not it was still there.
+    ended = AsyncMock(return_value=True)
+    monkeypatch.setattr("src.core.auth.token_helpers.invalidate_session", ended)
+    monkeypatch.setattr("src.core.auth.credentials.invalidate_session", ended)
 
-    with pytest.raises(UnauthorizedException, match="invalidated or expired"):
-        await rotate_session_tokens(forged, redis_backend, realm=USER_AUTH_REALM)
-
-    assert (
-        await redis_backend.exists(*_session_keys(subject_id, old["session_id"])) == 0
+    judge = (
+        verify_jti(
+            jwt.encode(dict(old), USER_AUTH_REALM.secret, config.jwt.ALGORITHM),
+            redis_backend,
+            USER_AUTH_REALM,
+        )
+        if entry == "verify_jti"
+        else rotate_session_tokens(old, redis_backend, realm=USER_AUTH_REALM)
     )
+    if refusal is None:
+        await judge
+        return
+    with pytest.raises(UnauthorizedException) as caught:
+        await judge
+    assert type(caught.value) is refusal
 
 
 async def test_concurrent_rotations_of_one_token_register_exactly_one_pair(
