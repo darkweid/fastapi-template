@@ -92,6 +92,9 @@ jobs:
       - name: Verify
         run: infra/ansible/tests/ci/verify.sh
 
+      - name: A published port is open by its host port only
+        run: infra/ansible/tests/ci/published_ports.sh
+
       - name: CHECK=1 previews a port move without changing anything
         run: infra/ansible/tests/ci/check_mode.sh
 

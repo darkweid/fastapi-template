@@ -85,12 +85,11 @@
   ansible.builtin.assert:
     that:
       - firewall_public_tcp_ports | length >= 1
-      - firewall_public_tcp_ports | length <= 15
       - firewall_public_tcp_ports | map('int') | select('ge', 1) | select('le', 65535) | list | length == firewall_public_tcp_ports | length
       - firewall_trusted_interfaces | select('match', '^[A-Za-z0-9_.-]{1,15}$') | list | length == firewall_trusted_interfaces | length
     fail_msg: >-
-      firewall_public_tcp_ports takes 1 to 15 port numbers (an iptables multiport
-      limit); firewall_trusted_interfaces takes exact interface names, no wildcards.
+      firewall_public_tcp_ports takes one or more port numbers;
+      firewall_trusted_interfaces takes exact interface names, no wildcards.
     quiet: true
 
 - name: Install the DOCKER-USER rules script

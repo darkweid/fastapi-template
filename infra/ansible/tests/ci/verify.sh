@@ -94,7 +94,8 @@ expected_chain="$(printf '%s\n' \
     '-A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN' \
     '-A DOCKER-USER -i docker0 -j RETURN' \
     '-A DOCKER-USER -i br-+ -j RETURN' \
-    '-A DOCKER-USER -p tcp -m multiport --dports 80,443 -j RETURN' \
+    '-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 80 --ctdir ORIGINAL -j RETURN' \
+    '-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 443 --ctdir ORIGINAL -j RETURN' \
     '-A DOCKER-USER -j DROP' \
     '-A DOCKER-USER -j RETURN')"
 check_chain() {

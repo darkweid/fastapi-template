@@ -19,9 +19,12 @@ What a provisioned server has:
   root key.
 - sshd on `sshd_port` with keys only, no root login, `AllowUsers ops deploy`.
 - ufw allowing SSH, 80 and 443, plus a `DOCKER-USER` chain that drops everything
-  forwarded to a container except 80/443 and Docker's own bridges. Docker
-  publishes ports past ufw; this chain is what filters them. It is in place
-  before Docker starts at boot, and Docker does not start when it cannot be applied.
+  forwarded to a container except traffic to the host ports 80 and 443 and from
+  Docker's own bridges. Docker publishes ports past ufw; this chain is what filters
+  them. `firewall_public_tcp_ports` lists host ports, the left side of a compose
+  `ports` entry: `8080:80` opens with 8080 on the list, not with 80. The chain is in
+  place before Docker starts at boot, and Docker does not start when it cannot be
+  applied.
 - Docker CE from Docker's repository (key shipped in `roles/docker/files`),
   `local` log driver with rotation, `live-restore`.
 - Security updates installed by `unattended-upgrades`, never an automatic reboot;
