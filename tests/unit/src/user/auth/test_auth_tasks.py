@@ -99,7 +99,7 @@ async def test_send_verification_email_cleans_up_token_and_throttle_on_failure(
         AsyncMock(side_effect=RuntimeError("send failed")),
     )
     monkeypatch.setattr("src.user.auth.tasks.get_mailer", ProvideValue(mock_mailer))
-    await fake_redis.set("throttle:key", "1", ex=60)
+    await fake_redis.zadd("throttle:key", {"1": 1})
 
     with pytest.raises(RuntimeError, match="send failed"):
         await send_verification_email_task(
@@ -165,7 +165,7 @@ async def test_send_reset_password_email_cleans_up_token_and_throttle_on_failure
         AsyncMock(side_effect=RuntimeError("send failed")),
     )
     monkeypatch.setattr("src.user.auth.tasks.get_mailer", ProvideValue(mock_mailer))
-    await fake_redis.set("throttle:key", "1", ex=60)
+    await fake_redis.zadd("throttle:key", {"1": 1})
 
     with pytest.raises(RuntimeError, match="send failed"):
         await send_reset_password_email_task(
@@ -200,7 +200,7 @@ async def test_send_verification_email_releases_throttle_when_token_creation_fai
         "src.user.auth.tasks.issue_one_time_token",
         AsyncMock(side_effect=RuntimeError("token issuance failed")),
     )
-    await fake_redis.set("throttle:key", "1", ex=60)
+    await fake_redis.zadd("throttle:key", {"1": 1})
 
     with pytest.raises(RuntimeError, match="token issuance failed"):
         await send_verification_email_task(
@@ -246,7 +246,7 @@ async def test_a_retry_leaves_the_link_of_a_newer_send_working(
     monkeypatch.setattr("src.user.auth.tasks.get_mailer", ProvideValue(mailer))
     key = USER_AUTH_REALM.keys.one_time(purpose, EMAIL)
     await fake_redis.set(key, "newer-jti", ex=600)
-    await fake_redis.set("throttle:key", "newer-owner", ex=60)
+    await fake_redis.zadd("throttle:key", {"newer-owner": 2})
 
     await task(
         EMAIL,
@@ -260,7 +260,7 @@ async def test_a_retry_leaves_the_link_of_a_newer_send_working(
 
     assert mailer.sent_template_emails == []
     assert await fake_redis.get(key) == "newer-jti"
-    assert await fake_redis.get("throttle:key") == "newer-owner"
+    assert await fake_redis.zrange("throttle:key", 0, -1) == ["newer-owner"]
 
 
 @pytest.mark.parametrize(("task", "purpose"), TASKS)
@@ -317,14 +317,13 @@ async def test_a_failed_send_takes_back_only_what_it_holds(
     fake_redis: InMemoryRedis,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A send can fail after its slot expired and a newer send took over both
-    the slot and the challenge."""
+    """A send can fail after a newer one claimed a slot and the challenge."""
     key = USER_AUTH_REALM.keys.one_time(purpose, EMAIL)
-    await fake_redis.set("throttle:key", "owner", ex=60)
+    await fake_redis.zadd("throttle:key", {"owner": 1})
 
     async def superseded(*_: object, **__: object) -> None:
         await fake_redis.set(key, "newer-jti", ex=600)
-        await fake_redis.set("throttle:key", "newer-owner", ex=60)
+        await fake_redis.zadd("throttle:key", {"newer-owner": 2})
         raise RuntimeError("send failed")
 
     mailer = MockMailer()
@@ -343,7 +342,7 @@ async def test_a_failed_send_takes_back_only_what_it_holds(
         )
 
     assert await fake_redis.get(key) == "newer-jti"
-    assert await fake_redis.get("throttle:key") == "newer-owner"
+    assert await fake_redis.zrange("throttle:key", 0, -1) == ["newer-owner"]
 
 
 @pytest.mark.parametrize(("task", "purpose"), TASKS)

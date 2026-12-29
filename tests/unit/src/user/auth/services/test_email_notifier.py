@@ -3,12 +3,12 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from src.core.auth.send_throttle import ThrottleSlot
 from src.core.errors.exceptions import InstanceProcessingException
 from src.core.utils.datetime_utils import get_utc_now
 from src.core.utils.security import build_throttle_key
 from src.user.auth.services.email_notifier import (
     EmailNotifier,
-    ThrottleSlot,
     logger as email_notifier_logger,
 )
 from src.user.auth.tasks import (
@@ -51,6 +51,7 @@ def build_notifier(
         task=task,  # type: ignore[arg-type]
         throttle_message=throttle_message,
         log_label=log_label,
+        link_ttl_minutes=180,
     )
 
 
@@ -117,36 +118,33 @@ async def test_email_notifier_rejects_throttled_requests(
     )
     user = build_user(email="user@example.com")
     throttle_key = build_throttle_key(throttle_namespace, user.email)
-    await fake_redis.set(throttle_key, "1", ex=60)
+    await notifier.send(uow=fake_uow, user=user, throttle_key=throttle_key)
 
     with pytest.raises(InstanceProcessingException, match=throttle_message):
         await notifier.send(uow=fake_uow, user=user, throttle_key=throttle_key)
 
 
-@pytest.mark.asyncio
-async def test_email_notifier_claims_the_throttle_slot_without_reading_it(
-    fake_redis: InMemoryRedis,
-    fake_uow: FakeUnitOfWork,
+async def test_a_busy_address_waits_out_the_lifetime_of_its_link(
+    fake_redis: InMemoryRedis, fake_uow: FakeUnitOfWork
 ) -> None:
-    """Reading the key and then writing it lets two resends both find it absent.
-
-    The claim has to be one SET NX, so a separate read of the throttle key is
-    the shape of the bug rather than a detail of it.
-    """
+    """Each mail retires the link before it, so one every 15 minutes all day
+    would leave the owner of the address no time to use any."""
     notifier = build_notifier(
-        AsyncMock(), fake_redis, send_verification_email_task, "throttled", "log"
+        AsyncMock(), fake_redis, send_reset_password_email_task, "throttled", "log"
     )
-    user = build_user(email="user@example.com")
-    throttle_key = build_throttle_key("resend_verification", user.email)
-    get_spy = AsyncMock(wraps=fake_redis.get)
-    fake_redis.get = get_spy  # type: ignore[method-assign]
+    started = fake_redis.wall_clock()
 
-    await notifier.send(uow=fake_uow, user=user, throttle_key=throttle_key)
+    async def sent_at(minute: int) -> bool:
+        fake_redis.wall_clock = lambda: started + minute * 60
+        try:
+            await notifier.send(uow=fake_uow, user=build_user(), throttle_key="slot")
+        except InstanceProcessingException:
+            return False
+        return True
 
-    get_spy.assert_not_awaited()
-    assert await fake_redis.exists(throttle_key) == 1
-    with pytest.raises(InstanceProcessingException):
-        await notifier.send(uow=fake_uow, user=user, throttle_key=throttle_key)
+    sent = [minute for minute in range(0, 12 * 60, 5) if await sent_at(minute)]
+
+    assert sent == [0, 15, 30, 45, 60, 240, 420, 600]
 
 
 @pytest.mark.asyncio
@@ -189,7 +187,7 @@ async def test_release_throttle_deletes_key(
     )
     throttle_key = build_throttle_key(throttle_namespace, "user@example.com")
     slot = ThrottleSlot(throttle_key, "owner")
-    await fake_redis.set(slot.key, slot.owner, ex=60)
+    await fake_redis.zadd(slot.key, {slot.owner: 1})
 
     await notifier.release_throttle(slot)
 
@@ -207,30 +205,14 @@ async def test_release_throttle_swallows_redis_errors(
     throttle_namespace: str,
 ) -> None:
     redis_client = AsyncMock()
-    redis_client.eval.side_effect = ConnectionError("redis down")
+    redis_client.zrem.side_effect = ConnectionError("redis down")
     notifier = build_notifier(
         AsyncMock(), redis_client, task, throttle_message, log_label
     )
 
     await notifier.release_throttle(ThrottleSlot("any-key", "owner"))
 
-    redis_client.eval.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_release_throttle_leaves_a_slot_claimed_by_a_newer_send(
-    fake_redis: InMemoryRedis,
-) -> None:
-    """The slot expires in a minute while a commit can take longer to fail: by
-    then the window belongs to another send, and dropping it uncaps the address."""
-    notifier = build_notifier(
-        AsyncMock(), fake_redis, send_verification_email_task, "throttled", "log"
-    )
-    await fake_redis.set("slot", "newer-owner", ex=60)
-
-    await notifier.release_throttle(ThrottleSlot("slot", "older-owner"))
-
-    assert await fake_redis.get("slot") == "newer-owner"
+    redis_client.zrem.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -248,7 +230,7 @@ async def test_the_queued_task_carries_the_slot_the_send_answers(
     )
 
     assert slot is not None
-    assert await fake_redis.get("slot") == slot.owner
+    assert await fake_redis.zrange("slot", 0, -1) == [slot.owner]
     assert dispatcher.enqueue_transactional.await_args.kwargs == {
         "throttle_key": "slot",
         "throttle_owner": slot.owner,

@@ -9,6 +9,7 @@ from typing import Any
 import redis.exceptions as redis_exc
 
 from src.core.auth.redis_scripts import (
+    CLAIM_SEND_SLOT_SCRIPT,
     CONSUME_CHALLENGE_SCRIPT,
     GIVE_BACK_LOGIN_SLOT_SCRIPT,
     ROTATE_REFRESH_TOKEN_SCRIPT,
@@ -385,6 +386,8 @@ class InMemoryRedis:
             if taken > 0:
                 self._write(key, str(taken - 1))
             return 0
+        if normalized == CLAIM_SEND_SLOT_SCRIPT.strip():
+            return self._eval_claim_send_slot(*keys_and_args)
         if normalized == RELEASE_CLAIM_SCRIPT.strip():
             key = _normalize_key(keys_and_args[0])
             if self._read(key) != _normalize_value(keys_and_args[1]):
@@ -506,6 +509,30 @@ class InMemoryRedis:
         if key not in self._expires:
             self._expire(key, int(window))
         return 0 if admitted else max(round(self._expires[key] - _now()), 1)
+
+    def _eval_claim_send_slot(
+        self,
+        key: str,
+        owner: str,
+        interval: str,
+        busy_interval: str,
+        busy_after: str,
+        day: str,
+    ) -> int:
+        now_ms = int(self.wall_clock() * 1000)
+        self._purge_expired(key)
+        sends = {
+            member: score
+            for member, score in self._zsets.get(key, {}).items()
+            if score > now_ms - int(day) * 1000
+        }
+        if sends:
+            wait = busy_interval if len(sends) >= int(busy_after) else interval
+            if now_ms - max(sends.values()) < int(wait) * 1000:
+                return 0
+        self._zsets[key] = {**sends, owner: float(now_ms)}
+        self._expire(key, int(day))
+        return 1
 
     def _eval_consume_challenge(self, numkeys: int, *keys_and_args: Any) -> str:
         if numkeys != 1:

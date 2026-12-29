@@ -28,8 +28,8 @@ class ResetPasswordRequestUseCase:
 
     Answers success whether or not anything was sent, the unelapsed throttle
     window included: a caller must not be able to tell an unknown address from
-    one that was mailed a minute ago. A blocked account is answered the same
-    way and claims, sends and records nothing. The throttle key is released
+    one that was mailed minutes ago. A blocked account is answered the same
+    way and claims, sends and records nothing. The throttle slot is released
     when anything after the claim fails, the commit included.
 
     Side effects:
@@ -90,9 +90,9 @@ class ResetPasswordRequestUseCase:
                 )
                 await uow.commit()
             except Exception:
-                # The rollback discards the outbox row, but the throttle key in
-                # Redis survives it: release it so a retry is not locked out
-                # for the full TTL with no email queued.
+                # The rollback discards the outbox row, but the throttle slot in
+                # Redis survives it: release it so a retry does not wait out the
+                # interval with no email queued.
                 if slot:
                     await self.notifier.release_throttle(slot)
                 raise

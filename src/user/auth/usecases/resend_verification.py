@@ -25,7 +25,7 @@ class SendVerificationUseCase:
 
     Answers success whether or not anything was sent: an unknown address, an
     already verified one and a blocked account must look identical from outside,
-    or the endpoint confirms who has an account. The notifier's throttle key is
+    or the endpoint confirms who has an account. The notifier's throttle slot is
     released when the transaction fails to commit, so a failed attempt does not
     lock the address out of a retry.
     """
@@ -79,9 +79,9 @@ class SendVerificationUseCase:
             try:
                 await uow.commit()
             except Exception:
-                # The rollback discards the outbox row, but the throttle key in
-                # Redis survives it: release it so a retry is not locked out
-                # for the full TTL with no email queued.
+                # The rollback discards the outbox row, but the throttle slot in
+                # Redis survives it: release it so a retry does not wait out the
+                # interval with no email queued.
                 if slot:
                     await self.notifier.release_throttle(slot)
                 raise

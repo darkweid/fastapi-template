@@ -7,9 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from taskiq import TaskiqDepends
 
 from loggers import get_logger
-from src.core.auth.challenges import ActiveChallengeRegistry, delete_if_value
+from src.core.auth.challenges import ActiveChallengeRegistry
 from src.core.auth.errors import ChallengeAlreadyLiveError
 from src.core.auth.one_time_tokens import issue_one_time_token
+from src.core.auth.send_throttle import ThrottleSlot, release_send_slot
 from src.core.database.filters import FilterCondition
 from src.core.database.uow import ApplicationUnitOfWork
 from src.core.email_service.schemas import (
@@ -101,9 +102,9 @@ async def _deliver_tokenized_email(
     nothing once the account no longer needs the mail.
 
     Token creation happens inside the cleanup scope on purpose: if it fails
-    (for example a transient Redis error), the throttle key must be released
-    just as when the send itself fails, or the user stays locked out of
-    resends until the throttle TTL expires.
+    (for example a transient Redis error), the throttle slot must be released
+    just as when the send itself fails, or the user waits out the interval with
+    no mail sent.
 
     The `link` field on `template_body` is a placeholder: it is only known
     once the token is turned into a public URL here, so callers pass the rest
@@ -149,7 +150,9 @@ async def _deliver_tokenized_email(
                 )
         if throttle_key and throttle_owner:
             with suppress(Exception):
-                await delete_if_value(throttle_key, throttle_owner, redis_client)
+                await release_send_slot(
+                    ThrottleSlot(throttle_key, throttle_owner), redis_client
+                )
         # An SMTP error quotes the address and a Redis one its command, and taskiq
         # logs whatever leaves the task, so a stand-in is raised, unchained; an error
         # that echoes nothing is raised as it is.
