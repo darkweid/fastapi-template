@@ -24,6 +24,7 @@
 - `gitleaks` scans every commit reachable from the checked-out one and relies on a narrow repo allowlist only for known example/test placeholders. A secret that was committed fails every later run: revoke it, then add the fingerprint from the job's log to `.gitleaksignore`. CI downloads the release binary; bump `GITLEAKS_VERSION` and `GITLEAKS_SHA256` in `_ci.yml` together, from the release's `checksums.txt`, since Dependabot does not see them.
 - Security jobs are expected to fail on real findings, so dependency bumps should keep lockfiles current.
 
+- On a pull request the `Build image` job builds `infra/docker/Dockerfile` without pushing it and imports `src.main.web` and `taskiq_worker.app` inside the image. It holds no `packages: write`.
 - On a push (never on a pull request) the `build-and-push` job builds `infra/docker/Dockerfile` and pushes it to GHCR as `sha-<12>` plus the caller's moving tag — `latest` from prod, `stage` from stage — with buildx layer caching and an `org.opencontainers.image.revision` label. The image is built here so a broken Dockerfile fails in CI, not halfway through a production deploy. A staging build never moves `latest`.
 
 ### CD (`.github/workflows/_deploy.yml`)
@@ -53,6 +54,13 @@
 - Creates an autoupdate PR from a timestamped branch (`chore/pre-commit-autoupdate-*`) with labels `dependencies`, `ci`.
 - When a new autoupdate PR is created, closes superseded open autoupdate PRs and tries to delete their branches.
 - If posting a "superseded" comment fails, the workflow still proceeds to close the superseded PR.
+
+### Required checks and branch rules
+Set these up once in *Settings*; nothing in the repository creates them.
+
+- *Rules → Rulesets*, for `main` (and `stage`): require a pull request and these checks: `ci / Changed paths`, `ci / Lint`, `ci / Unit tests`, `ci / Integration tests`, `ci / Backup smoke`, `ci / pip-audit`, `ci / Gitleaks`, `ci / Build image`. A job a documentation-only change skips counts as passed. Never require the `Ansible` jobs: that workflow is path-filtered, and a required check that never starts blocks the merge.
+- *Environments → production → Deployment branches and tags*: *Selected branches*, `main` only. Without this rule a workflow on any branch can name the environment and read its secrets.
+- *Environments → staging*: allow `main` and `stage`. A `workflow_run` deploy runs on the default branch whatever branch CI ran on, so with `stage` alone every automatic staging deploy is refused.
 
 ### Required Secrets
 CI and Release need none of these: both authenticate to GHCR with the automatic `GITHUB_TOKEN`. Everything below belongs to the CD path, and each contour's CD stays skipped until its `*_DEPLOY_ENABLED` variable is set.
