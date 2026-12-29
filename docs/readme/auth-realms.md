@@ -79,7 +79,10 @@ Follow `src/user/auth/` as the worked example throughout.
    verification, password reset, ...) are the module's own scenarios - build
    them the same way `src/user/auth/usecases/login.py` does, using
    `issue_session_pair` and `LoginThrottle` from
-   `src/core/auth/session_issuance.py`. Refresh and logout need no new
+   `src/core/auth/session_issuance.py`: `take` a slot before hashing, `give_back`
+   on every failure that refused no password, `clear` on success. A flow that
+   mails a link claims `claim_send_slot` (`src/core/auth/send_throttle.py`)
+   for its address. Refresh and logout need no new
    UseCase at all: import `RefreshAccessUseCase` and `LogoutUseCase` from
    `src/core/auth/usecases/` and give each a thin provider module next to the
    realm's other usecases - `src/<module>/auth/usecases/refresh_access.py`
