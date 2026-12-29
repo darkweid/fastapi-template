@@ -5,6 +5,7 @@ import jwt
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from src.core.auth.send_throttle import ThrottleSlot
 from src.core.cache.memory_cache import InMemoryCache
 from src.core.errors.exceptions import InstanceProcessingException
 from src.core.schemas import SuccessResponse
@@ -22,7 +23,6 @@ from src.user.auth.schemas import (
     ResetPasswordModel,
     SendResetPasswordRequestModel,
 )
-from src.user.auth.services.email_notifier import ThrottleSlot
 from src.user.auth.usecases import register as register_module
 from src.user.auth.usecases.register import RegisterUseCase
 from src.user.auth.usecases.resend_verification import SendVerificationUseCase

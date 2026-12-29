@@ -4,6 +4,7 @@ from fastapi import Depends
 from redis.exceptions import RedisError
 
 from loggers import get_logger
+from src.core.auth.send_throttle import ThrottleSlot
 from src.core.database.session import get_unit_of_work
 from src.core.database.uow import ApplicationUnitOfWork
 from src.core.errors.exceptions import InstanceProcessingException
@@ -13,7 +14,6 @@ from src.user.auth.realm import USER_AUTH_REALM
 from src.user.auth.schemas import CreateUserModel
 from src.user.auth.services.email_notifier import (
     EmailNotifier,
-    ThrottleSlot,
     get_verification_notifier,
 )
 from src.user.events import UserRegistered
