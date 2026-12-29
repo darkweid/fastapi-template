@@ -53,7 +53,7 @@ The window has a cost: a thief who replays inside it gets the same pair as the o
 
 `src/user/auth/usecases/login.py`, `reset_password_request.py`, `resend_verification.py`
 
-All authentication endpoints return **identical responses** regardless of whether a user exists:
+Sign-in, password reset and resend verification return **identical responses** regardless of whether a user exists. Registration does not: a taken email or username answers 409 `already_exists`, limited per IP. For the others:
 - Login: verifies the password against a pre-computed dummy hash (`DUMMY_PASSWORD_HASH`) when the user is not found, producing constant execution time.
 - Password reset and resend verification: return `success=True` even if the email is not registered or the account is blocked. A blocked account is refused before the throttle claim: nothing is claimed, sent or recorded.
 - Confirming either link for a blocked account answers like an invalid token. The password reset decides on the locked row, after hashing the new password, and leaves the sessions and the login-failure counter alone.
@@ -65,7 +65,7 @@ All authentication endpoints return **identical responses** regardless of whethe
 
 `src/core/utils/security.py` — `mask_email()`
 
-All authentication flows log emails in masked form: `ab***@cd***`. Used across the login, password-reset, resend-verification and email-verification flows; registration logs the username, and token refresh logs the subject id and never sees an email.
+All authentication flows log emails in masked form: `ab***@cd***`. Used across the login, password-reset, resend-verification and email-verification flows; registration logs the user id, and token refresh logs the subject id and never sees an email.
 
 **Why it matters:** Unmasked emails in logs create a secondary data breach vector. Log aggregation systems, crash reporters, and monitoring dashboards are often less strictly access-controlled than the primary database.
 
