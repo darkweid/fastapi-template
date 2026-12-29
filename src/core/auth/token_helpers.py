@@ -11,10 +11,10 @@ from redis.asyncio import Redis
 
 from loggers import get_logger
 from src.core.auth.errors import RefreshTokenReuseError
+from src.core.auth.realm import AuthRealm
 from src.core.auth.redis_keys import AuthRedisKeyBuilder
 from src.core.auth.redis_scripts import ROTATE_REFRESH_TOKEN_SCRIPT
 from src.core.errors.exceptions import UnauthorizedException
-from src.main.config import config
 
 logger = get_logger(__name__)
 
@@ -138,7 +138,7 @@ async def is_replay_of_live_pair(
     live_refresh_jti: str,
     redis_client: Redis,
     *,
-    keys: AuthRedisKeyBuilder,
+    realm: AuthRealm,
 ) -> bool:
     """Whether a rotated-out refresh token may still be answered with its pair.
 
@@ -149,7 +149,7 @@ async def is_replay_of_live_pair(
     `live_refresh_jti` is read before this call: a rotation writes both keys at
     once, so in the other order one landing in between looks like a reuse.
     """
-    stored = cast(str | None, await redis_client.get(keys.used(subject_id, jti)))
+    stored = cast(str | None, await redis_client.get(realm.keys.used(subject_id, jti)))
     marker = parse_used_marker(stored) if stored is not None else None
     if marker is None or marker.successor.refresh_jti != live_refresh_jti:
         return False
@@ -157,8 +157,7 @@ async def is_replay_of_live_pair(
     # The Redis server clock - the same one the rotation script stamped the
     # marker with, so the comparison needs no clock sync between app instances.
     seconds, _ = await redis_client.time()
-    grace = config.jwt.REFRESH_TOKEN_REUSE_GRACE_SECONDS
-    return int(seconds) - marker.rotated_at <= grace
+    return int(seconds) - marker.rotated_at <= realm.reuse_grace_seconds()
 
 
 async def execute_token_rotation(
@@ -167,7 +166,7 @@ async def execute_token_rotation(
     jti: str,
     redis_client: Redis,
     *,
-    keys: AuthRedisKeyBuilder,
+    realm: AuthRealm,
     successor: SessionPair,
 ) -> SessionPair:
     """
@@ -190,7 +189,7 @@ async def execute_token_rotation(
     got there first is not a new reuse.
     """
 
-    refresh_ttl_seconds = config.jwt.REFRESH_TOKEN_EXPIRE_MINUTES * 60
+    keys = realm.keys
     result: str | list[str] = await cast(
         Awaitable[str | list[str]],
         redis_client.eval(
@@ -202,12 +201,12 @@ async def execute_token_rotation(
             keys.sessions(subject_id),
             keys.latest_access(subject_id, session_id),
             jti,
-            str(config.jwt.REFRESH_TOKEN_REUSE_GRACE_SECONDS),
+            str(realm.reuse_grace_seconds()),
             session_id,
             successor.refresh_jti,
-            str(refresh_ttl_seconds),
+            str(realm.refresh_ttl_minutes() * 60),
             successor.access_jti,
-            str(config.jwt.ACCESS_TOKEN_EXPIRE_MINUTES * 60),
+            str(realm.access_ttl_minutes() * 60),
             str(successor.refresh_expires_at),
             str(successor.access_expires_at),
             str(successor.issued_at),

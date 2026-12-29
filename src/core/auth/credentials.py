@@ -113,7 +113,7 @@ async def verify_jti(token: str, redis_client: Redis, realm: AuthRealm) -> JWTPa
         raise UnauthorizedException("Token invalidated or expired")
 
     if await is_replay_of_live_pair(
-        subject_id, jti, live_jti, redis_client, keys=realm.keys
+        subject_id, jti, live_jti, redis_client, realm=realm
     ):
         return payload_typed
 

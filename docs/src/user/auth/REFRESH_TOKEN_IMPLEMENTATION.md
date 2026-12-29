@@ -153,7 +153,7 @@ CSRF check fails → 403 (`CsrfFailedError`, `csrf_failed`).
     - If the refresh key is missing → `INVALID`, error “Token invalidated or expired”.
     - If the live JTI differs, and `used` is inside the grace window and names it as the successor → `REPLAY`: the caller signs that pair again, nothing is written.
     - If the live JTI differs otherwise (no marker, a stale one, the pair already rotated on, no readable pair) → `REUSED`: end the session, error “Token reuse detected”.
-    - Otherwise (`OK`): set `user:used:<user_id>:<jti>` to the rotation instant (Redis server clock) and the new pair's jtis and expiry instants, as JSON, store the new refresh and access jtis with their TTLs, record the access jti as `user:latest-access:<user_id>:<session_id>` (TTL: the longer of the two lifetimes), refresh the session's entry in the index, and return `OK`.
+    - Otherwise (`OK`): set `user:used:<user_id>:<jti>` to the rotation instant (Redis server clock) and the new pair's jtis and expiry instants, as JSON, store the new refresh and access jtis with their TTLs, record the access jti as `user:latest-access:<user_id>:<session_id>` (TTL: the refresh lifetime), refresh the session's entry in the index, and return `OK`.
     - The marker lives for `REFRESH_TOKEN_REUSE_GRACE_SECONDS`, and with 0 none is written: a live JTI that differs is proof enough of reuse, so the marker only serves the replay.
   - Registering the new pair inside the script is what makes a session wipe (password change, logout everywhere) reliable: a wipe either finds the new keys in the index or leaves the old refresh key gone, so the rotation answers `INVALID`. Written in later round-trips, the pair could land after the wipe and survive it.
 

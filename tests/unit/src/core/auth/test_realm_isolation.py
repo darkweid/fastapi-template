@@ -44,7 +44,6 @@ async def test_two_realms_write_distinct_cookies() -> None:
         TokenCookieResponder(
             realm=realm,
             cookie_config=config.cookie,
-            refresh_token_expire_minutes=60,
         ).apply(
             TokenModel(access_token="a", refresh_token=f"r-{realm.name}"),
             response,

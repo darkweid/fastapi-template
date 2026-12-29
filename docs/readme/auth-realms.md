@@ -1,8 +1,8 @@
 # Adding an Auth Realm
 
 An auth realm is everything that distinguishes one class of principal (users,
-staff, a partner API) from another: its signing secrets, its Redis key
-namespace, and its cookie names. `src/core/auth/` implements token issuing,
+staff, a partner API) from another: its signing secrets, its token lifetimes, its
+Redis key namespace, and its cookie names. `src/core/auth/` implements token issuing,
 verification, rotation, cookies, CSRF, single-use challenges and the request
 dependencies once, parametrized by an `AuthRealm` (`src/core/auth/realm.py`).
 Everything under `src/user/auth/` is the *user* realm's declaration and
@@ -17,10 +17,20 @@ Follow `src/user/auth/` as the worked example throughout.
    STAFF_AUTH_REALM = AuthRealm(
        name="staff",
        session_secret=lambda: config.jwt.JWT_STAFF_SECRET_KEY,
+       access_ttl_minutes=lambda: config.jwt.STAFF_ACCESS_TOKEN_EXPIRE_MINUTES,
+       refresh_ttl_minutes=lambda: config.jwt.STAFF_REFRESH_TOKEN_EXPIRE_MINUTES,
+       reuse_grace_seconds=lambda: config.jwt.REFRESH_TOKEN_REUSE_GRACE_SECONDS,
        one_time_secrets={...},  # only the purposes this realm actually issues
        refresh_cookie_path="/v1/staff/auth/login/refresh",
    )
    ```
+   The lifetimes are the realm's own: a staff session can be shorter than a user's.
+   A realm that wants the users' values names their settings. Declaring an access
+   lifetime longer than the refresh lifetime fails at startup, since a session wipe
+   could not find such a token. `reuse_grace_seconds=lambda: 0` turns every replay of
+   a rotated-out refresh token into a reuse; the price of a longer window is in
+   [security.md](security.md#refresh-token-rotation-and-reuse-detection).
+
    The name becomes the Redis key prefix and the default cookie names
    (`<name>_refresh_token`, `<name>_csrf_token`). `refresh_cookie_path` must
    match where the realm's router ends up mounted (step 6) - a test should
@@ -29,7 +39,8 @@ Follow `src/user/auth/` as the worked example throughout.
 
 2. **Add the secret to config.** One field per realm in `JWTConfig`
    (`src/main/config.py`), e.g. `JWT_STAFF_SECRET_KEY: str = Field(min_length=SECRET_MIN_LENGTH)`,
-   plus one entry per single-use purpose the realm declares. Add the same
+   plus one entry per single-use purpose the realm declares and one per lifetime of
+   its own (`Field(gt=0)`). Add the same
    variables to `.env.example` (with the `-not-real` placeholder marker) and
    `.env.test`. Nothing else in config changes: `JWTConfig.reject_shared_secrets`
    already walks every `*_SECRET_KEY` field by name, so a new field is
@@ -87,7 +98,11 @@ Follow `src/user/auth/` as the worked example throughout.
    `src/core/auth/usecases/` and give each a thin provider module next to the
    realm's other usecases - `src/<module>/auth/usecases/refresh_access.py`
    and `src/<module>/auth/usecases/logout.py`, mirroring
-   `src/user/auth/usecases/refresh_access.py` / `logout.py`.
+   `src/user/auth/usecases/refresh_access.py` / `logout.py`. The refresh route takes
+   its transport from the realm's `refresh_transport`, never from
+   `get_token_transport`: a refresh by cookie must not answer in the body. It
+   declares `verify_csrf` before the limiter keyed by
+   `session_id_from_refresh_token`, which reads the cookie.
    `get_refresh_access_use_case` takes
    `redis_client: Annotated[Redis, Depends(get_redis_client)]` and builds
    `RefreshAccessUseCase` with the realm and an admission callable, plus

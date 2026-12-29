@@ -888,7 +888,6 @@ def _refresh_responder() -> TokenCookieResponder:
     return TokenCookieResponder(
         realm=USER_AUTH_REALM,
         cookie_config=CookieConfig(CSRF_SECRET_KEY=CSRF_SECRET),
-        refresh_token_expire_minutes=60,
     )
 
 

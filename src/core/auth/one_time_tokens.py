@@ -6,7 +6,7 @@ from redis.asyncio import Redis
 from src.core.auth.challenges import INVALID_CHALLENGE_MESSAGE, ActiveChallengeRegistry
 from src.core.auth.errors import ChallengeAlreadyLiveError
 from src.core.auth.realm import AuthRealm
-from src.core.auth.tokens import decode_token, issue_token
+from src.core.auth.tokens import build_token, decode_token
 from src.core.errors.exceptions import UnauthorizedException
 
 IDENTIFIER_CLAIM = "identifier"
@@ -44,13 +44,11 @@ async def issue_one_time_token(
     may have applied it and lost the reply. With Redis still unreachable the
     challenge stays live until its TTL, behind a token nobody holds.
     """
-    token, jti = await issue_token(
+    token, jti = build_token(
         sub=identifier,
         mode=mode,
         ttl_minutes=ttl_minutes,
         secret=realm.one_time_secret(purpose),
-        redis_client=redis_client,
-        keys=None,
         extra_data={**(extra_data or {}), IDENTIFIER_CLAIM: identifier},
     )
 

@@ -609,11 +609,7 @@ class InMemoryRedis:
             )
         self._write(refresh_key, new_refresh_jti, ttl_seconds=refresh_ttl_seconds)
         self._write(access_key, new_access_jti, ttl_seconds=access_ttl_seconds)
-        self._write(
-            latest_access_key,
-            new_access_jti,
-            ttl_seconds=max(refresh_ttl_seconds, access_ttl_seconds),
-        )
+        self._write(latest_access_key, new_access_jti, ttl_seconds=refresh_ttl_seconds)
 
         self._purge_expired(sessions_key)
         index = self._zsets.setdefault(sessions_key, {})

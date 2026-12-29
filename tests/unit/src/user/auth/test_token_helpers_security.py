@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from typing import Any
 from unittest.mock import AsyncMock
 
 import jwt
@@ -7,6 +8,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 
 from src.core.auth.credentials import verify_jti
 import src.core.auth.one_time_tokens as one_time_tokens
+from src.core.auth.session_issuance import issue_session_pair
 import src.core.auth.token_helpers as token_helpers
 import src.core.auth.tokens as tokens
 from src.core.auth.tokens import decode_token
@@ -137,27 +139,6 @@ async def test_create_refresh_token_stores_jti(
         await fake_redis.get(refresh_jti_key(decoded["sub"], decoded["session_id"]))
         == decoded["jti"]
     )
-
-
-@pytest.mark.asyncio
-async def test_issue_token_requires_keys_to_register_a_session(
-    fake_redis: InMemoryRedis,
-) -> None:
-    """
-    Registering a session (redis_key + session_id) without an index namespace
-    (keys) would silently leave that session invisible to a mass wipe. This
-    must fail loudly instead.
-    """
-    with pytest.raises(ValueError, match="keys is required"):
-        await tokens.issue_token(
-            sub="user",
-            mode="refresh_token",
-            ttl_minutes=5,
-            secret=TEST_JWT_USER_SECRET_KEY,
-            redis_client=fake_redis,
-            session_id="session-1",
-            redis_key="some:refresh:key",
-        )
 
 
 @pytest.mark.asyncio
@@ -325,7 +306,7 @@ SUCCESSOR = token_helpers.SessionPair(
 
 async def _rotate(fake_redis: InMemoryRedis) -> token_helpers.SessionPair:
     return await token_helpers.execute_token_rotation(
-        "u1", "s1", "j1", fake_redis, keys=AUTH_KEYS, successor=SUCCESSOR
+        "u1", "s1", "j1", fake_redis, realm=USER_AUTH_REALM, successor=SUCCESSOR
     )
 
 
@@ -416,7 +397,7 @@ async def test_execute_token_rotation_replay_answers_the_first_pair(
         "s1",
         "j1",
         fake_redis,
-        keys=AUTH_KEYS,
+        realm=USER_AUTH_REALM,
         successor=SUCCESSOR._replace(refresh_jti="j3", access_jti="a3"),
     )
 
@@ -476,6 +457,36 @@ async def test_invalidate_all_sessions(fake_redis: InMemoryRedis) -> None:
     assert await fake_redis.exists(refresh_jti_key("1", "s2")) == 0
     assert await fake_redis.exists(AUTH_KEYS.sessions("1")) == 0
     assert await fake_redis.exists(used_refresh_key("1", "j1")) == 1
+
+
+async def test_a_session_created_during_a_wipe_stays_in_the_index(
+    fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sign-in may land between the wipe's read of the index and its cleanup.
+    Dropped from the index with its keys alive, that session would survive every
+    later wipe."""
+    await issue_session_pair(
+        realm=USER_AUTH_REALM, subject_id="1", redis_client=fake_redis, session_id="old"
+    )
+    read_index = fake_redis.zrange
+
+    async def read_then_sign_in(*args: Any) -> list[str]:
+        members = await read_index(*args)
+        await issue_session_pair(
+            realm=USER_AUTH_REALM,
+            subject_id="1",
+            redis_client=fake_redis,
+            session_id="new",
+        )
+        return members
+
+    monkeypatch.setattr(fake_redis, "zrange", read_then_sign_in)
+    await token_helpers.invalidate_all_sessions("1", fake_redis, keys=AUTH_KEYS)
+    monkeypatch.undo()
+
+    assert await fake_redis.zrange(AUTH_KEYS.sessions("1"), 0, -1) == ["new"]
+    assert await fake_redis.exists(refresh_jti_key("1", "new")) == 1
+    assert await fake_redis.exists(refresh_jti_key("1", "old")) == 0
 
 
 @pytest.mark.asyncio

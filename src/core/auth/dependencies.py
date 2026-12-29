@@ -150,11 +150,7 @@ def build_realm_auth(
     def cookie_responder(
         settings: Annotated[Config, Depends(get_settings)],
     ) -> TokenCookieResponder:
-        return TokenCookieResponder(
-            realm=realm,
-            cookie_config=settings.cookie,
-            refresh_token_expire_minutes=settings.jwt.REFRESH_TOKEN_EXPIRE_MINUTES,
-        )
+        return TokenCookieResponder(realm=realm, cookie_config=settings.cookie)
 
     async def refresh_credentials(
         request: Request,
