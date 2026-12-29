@@ -18,6 +18,11 @@ of transport.
   JSON body, and `csrf_token` stays `null`. Native mobile/desktop clients that
   manage their own token storage send this.
 
+A refresh whose token came from the cookie answers with the cookie transport
+whatever the header says (`get_refresh_transport`): a script injected into the page
+can read the CSRF cookie and send the header, and a body answer would hand it the
+refresh token that `httponly` keeps from it.
+
 The header only decides how the *response* is shaped. It has no effect on how an
 *incoming* refresh token is read: `read_refresh_credentials`
 (`src/core/auth/credentials.py`) always checks the realm's refresh cookie first and
@@ -153,7 +158,7 @@ CSRF check fails → 403 (`CsrfFailedError`, `csrf_failed`).
   - Registering the new pair inside the script is what makes a session wipe (password change, logout everywhere) reliable: a wipe either finds the new keys in the index or leaves the old refresh key gone, so the rotation answers `INVALID`. Written in later round-trips, the pair could land after the wipe and survive it.
 
 ## 5) Response
-- The use case returns both new tokens (`TokenModel`); the router then passes them through `TokenCookieResponder.apply` with the resolved transport, which either writes the refresh cookie and strips it from the body (`cookie`) or leaves the body untouched (`body`).
+- The use case returns both new tokens (`TokenModel`); the router then passes them through `TokenCookieResponder.apply` with the transport `get_refresh_transport` resolved, which either writes the refresh cookie and strips it from the body (`cookie`) or leaves the body untouched (`body`).
 
 ## 6) Invalidation helpers
 - `invalidate_all_sessions` (`src/core/auth/token_helpers.py`) walks the realm's `user:sessions:<user_id>` index (ZSET scored by refresh expiry) and deletes every indexed session's `user:access:`, `user:refresh:` and `user:latest-access:` keys; `user:used:*` markers are left to their TTL - the refresh keys are gone, so a replay cannot rotate. Used when a token of an impossible structure is detected (password change and logout everywhere call it too); a detected reuse ends only the token's own session through `invalidate_session`. It is realm-generic: it takes the realm's key namespace as an argument, so it can wipe a session index for any realm, not only this one.

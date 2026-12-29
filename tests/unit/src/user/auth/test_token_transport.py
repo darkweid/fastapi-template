@@ -7,11 +7,14 @@ from httpx2 import ASGITransport, AsyncClient
 import pytest
 
 from src.core.auth.cookies import CSRF_HEADER_NAME
+from src.core.auth.csrf import build_csrf_token
 from src.core.auth.jwt_payload_schema import JWTPayload
 from src.core.auth.token_transport import TokenTransport, get_token_transport
+from src.core.auth.tokens import decode_token
 from src.core.database.session import get_session
 from src.core.redis.dependencies import get_redis_client
 from src.core.schemas import TokenModel
+from src.main.config import config
 from src.system import routers as system_routers
 from src.user import routers as user_routers
 from src.user.auth import routers as user_auth_routers
@@ -214,6 +217,50 @@ async def test_refresh_with_body_transport_returns_both_tokens_and_sets_no_cooki
         "csrf_token": None,
     }
     assert response.headers.get_list("set-cookie") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_header_token", [False, True])
+async def test_a_refresh_by_cookie_never_puts_the_refresh_token_in_the_body(
+    async_client,
+    dependency_overrides: DependencyOverrides,
+    fake_redis: InMemoryRedis,
+    monkeypatch: pytest.MonkeyPatch,
+    with_header_token: bool,
+) -> None:
+    """A script injected into the page can read the CSRF cookie and ask for the
+    body transport; answered in the body, the httponly token would be its own."""
+    user = build_user()
+    cookie_token = await build_refresh_token({"sub": str(user.id)}, fake_redis)
+    dependency_overrides.set(get_redis_client, ProvideValue(fake_redis))
+    monkeypatch.setattr(
+        "src.core.auth.dependencies.load_principal", AsyncMock(return_value=user)
+    )
+    async_client.cookies.set(
+        REFRESH_COOKIE_NAME, cookie_token, path=REFRESH_COOKIE_PATH
+    )
+    headers = {
+        "X-Token-Transport": "body",
+        CSRF_HEADER_NAME: build_csrf_token(cookie_token, config.cookie.CSRF_SECRET_KEY),
+    }
+    if with_header_token:
+        # The cookie wins over the header, so the answer follows the cookie.
+        headers["Authorization"] = await build_refresh_token(
+            {"sub": str(user.id)}, fake_redis
+        )
+
+    response = await async_client.post("/v1/users/auth/login/refresh", headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["refresh_token"] is None
+    refresh_cookie = next(
+        header
+        for header in response.headers.get_list("set-cookie")
+        if header.startswith(f"{REFRESH_COOKIE_NAME}=")
+    )
+    rotated = refresh_cookie.split(";")[0].partition("=")[2]
+    session_id = decode_token(cookie_token, USER_AUTH_REALM.secret)["session_id"]
+    assert decode_token(rotated, USER_AUTH_REALM.secret)["session_id"] == session_id
 
 
 @pytest.mark.asyncio

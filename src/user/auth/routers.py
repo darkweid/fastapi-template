@@ -14,6 +14,7 @@ from src.main.config import config
 from src.user.auth.dependencies import (
     get_access_by_refresh_token,
     get_logout_identity,
+    get_refresh_transport,
     get_token_cookie_responder,
     get_user_id_from_refresh_token,
     verify_csrf,
@@ -172,7 +173,7 @@ async def get_access_by_refresh(
     user_and_payload: Annotated[
         tuple[User, JWTPayload], Depends(get_access_by_refresh_token)
     ],
-    transport: Annotated[TokenTransport, Depends(get_token_transport)],
+    transport: Annotated[TokenTransport, Depends(get_refresh_transport)],
     responder: Annotated[TokenCookieResponder, Depends(get_token_cookie_responder)],
     use_case: Annotated[
         RefreshAccessUseCase[User], Depends(get_refresh_access_use_case)
@@ -181,8 +182,10 @@ async def get_access_by_refresh(
     """
     Refresh the access token using a valid refresh token.
 
-    Browser clients send the refresh cookie together with the `X-CSRF-Token` header.
-    Native clients send the refresh token in the Authorization header.
+    Browser clients send the refresh cookie together with the `X-CSRF-Token` header
+    and always get the new refresh token as a cookie. Native clients send the refresh
+    token in the Authorization header and can ask for the new one in the response body
+    with `X-Token-Transport: body`.
     """
     current_user, old_payload = user_and_payload
     tokens = await use_case.execute(

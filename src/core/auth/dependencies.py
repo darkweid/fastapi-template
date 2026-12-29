@@ -29,6 +29,7 @@ from src.core.auth.errors import RefreshTokenReuseError
 from src.core.auth.jwt_payload_schema import JWTPayload
 from src.core.auth.realm import AuthRealm
 from src.core.auth.reuse import RefreshReuseCallback, report_refresh_reuse
+from src.core.auth.token_transport import TokenTransport, get_token_transport
 from src.core.database.base import Base
 from src.core.database.detached import detached_read
 from src.core.database.repositories import BaseRepository
@@ -59,6 +60,7 @@ class RealmAuth(Generic[PrincipalT]):
     realm: AuthRealm
     cookie_responder: Callable[..., TokenCookieResponder]
     refresh_credentials: Callable[..., Coroutine[Any, Any, RefreshCredentials]]
+    refresh_transport: Callable[..., Coroutine[Any, Any, TokenTransport]]
     verify_csrf: Callable[..., Coroutine[Any, Any, None]]
     authenticate: Callable[..., Coroutine[Any, Any, Authenticated[PrincipalT]]]
     current_principal: Callable[..., Coroutine[Any, Any, PrincipalT]]
@@ -168,6 +170,17 @@ def build_realm_auth(
         if credentials is None:
             raise UnauthorizedException(credentials_error)
         return credentials
+
+    async def refresh_transport(
+        credentials: Annotated[RefreshCredentials, Depends(refresh_credentials)],
+        requested: Annotated[TokenTransport, Depends(get_token_transport)],
+    ) -> TokenTransport:
+        """The transport of a refresh answer: COOKIE for a token that came in one.
+
+        A script on the page can send the cookie and the CSRF token; a body
+        answer would hand it the refresh token that httponly keeps from it.
+        """
+        return TokenTransport.COOKIE if credentials.from_cookie else requested
 
     async def verify_csrf(
         request: Request,
@@ -318,6 +331,7 @@ def build_realm_auth(
         realm=realm,
         cookie_responder=cookie_responder,
         refresh_credentials=refresh_credentials,
+        refresh_transport=refresh_transport,
         verify_csrf=verify_csrf,
         authenticate=authenticate,
         current_principal=current_principal,

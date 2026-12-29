@@ -27,6 +27,7 @@ AuthenticatedUser = Authenticated[User]
 
 get_token_cookie_responder = USER_AUTH.cookie_responder
 get_refresh_credentials = USER_AUTH.refresh_credentials
+get_refresh_transport = USER_AUTH.refresh_transport
 verify_csrf = USER_AUTH.verify_csrf
 authenticate_access_token = USER_AUTH.authenticate
 get_current_user = USER_AUTH.current_principal
