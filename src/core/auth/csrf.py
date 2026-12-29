@@ -28,4 +28,5 @@ def verify_csrf_token(refresh_token: str, provided: str | None, secret: str) -> 
         return False
 
     expected = build_csrf_token(refresh_token, secret)
-    return hmac.compare_digest(expected, provided)
+    # As bytes: compare_digest raises on text outside ASCII, which a client can send.
+    return hmac.compare_digest(expected.encode(), provided.encode())

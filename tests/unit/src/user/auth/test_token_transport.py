@@ -158,16 +158,20 @@ async def test_refresh_from_cookie_without_csrf_header_is_forbidden(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("signature", [b"not-the-right-signature", b"\xe9"])
 async def test_refresh_from_cookie_with_wrong_csrf_header_is_forbidden(
     async_client,
+    signature: bytes,
 ) -> None:
+    """A byte outside ASCII once reached `compare_digest` as text: an
+    unauthenticated 500."""
     async_client.cookies.set(
         REFRESH_COOKIE_NAME, "cookie-refresh-token", path=REFRESH_COOKIE_PATH
     )
 
     response = await async_client.post(
         "/v1/users/auth/login/refresh",
-        headers={CSRF_HEADER_NAME: "not-the-right-signature"},
+        headers={CSRF_HEADER_NAME.encode(): signature},
     )
 
     assert response.status_code == 403
