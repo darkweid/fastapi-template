@@ -22,14 +22,12 @@ async def test_a_session_wipe_leaves_the_other_realm_untouched(
     await issue_session_pair(
         realm=FIRST,
         subject_id=SUBJECT_ID,
-        claims={},
         redis_client=fake_redis,
         session_id="s1",
     )
     await issue_session_pair(
         realm=SECOND,
         subject_id=SUBJECT_ID,
-        claims={},
         redis_client=fake_redis,
         session_id="s2",
     )
@@ -69,7 +67,6 @@ async def test_a_refresh_token_of_one_realm_cannot_rotate_in_another(
     tokens = await issue_session_pair(
         realm=FIRST,
         subject_id=SUBJECT_ID,
-        claims={},
         redis_client=fake_redis,
         session_id="s1",
     )

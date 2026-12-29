@@ -1,5 +1,5 @@
 from collections.abc import Awaitable
-from typing import Any, cast
+from typing import cast
 from uuid import uuid4
 
 from redis.asyncio import Redis
@@ -18,7 +18,6 @@ async def issue_session_pair(
     *,
     realm: AuthRealm,
     subject_id: str,
-    claims: dict[str, Any],
     redis_client: Redis,
     session_id: str | None = None,
 ) -> TokenModel:
@@ -30,13 +29,13 @@ async def issue_session_pair(
     rotates a session its access token never belonged to.
     """
     session_id = session_id or str(uuid4())
-    token_claims = {**claims, "sub": subject_id}
+    data = {"sub": subject_id}
 
     access_token = await create_access_token(
-        token_claims, redis_client, realm=realm, session_id=session_id
+        data, redis_client, realm=realm, session_id=session_id
     )
     refresh_token = await create_refresh_token(
-        token_claims, redis_client, realm=realm, session_id=session_id
+        data, redis_client, realm=realm, session_id=session_id
     )
     return TokenModel(access_token=access_token, refresh_token=refresh_token)
 

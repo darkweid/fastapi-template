@@ -346,7 +346,7 @@ async def test_verify_jti_survives_a_rotation_between_its_reads(
     nor its own jti, and end the session of an honest client."""
     monkeypatch.setattr(config.jwt, "REFRESH_TOKEN_REUSE_GRACE_SECONDS", 30)
     pair = await issue_session_pair(
-        realm=USER_AUTH_REALM, subject_id="user-1", claims={}, redis_client=fake_redis
+        realm=USER_AUTH_REALM, subject_id="user-1", redis_client=fake_redis
     )
     payload = decode_token(pair.refresh_token, USER_AUTH_REALM.secret)
     read = fake_redis.get

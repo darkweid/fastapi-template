@@ -37,7 +37,6 @@ async def _login(redis_client: Redis, subject_id: str) -> JWTPayload:
     pair = await issue_session_pair(
         realm=USER_AUTH_REALM,
         subject_id=subject_id,
-        claims={},
         redis_client=redis_client,
     )
     return cast(JWTPayload, _claims(pair.refresh_token))

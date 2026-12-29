@@ -17,14 +17,12 @@ async def test_execute_invalidates_only_the_named_session(
     await issue_session_pair(
         realm=REALM,
         subject_id=SUBJECT_ID,
-        claims={},
         redis_client=fake_redis,
         session_id="s1",
     )
     await issue_session_pair(
         realm=REALM,
         subject_id=SUBJECT_ID,
-        claims={},
         redis_client=fake_redis,
         session_id="s2",
     )
@@ -45,14 +43,12 @@ async def test_execute_can_invalidate_every_session_of_the_subject(
     await issue_session_pair(
         realm=REALM,
         subject_id=SUBJECT_ID,
-        claims={},
         redis_client=fake_redis,
         session_id="s1",
     )
     await issue_session_pair(
         realm=REALM,
         subject_id=SUBJECT_ID,
-        claims={},
         redis_client=fake_redis,
         session_id="s2",
     )
@@ -75,14 +71,12 @@ async def test_execute_uses_the_realms_own_key_namespace(
     await issue_session_pair(
         realm=REALM,
         subject_id=SUBJECT_ID,
-        claims={},
         redis_client=fake_redis,
         session_id="s1",
     )
     await issue_session_pair(
         realm=other_realm,
         subject_id=SUBJECT_ID,
-        claims={},
         redis_client=fake_redis,
         session_id="s1",
     )

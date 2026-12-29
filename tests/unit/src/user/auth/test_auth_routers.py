@@ -610,7 +610,6 @@ async def test_logout_everywhere_with_a_token_of_an_ended_session_wipes_nothing(
     live = await issue_session_pair(
         realm=USER_AUTH_REALM,
         subject_id=subject_id,
-        claims={},
         redis_client=fake_redis,
         session_id="session-live",
     )
@@ -639,14 +638,12 @@ async def test_logout_everywhere_with_an_expired_token_of_a_live_session_wipes_a
     current = await issue_session_pair(
         realm=USER_AUTH_REALM,
         subject_id=subject_id,
-        claims={},
         redis_client=fake_redis,
         session_id="session-current",
     )
     other = await issue_session_pair(
         realm=USER_AUTH_REALM,
         subject_id=subject_id,
-        claims={},
         redis_client=fake_redis,
         session_id="session-other",
     )
@@ -687,7 +684,6 @@ async def test_logout_everywhere_with_a_rotated_out_access_token_wipes_nothing(
     first = await issue_session_pair(
         realm=USER_AUTH_REALM,
         subject_id=subject_id,
-        claims={},
         redis_client=fake_redis,
         session_id="session-live",
     )
@@ -719,7 +715,6 @@ async def test_logout_with_the_rotated_access_token_ends_the_session(
     first = await issue_session_pair(
         realm=USER_AUTH_REALM,
         subject_id=subject_id,
-        claims={},
         redis_client=fake_redis,
         session_id="session-live",
     )
@@ -760,7 +755,6 @@ async def test_a_refresh_retried_after_a_lost_answer_gets_the_same_pair(
     first = await issue_session_pair(
         realm=USER_AUTH_REALM,
         subject_id=str(user.id),
-        claims={},
         redis_client=fake_redis,
         session_id="session-live",
     )

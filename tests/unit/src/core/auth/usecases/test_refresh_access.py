@@ -24,7 +24,6 @@ async def _build_old_payload(fake_redis: InMemoryRedis, session_id: str = "s1"):
     tokens = await issue_session_pair(
         realm=REALM,
         subject_id=SUBJECT_ID,
-        claims={},
         redis_client=fake_redis,
         session_id=session_id,
     )
@@ -61,7 +60,6 @@ async def test_execute_hands_out_a_live_pair_and_retires_the_old_access_token(
     old_tokens = await issue_session_pair(
         realm=REALM,
         subject_id=SUBJECT_ID,
-        claims={},
         redis_client=fake_redis,
         session_id="s2",
     )

@@ -332,7 +332,6 @@ async def _live_session(fake_redis: InMemoryRedis) -> JWTPayload:
     tokens = await issue_session_pair(
         realm=USER_AUTH_REALM,
         subject_id="user-id",
-        claims={},
         redis_client=fake_redis,
         session_id="session-1",
     )
