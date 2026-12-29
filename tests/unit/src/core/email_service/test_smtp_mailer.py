@@ -9,7 +9,9 @@ from src.core.email_service import smtp_mailer as smtp_mailer_module
 from src.core.email_service.enums import MessageType
 from src.core.email_service.schemas import MailTemplateVerificationBody
 from src.core.email_service.smtp_mailer import SmtpMailer
+from src.core.utils.datetime_utils import get_utc_now
 from src.main.config import BroadcastingConfig
+from tests.helpers.providers import ProvideValue
 
 
 def build_config(**overrides: Any) -> BroadcastingConfig:
@@ -76,6 +78,26 @@ async def test_send_template_accepts_pydantic_body(send_mock: AsyncMock) -> None
     body = sent_message(send_mock).get_content()
     assert "Ada" in body
     assert "https://example.com/verify?token=abc" in body
+
+
+async def test_send_template_supplies_the_year_and_the_logo(
+    send_mock: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = get_utc_now().replace(year=2031)
+    monkeypatch.setattr(smtp_mailer_module, "get_utc_now", ProvideValue(now))
+    logo_url = "https://cdn.example.com/logo.png"
+    mailer = SmtpMailer(build_config(EMAIL_LOGO_URL=logo_url))
+
+    await mailer.send_template(
+        subject="Notification",
+        recipients=["first@example.com"],
+        template_name="notification.html",
+        template_data={"title": "Notification", "message": "Hello"},
+    )
+
+    body = sent_message(send_mock).get_content()
+    assert "Copyright © 2031 App Name" in body
+    assert f'src="{logo_url}"' in body
 
 
 @pytest.mark.asyncio

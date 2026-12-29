@@ -102,6 +102,7 @@ class BroadcastingConfig(BaseSettings):
     EMAIL_PASSWORD: str
     EMAIL_USER: str
     EMAIL_FROM_NAME: str
+    EMAIL_LOGO_URL: str = ""
     EMAIL_USE_TLS: bool
     EMAIL_STARTTLS: bool
     VALIDATE_CERTS: bool

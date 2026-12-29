@@ -196,6 +196,9 @@ changing either later signs every session out and voids every emailed link.
   refuses a localhost value in a deploy.
 - `EMAIL_VERIFY_PATH`, `PASSWORD_RESET_PATH` — the frontend routes those links
   point at.
+- `EMAIL_LOGO_URL` — the logo above every mail, as an absolute URL a mail client
+  can load. Blank sends mail without a logo. The team and service names are in
+  `src/core/email_service/templates/base.html`.
 - `CORS_ALLOWED_ORIGINS` — JSON list.
 - `COOKIE_DOMAIN`, `COOKIE_SAMESITE`, `COOKIE_SECURE` — see the README
   *Auth Cookie & CSRF Configuration* section for the cross-origin SPA case.

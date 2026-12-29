@@ -17,8 +17,9 @@ class MailTemplateVerificationBody(Base):
     name: str
 
 
-class MailTemplateNotificationBody(MailTemplateVerificationBody):
-    pass
+class MailTemplateNotificationBody(Base):
+    title: str
+    message: str
 
 
 class MailTemplateResetPasswordBody(MailTemplateVerificationBody):

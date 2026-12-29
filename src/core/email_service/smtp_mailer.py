@@ -55,7 +55,14 @@ class SmtpMailer(AbstractMailer):
         )
         template = self._template_environment.get_template(template_name)
         message = self._build_message(subject, recipients)
-        message.set_content(template.render(**context), subtype=subtype.value)
+        # What base.html prints around every body.
+        layout = {
+            "year": get_utc_now().year,
+            "logo_url": self._config.EMAIL_LOGO_URL,
+        }
+        message.set_content(
+            template.render({**layout, **context}), subtype=subtype.value
+        )
 
         await self._send(message)
 
