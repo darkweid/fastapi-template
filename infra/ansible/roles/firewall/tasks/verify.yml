@@ -11,9 +11,8 @@
   register: firewall_docker_user_unit
   check_mode: false
 
-# The last two rules are the script's DROP and its unreachable RETURN. A Docker
-# release that switches to its nftables backend has no DOCKER-USER; this fails
-# the run instead of leaving published ports unfiltered.
+# The script's DROP and its unreachable RETURN. A Docker release on the nftables backend has
+# no DOCKER-USER, and this fails the run.
 - name: Require DOCKER-USER to end in DROP
   ansible.builtin.assert:
     that:

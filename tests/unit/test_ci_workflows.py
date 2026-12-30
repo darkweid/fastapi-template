@@ -273,7 +273,7 @@ def test_dependabot_waits_and_leaves_the_postgres_major_alone() -> None:
     ]
 
     assert all(update["cooldown"]["default-days"] >= 7 for update in updates)
-    [postgres] = [u for u in updates if u["directory"] == "/infra/postgres"]
+    [postgres] = [u for u in updates if u.get("directory") == "/infra/postgres"]
     assert postgres["ignore"] == [
         {
             "dependency-name": "postgres",

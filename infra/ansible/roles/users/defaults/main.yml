@@ -1,5 +1,4 @@
 ---
-# A self-hosted runner's fixed egress address only: GitHub-hosted runners leave
-# from a rotating range, and CD would break at the next rotation.
+# Only for a self-hosted runner with a fixed address: GitHub-hosted ones rotate theirs.
 users_deploy_allowed_from: ""
 users_lock_bootstrap_user: true

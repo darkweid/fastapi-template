@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Prints the commit a push is compared with to decide whether it is documentation
-# only: the head of the latest successful push run of the calling workflow on this
-# branch. The commit before the push is not enough, because the run that had to
-# build its code may have been cancelled or have failed. Prints nothing when there
-# is no such commit, and the caller then runs everything. Needs the full history.
+# Prints the commit a push is compared with: the head of the latest successful push run of
+# the calling workflow on this branch, since the run of the commit before the push may have
+# been cancelled or have failed. Prints nothing when there is none. Needs the full history.
 set -euo pipefail
 
 none() {

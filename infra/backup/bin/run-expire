@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
-# Nightly, apart from the backup: removes what retention expired. Hetzner Object Storage
-# cuts a silent delete batch at 60 s and keeps deleting, so an attempt can fail on work
-# that is going fine, and the next one goes on from there. A failure costs no backup:
-# backup.info changes first, and leftover WAL only keeps the repository larger.
+# Nightly: removes what retention expired. Hetzner cuts a silent delete batch at 60 s and
+# keeps deleting, so the next attempt goes on from there. A failure costs no backup:
+# backup.info changes first.
 set -euo pipefail
 
-# An expire holding the lock would make the backup at 22:00 skip its turn. The budget
-# ends the run of 00:00 well before it, the hour a run started by hand later in the day.
+# An expire holding the lock would make the backup of 22:00 skip its turn. The budget ends
+# the scheduled run well before it, the stop hour one started by hand later in the day.
 BUDGET_SECONDS="${EXPIRE_BUDGET_SECONDS:-21600}"
-# UTC, until midnight; 24 turns it off for a run that needs no schedule (the smoke).
+# UTC, until midnight; 24 turns it off (the smoke).
 STOP_HOUR="${EXPIRE_STOP_HOUR:-20}"
 PAUSE_SECONDS="${EXPIRE_PAUSE_SECONDS:-60}"
 
-# Both stops exit 1 and ping nothing, never /fail: one bad night is no incident, and
-# days of silence turn the heartbeat late.
+# Both stops exit 1 and ping nothing: one bad night is no incident, days of silence turn
+# the heartbeat late.
 while true; do
     if [ "$(date -u +%H)" -ge "$STOP_HOUR" ]; then
         echo "run-expire: no new attempt from ${STOP_HOUR}:00 UTC, the backup at 22:00 needs the lock; the next run goes on" >&2

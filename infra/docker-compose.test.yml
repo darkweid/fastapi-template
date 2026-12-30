@@ -1,37 +1,15 @@
-# Ephemeral PostgreSQL and Redis for the integration suite (tests/integration and the real half
-# of tests/contract, `make test-integration`).
+# PostgreSQL and Redis for `make test-integration`. No volumes: the migration test needs an
+# empty database.
 #
-# No volumes: nothing here has to survive a restart, and every run must start from an empty
-# database — the migration test asserts that the whole Alembic chain applies to a clean one.
-#
-# Its own compose project name is passed on the command line (`-p template-test-$$`, see the
-# Makefile), not written here, so two runs — a second developer, a parallel agent, CI beside a
-# local run — never share containers. Nothing is named with `container_name:` either: that key
-# bypasses the compose project and registers the name globally on the daemon, which would
-# reintroduce exactly the collision `-p` is there to prevent.
-#
-# The host port is `${POSTGRES_PORT}` with no default on purpose: an empty value makes the
-# mapping `127.0.0.1::5432`, telling Docker to pick a free port that `docker compose port`
-# reads back. `make test-integration` exports it empty so concurrent runs stay apart; CI does
-# not use this file at all (its Postgres is a GitHub Actions `services:` container).
-#
-# The image is built from infra/postgres/Dockerfile — the same definition the dev stack uses —
-# so extensions and server settings match what the application really runs against. It carries
-# its own tag, though: sharing `template-postgres:19` would let a build from either stack
-# silently replace the image the other one is about to start.
-#
-# Redis runs the deployed image with no password and no persistence: the suite only needs
-# the scripting engine and the command semantics, and the real-Redis fixture FLUSHALLs it
-# around every test. `${REDIS_PORT}` follows the same empty-means-ephemeral rule as Postgres.
-# The image tag must equal the one in infra/docker-compose.yml and the CI service
-# (tests/unit/test_redis_image_pins.py).
+# Parallel runs stay apart: `-p` on the command line names the project, so no
+# `container_name`, and an empty POSTGRES_PORT or REDIS_PORT makes docker pick a free port.
 services:
   postgres:
     build:
       context: ..
       dockerfile: infra/postgres/Dockerfile
     image: template-postgres-test:19
-    # Reaps a healthcheck's orphaned processes, as in infra/docker-compose.yml.
+    # Reaps a healthcheck's orphaned processes.
     init: true
     environment:
       POSTGRES_USER: ${POSTGRES_USER}

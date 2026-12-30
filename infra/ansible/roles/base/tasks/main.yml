@@ -2,8 +2,7 @@
 - name: Check the operating system
   ansible.builtin.import_tasks: assert_os.yml
 
-# update_cache on the install task only: a standalone cache refresh reports
-# changed on every run that refreshes it.
+# Not a task of its own: a cache refresh reports changed every time.
 - name: Install the baseline packages
   ansible.builtin.apt:
     name: "{{ base_packages }}"
@@ -21,9 +20,8 @@
     group: root
     mode: "0644"
 
-# The distro's origins (security and ESM) stay as shipped; apt.conf lists add up
-# across files, so this file only sets what differs. Docker's repository is not
-# an origin: Docker moves only when the operator moves it.
+# apt.conf lists add up across files, so the distro's origins (security and ESM) stay.
+# Docker is not one: it moves only when the operator moves it.
 - name: Keep unattended upgrades from rebooting
   ansible.builtin.copy:
     dest: /etc/apt/apt.conf.d/52unattended-upgrades-local
@@ -39,8 +37,8 @@
     path: /etc/needrestart
   register: base_needrestart
 
-# List mode: an upgrade never restarts dockerd or sshd on its own. A patched
-# library takes effect after a restart or a reboot, which the summary reports.
+# List mode: an upgrade never restarts dockerd or sshd. The summary reports what waits for
+# a restart.
 - name: Keep needrestart from restarting services
   ansible.builtin.copy:
     dest: /etc/needrestart/conf.d/50-ansible.conf
@@ -54,8 +52,7 @@
   community.general.timezone:
     name: UTC
 
-# Whichever time service the release ships (systemd-timesyncd on 24.04, chrony
-# on 26.04) is left in place; this only turns synchronisation on.
+# Whichever time service the release ships: systemd-timesyncd on 24.04, chrony on 26.04.
 - name: Read whether network time sync is on
   ansible.builtin.command: timedatectl show --property=NTP --value
   register: base_ntp
@@ -75,12 +72,9 @@
     group: root
     mode: "0755"
 
-# The app containers log here (the journald driver in infra/docker-compose.yml), so
-# the journal outlives the containers a deploy replaces. The oldest day goes first,
-# whichever limit it reaches; MaxFileSec rotates daily so the age limit removes one
-# day at a time.
-# Every container line arrives through docker.service and shares its rate limit;
-# the default 10000 per 30 s drops lines in a traceback storm.
+# The app containers log here. MaxFileSec rotates daily, so the age limit removes one day at
+# a time. Every container line shares the rate limit of docker.service, whose default of
+# 10000 per 30 s drops lines in a traceback storm.
 - name: Cap the journal
   ansible.builtin.copy:
     dest: /etc/systemd/journald.conf.d/60-size.conf
@@ -110,8 +104,8 @@
     path: /usr/sbin/rsyslogd
   register: base_rsyslog
 
-# journald forwards every line to rsyslog, which would write the container logs
-# into /var/log/syslog a second time, outside the journal's cap.
+# journald forwards every line to rsyslog, which would keep a second copy outside the
+# journal's cap.
 - name: Keep container logs out of /var/log/syslog
   ansible.builtin.copy:
     dest: /etc/rsyslog.d/10-docker-containers.conf

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Replacing the operators' keys. A list this machine's key is not on, or is on with
-# options or a type that the server refuses, must fail the run and change nothing; the
-# keys change only after a login that a listed key alone let through.
+# The operators' keys change only after a login that a listed key alone let through. A list
+# without this machine's key, or with one the server refuses, fails the run and changes
+# nothing.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -121,9 +121,9 @@ sudo systemctl restart ssh.socket ssh.service
 sudo install -o ops -g ops -m 0600 "$keys/rsa.pub" /home/ops/.ssh/authorized_keys2
 refuse rsa ops2
 
-# sshd ignores every file under a home that others can write to, so the key works from
-# the second path only, which the run closes. The planted link leads the test login to
-# that path as well, unless the run removes it first.
+# sshd ignores every file under a home that others can write to, so the key works from the
+# second path only, which the run closes. The planted link leads the test login there too,
+# unless the run removes it first.
 echo "== a listed key in a second path, and a home directory open to everyone"
 echo 'AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/keys.d/%u' | sudo tee "$planted" >/dev/null
 sudo install -D -m 0644 "$keys/ops2.pub" "$second_path/ops"

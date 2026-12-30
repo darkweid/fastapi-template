@@ -34,9 +34,7 @@
   changed_when: false
   check_mode: false
 
-# Runs after site.yml has logged in on the new port, so the way back exists
-# until the new way is proven. Every SSH port this role opened goes, not only
-# the stock 22 and the one bootstrap came in on.
+# After site.yml has logged in on the new port. Every SSH port this role opened goes.
 - name: Close SSH ports left behind by a port change
   community.general.ufw:
     rule: allow
@@ -63,8 +61,7 @@
        | reject('in', firewall_public_tcp_ports | map('int') | list)
        | reject('equalto', firewall_ssh_port | int) | unique | list }}
 
-# No `ufw --force reset`: it leaves a moment with no rules at all, and rules
-# added by hand are the operator's to keep.
+# No `ufw --force reset`: it leaves a moment without rules and drops the operator's own.
 - name: Enable ufw
   community.general.ufw:
     state: enabled
@@ -79,8 +76,7 @@
   ansible.builtin.debug:
     var: firewall_ufw_status.stdout_lines
 
-# A value iptables-restore rejects would fail the unit, and Docker would then
-# start at the next boot with an empty, open DOCKER-USER.
+# A value iptables-restore rejects would fail the unit, and Docker would not start.
 - name: Refuse DOCKER-USER settings iptables would reject
   ansible.builtin.assert:
     that:

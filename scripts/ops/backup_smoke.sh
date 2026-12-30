@@ -1,25 +1,10 @@
 #!/usr/bin/env bash
-# End-to-end check of the backup chain on a local S3 (`make test-backup`, the
-# CI backup-smoke job): MinIO with object lock behind TLS, the postgres image
-# with backups on, stanza-create, a full backup taken from a second container
-# on the server's data and socket volumes (the sidecar's shape), rows written
-# after it, and two verification restores through scripts/ops/backup_verify.sh -
-# one to the latest point, which must return every row, and one to a moment
-# between two rows, which must return only the first. Last, the live restore of
-# `make backup-restore` onto a fresh volume, as on a replacement box: it must
-# return every row and ship the new timeline's history file to the repository.
-# Before the rows, backups switched off and on again, which the hourly check has to
-# notice, and an S3 outage: the server must not restart, a long session must
-# survive, and archiving must recover when the bucket returns. After the restore,
-# what must fail: a target and a backup past a fork, a hole in the WAL, an open gap,
-# a damaged page, a hidden manifest, a damaged object and a lost timeline history;
-# and an expire under Object Lock, which leaves delete markers over locked versions
-# and a repository the drill still restores.
-# Needs Docker and openssl, no secret and no network beyond the image registries.
+# End-to-end check of the backup chain on a local MinIO with object lock (`make test-backup`,
+# the CI backup-smoke job): backups, an S3 outage, the drill, the live restore, and what must
+# be refused or noticed. Needs Docker and openssl, no secret.
 #
-# BACKUP_SMOKE_SUFFIX names the compose project and the image tag (CI passes the
-# run id); every container, volume, network and image it creates is removed on
-# exit.
+# BACKUP_SMOKE_SUFFIX names the compose project and the image tag; everything the run
+# creates is removed on exit.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -66,23 +51,21 @@ pgbackrest_smoke() {
   "${COMPOSE[@]}" exec -T -u postgres postgres pgbackrest --stanza=main "$@"
 }
 
-# The label of a backup in the list: 0 the oldest, -1 the newest.
+# 0 is the oldest, -1 the newest.
 backup_label() {
   pgbackrest_smoke --output=json info \
     | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["backup"][int(sys.argv[1])]["label"])' "$1"
 }
 
-# MinIO reads public.crt/private.key from its certs directory and wants CAs/
-# beside them. Readable by the container user whatever uid it runs as.
+# MinIO reads public.crt and private.key here and wants CAs/ beside them, readable by the
+# container's user.
 mkdir -p "$SMOKE_CERTS_DIR/CAs"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=minio" \
   -keyout "$SMOKE_CERTS_DIR/private.key" -out "$SMOKE_CERTS_DIR/public.crt" 2>/dev/null
 chmod 0755 "$WORK_DIR" "$SMOKE_CERTS_DIR" "$SMOKE_CERTS_DIR/CAs"
 chmod 0644 "$SMOKE_CERTS_DIR/private.key" "$SMOKE_CERTS_DIR/public.crt"
 
-# The same keys .env.backup.example lists, pointed at MinIO. Path-style
-# addressing because "minio" has no per-bucket DNS names; no TLS verification
-# because the certificate is self-signed.
+# The keys of .env.backup.example. Path style: "minio" has no DNS name per bucket.
 cat > "$SMOKE_BACKUP_ENV_FILE" <<EOF
 PGBACKREST_REPO1_S3_BUCKET=backups
 PGBACKREST_REPO1_S3_ENDPOINT=minio
@@ -105,7 +88,7 @@ echo "[smoke] starting MinIO and creating a bucket with object lock"
 
 echo "[smoke] starting PostgreSQL and creating the stanza"
 "${COMPOSE[@]}" up -d --wait postgres
-# What deploy.sh does on a box with backups on.
+# As deploy.sh does.
 "${COMPOSE[@]}" exec -T -u postgres postgres mkdir -p \
   /var/lib/postgresql/pgbackrest/log \
   /var/lib/postgresql/pgbackrest/spool \
@@ -146,8 +129,7 @@ if gap_open; then
   fail "check-archive passed with the gap still open"
 fi
 
-# A crash of the cluster, from the postmaster's log. Nothing else prints these; an
-# untracked child that exits 0 is harmless, so that line alone does not count.
+# Lines the postmaster logs only in a crash. An untracked child that exits 0 is harmless.
 crash_lines() {
   "${COMPOSE[@]}" logs --no-log-prefix postgres 2>/dev/null \
     | grep -cE 'all server processes terminated; reinitializing|terminating any other active' || true
@@ -160,7 +142,7 @@ psql_smoke "SELECT pg_sleep(45)" >/dev/null &
 long_session=$!
 psql_smoke "CREATE TABLE smoke_filler (body text)"
 psql_smoke "INSERT INTO smoke_filler SELECT repeat(md5(i::text), 10) FROM generate_series(1, 1000) i"
-# archive_timeout closes a segment a minute at the latest; do not wait for it.
+# archive_timeout would take a minute.
 psql_smoke "SELECT pg_switch_wal()" >/dev/null
 sleep 30
 [ "$(crash_lines)" = "0" ] || fail "the S3 outage crashed the cluster"
@@ -168,7 +150,7 @@ wait "$long_session" || fail "a long session did not survive the S3 outage"
 
 echo "[smoke] the bucket is back: archiving must recover"
 "${COMPOSE[@]}" up -d --wait minio
-# Until the queued segments are gone, check waits on them and the switch.
+# check waits for the queued segments too.
 for attempt in 1 2 3; do
   pgbackrest_smoke check && break
   [ "$attempt" -lt 3 ] || fail "archiving did not recover after the bucket came back"
@@ -182,16 +164,13 @@ sleep 2
 between="$(psql_smoke "SELECT clock_timestamp()")"
 sleep 2
 psql_smoke "INSERT INTO smoke_marker (id) VALUES (2)"
-# check switches the WAL segment and waits until it is in the repository, so
-# both inserts are recoverable from here on.
+# check waits until its segment is in the repository, so both inserts are recoverable.
 pgbackrest_smoke check
 
-# Stopped, so the live server writes nothing more to the repository: from here
-# on the repository may change only if a drill wrote to it.
+# From here on only a drill could change the repository.
 "${COMPOSE[@]}" stop postgres
 
-# The newest archived segment and the backup labels; a drill that archived
-# or backed up would move one of them.
+# A drill that archived or backed up would move one of them.
 repository_state() {
   "${COMPOSE[@]}" run --rm --no-deps -T -u postgres postgres \
     pgbackrest --stanza=main --output=json info \
@@ -231,16 +210,16 @@ echo "[smoke] checking that the drills left the repository alone"
 repository_state > "$WORK_DIR/repository.after"
 diff "$WORK_DIR/repository.before" "$WORK_DIR/repository.after" \
   || fail "the repository changed during the drills"
-# The point-in-time drill promoted onto timeline 2; its history file in the
-# repository would mean the drill server archived.
+# The point-in-time drill promoted onto timeline 2: its history file here would mean that the
+# drill server archived.
 "${COMPOSE[@]}" run --rm --no-deps mc --insecure ls --recursive smoke/backups > "$WORK_DIR/objects"
 grep -q 'archive/main/' "$WORK_DIR/objects" || fail "the bucket listing shows no archive"
 if grep -q '00000002\.history' "$WORK_DIR/objects"; then
   fail "a drill pushed 00000002.history into the repository"
 fi
 
-# The script of `make backup-restore` on a volume that never held a cluster, then the
-# check that the promoted server archives its new timeline. This stack has no app.
+# On a volume that never held a cluster, then a check that the promoted server archives its
+# new timeline. This stack has no app.
 restore() {
   CONFIRM=1 RESTORE_STOP_SERVICES="" scripts/ops/backup_restore.sh "${COMPOSE[@]}"
 }
@@ -318,8 +297,7 @@ RESTORE_BACKUP="$named_backup" restore || fail "the restore from the backup the 
 
 echo "[smoke] expire under Object Lock: delete markers over locked versions, a drill after"
 oldest_backup="$(backup_label 0)"
-# Time-based retention counts whole days and the smoke cannot wait one; the count type
-# drives the same removal against the same locked bucket.
+# Time-based retention counts whole days, so the smoke expires by count.
 retain_one=(-e PGBACKREST_REPO1_RETENTION_FULL_TYPE=count -e PGBACKREST_REPO1_RETENTION_FULL=1)
 "${COMPOSE[@]}" run --rm --no-deps -T "${retain_one[@]}" backup run-backup diff
 pgbackrest_smoke --output=json info > "$WORK_DIR/kept"
@@ -327,7 +305,7 @@ grep -q "$oldest_backup" "$WORK_DIR/kept" || fail "a backup expired on its own: 
 # The drill below wants a transaction to replay after that backup.
 psql_smoke "CREATE TABLE smoke_after_diff (id int PRIMARY KEY)"
 pgbackrest_smoke check
-# One attempt at any hour: a broken expire must fail here, not retry into the CI timeout.
+# One attempt at any hour: a broken expire must fail here.
 "${COMPOSE[@]}" run --rm --no-deps -T "${retain_one[@]}" -e EXPIRE_BUDGET_SECONDS=0 -e EXPIRE_STOP_HOUR=24 backup run-expire \
   || fail "the expire under Object Lock failed"
 pgbackrest_smoke --output=json info > "$WORK_DIR/expired"
@@ -344,7 +322,7 @@ fi
 "${COMPOSE[@]}" run --rm --no-deps -T mc --insecure --json ls --recursive --versions smoke/backups/pgbackrest/archive/main/ > "$WORK_DIR/archive-versions"
 grep -q '"isDeleteMarker":true' "$WORK_DIR/archive-versions" \
   || fail "expire removed no WAL: the archive holds no delete marker"
-# Prints the version id and the key of a file expire hid; the version must still be there.
+# The version id and the key of a file expire hid; the version must still be there.
 locked_version="$(python3 -c 'import json, sys
 entries = [json.loads(line) for line in open(sys.argv[1])]
 if not any(entry.get("isDeleteMarker") for entry in entries):
@@ -448,11 +426,11 @@ grep -q 'a backup that cannot be restored' "$WORK_DIR/verify.out" || fail "the d
 echo "[smoke] a damaged repository object fails the drill"
 "${COMPOSE[@]}" stop postgres
 "${COMPOSE[@]}" run --rm --no-deps -T mc --insecure ls --recursive smoke/backups > "$WORK_DIR/objects"
-# Bundling leaves small files in bundle/; only one past the bundle limit gets its own object.
+# Small files are in bundle/; one past the bundle limit has an object of its own.
 damaged="$(grep -m1 -oE 'pgbackrest/backup/main/.*/(bundle|pg_data)/[^ ]*' "$WORK_DIR/objects" || true)"
 [ -n "$damaged" ] || fail "the bucket listing shows no backup file to damage"
-# Same size, bytes flipped halfway: a shorter bundle costs every file in it a range error
-# and its HTTP retries, about 50 minutes for one bundle.
+# Same size: a shorter bundle costs every file in it a range error and its HTTP retries,
+# about 50 minutes.
 "${COMPOSE[@]}" run --rm --no-deps -T mc --insecure cat "smoke/backups/$damaged" > "$WORK_DIR/object"
 python3 -c 'import sys
 data = bytearray(open(sys.argv[1], "rb").read())
@@ -470,7 +448,7 @@ echo "[smoke] a lost timeline history: the restore refuses, the way out it names
 "${COMPOSE[@]}" up -d --wait postgres
 restore || fail "the restore before the lost history did not finish"
 psql_smoke "CREATE TABLE smoke_lost (id int PRIMARY KEY)"
-# Enough segments under this timeline for a backup on the reused number to find its own names.
+# Enough segments for a backup on the reused timeline number to find its own names.
 for _ in 1 2 3 4 5; do pgbackrest_smoke check; done
 lost_timeline="$(psql_smoke "SELECT substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8)")"
 "${COMPOSE[@]}" run --rm --no-deps -T mc --insecure ls --recursive smoke/backups > "$WORK_DIR/objects"
@@ -488,7 +466,7 @@ RESTORE_TIMELINE=current restore > "$WORK_DIR/reused" || fail "the restore witho
 grep -q 'set a new PGBACKREST_REPO1_PATH' "$WORK_DIR/reused" \
   || fail "the restore does not say that its timeline number is taken"
 psql_smoke "SELECT pg_switch_wal()" >/dev/null
-# Both run at once, with no segment old and, at first, no failed attempt on record.
+# At once, with no old segment and no failed attempt on record yet.
 for command in "run-backup full" check-archive; do
   # shellcheck disable=SC2086  # the command and its argument
   if "${COMPOSE[@]}" run --rm --no-deps -T -e ARCHIVER_WAIT_SECONDS=20 backup $command 2> "$WORK_DIR/stuck"; then

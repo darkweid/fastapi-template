@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# The Docker APT key ships in the repository instead of being fetched on the server;
-# this pins it to the fingerprint Docker publishes. apt trusts every key in the file,
-# so a second one fails the check as well.
+# Pins the shipped Docker APT key to the fingerprint Docker publishes. apt trusts every key
+# in the file, so a second one fails too.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

@@ -1,6 +1,6 @@
 ---
-# sudo drops SSH_CONNECTION, and an ansible_become variable beats the become keyword, so
-# this is a variable too.
+# sudo drops SSH_CONNECTION. A variable, because an ansible_become variable beats the become
+# keyword.
 - name: Read the addresses of this connection
   ansible.builtin.command: printenv SSH_CONNECTION
   vars:

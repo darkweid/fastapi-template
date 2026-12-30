@@ -1,18 +1,10 @@
 #!/bin/sh
-# Entrypoint of the nginx service (infra/docker-compose.yml), run before the
-# image's own. It writes /etc/nginx/upstream/app_upstream.inc, the servers of
-# the app upstream in main.conf, before nginx reads it. Not named *.conf, so
-# nginx does not load it from conf.d.
+# Writes the servers of the app upstream (main.conf), then runs the image's own entrypoint.
 #
-# infra/deploy/deploy.sh pins the upstream to single app containers while it
-# rolls the app, and records each pin in app_upstream.applied once nginx has
-# reloaded it. /etc/nginx/upstream is a named volume, so the record outlives a
-# restart and a recreation of this container: nginx coming back in the middle
-# of a roll routes where it did, not to the `app` service name, which Docker
-# resolves to every replica - one still booting, or one already retired,
-# included. A record naming a container that no longer resolves (the stack was
-# taken down and brought up again), or a port that is no longer APP_BACKEND_PORT, is
-# stale, and the service name is used.
+# While deploy.sh rolls the app it pins the upstream to single containers and records each
+# pin in app_upstream.applied. nginx starting mid-roll keeps that pin: the `app` name also
+# resolves to a container still booting or already retired. A record is stale when its
+# container no longer resolves or its port is not APP_BACKEND_PORT.
 set -eu
 
 state=/etc/nginx/upstream

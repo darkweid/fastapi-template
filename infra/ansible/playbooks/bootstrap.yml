@@ -1,7 +1,6 @@
 ---
-# Once per server. Connection settings are play vars, which beat the inventory's
-# ansible_user: ops. Never pass -e ansible_user=...: extra vars would override
-# every play below, the ops check included.
+# Once per server. The connection settings are play vars, which beat the inventory's. Never
+# pass -e ansible_user=...: extra vars would override every play, the ops check included.
 - name: Prepare the server as the provider's user
   hosts: app_servers
   become: true
@@ -18,8 +17,7 @@
         name: base
         tasks_from: assert_os
 
-    # The only full upgrade: unattended-upgrades takes over from here, and one in
-    # site.yml would make its second run depend on what was released meanwhile.
+    # Not in site.yml, whose second run would then depend on what was released meanwhile.
     - name: Upgrade every package
       ansible.builtin.apt:
         upgrade: dist
@@ -31,8 +29,8 @@
         name: users
         tasks_from: ops
 
-# A different user means a different persistent connection, so this is a fresh
-# SSH login by construction. Until it passes, root and password login stay open.
+# A different user means a fresh SSH login. Until it passes, root and password login stay
+# open.
 - name: Prove that ops can log in and become root
   hosts: app_servers
   gather_facts: false

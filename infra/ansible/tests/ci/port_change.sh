@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Moving sshd on a provisioned server, the way README.md describes it. A new port the
-# operator cannot reach must leave the old one working; a move that succeeds must
-# close the old port in ufw. Also: a web port dropped from the inventory closes.
+# Moves sshd on a provisioned server. A new port the operator cannot reach leaves the old one
+# working, a successful move closes the old port in ufw, and a web port dropped from the
+# inventory closes.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

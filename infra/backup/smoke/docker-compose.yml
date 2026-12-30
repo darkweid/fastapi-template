@@ -1,17 +1,9 @@
-# End-to-end check of the backup chain against a local S3 (scripts/ops/backup_smoke.sh,
-# `make test-backup`): stanza, a full backup from a sidecar-shaped container,
-# archived WAL, verification restores to the latest point and to a point in time,
-# and a live restore onto a fresh volume.
+# The stack of scripts/ops/backup_smoke.sh (`make test-backup`). Not an overlay on
+# infra/docker-compose.yml, whose container names and pinned subnet would collide with a
+# running stack. The script names the project.
 #
-# A file of its own rather than an overlay on infra/docker-compose.yml: that one
-# names its containers and pins a subnet, which would collide with a stack
-# running on the same daemon. Nothing here claims a global name; the script
-# passes a project name of its own (`-p backup-smoke-<suffix>`) and every run
-# gets its own default network and volumes.
-#
-# MinIO no longer publishes community images; this is the pgsty rebuild of the
-# upstream server and client, pinned by digest. pgBackRest's S3 driver speaks
-# only TLS, so the server runs on a self-signed certificate the script generates.
+# MinIO publishes no community images; this is the pgsty rebuild, pinned by digest.
+# pgBackRest speaks only TLS to S3, so the script generates a certificate.
 services:
   minio:
     image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
@@ -64,9 +56,7 @@ services:
       minio:
         condition: service_healthy
 
-  # The deployed sidecar's shape (infra/docker-compose.yml, service backup): a
-  # second container on the server's data and socket volumes, so the scheduled
-  # backups' path is what the smoke backs up through.
+  # The shape of the `backup` service in infra/docker-compose.yml.
   backup:
     image: ${SMOKE_POSTGRES_IMAGE}
     pull_policy: never
@@ -76,7 +66,7 @@ services:
     environment:
       BACKUP_ENABLED: "true"
       PGBACKREST_PG1_USER: smoke
-      # One attempt: a broken backup must fail the smoke, not retry for an hour.
+      # One attempt: a broken backup must fail the smoke at once.
       BACKUP_RETRY_PAUSES: ""
     volumes:
       - postgres-data:/var/lib/postgresql

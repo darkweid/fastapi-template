@@ -1,10 +1,7 @@
-# Docker settings
 COMPOSE_BASE = infra/docker-compose.yml
 COMPOSE_DEV = infra/docker-compose.override.yml
-# On a deployed box .env names its resource profile, and every target built on
-# DOCKER_COMPOSE carries that overlay, so `make run` there keeps the box's sizing
-# the way infra/deploy/deploy.sh does. Locally RESOURCE_PROFILE is empty (or .env
-# is missing) and the base file alone applies; the dev stack never takes one.
+# On a deployed box .env names its resource profile, and `make run` there keeps the box's
+# sizing as deploy.sh does. Locally the name is empty; the dev stack never takes one.
 RESOURCE_PROFILE = $(shell python3 scripts/ops/check_env.py --get RESOURCE_PROFILE 2>/dev/null)
 DOCKER_COMPOSE = docker compose --env-file .env -f $(COMPOSE_BASE)$(if $(RESOURCE_PROFILE), -f infra/resources/$(RESOURCE_PROFILE)/compose.yml)
 DOCKER_COMPOSE_DEV = docker compose --env-file .env -f $(COMPOSE_BASE) -f $(COMPOSE_DEV)
@@ -15,19 +12,13 @@ DEV_USER = $(shell if [ "$$(uname)" != Linux ]; then echo appuser; \
 	elif docker info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; then echo 0:0; \
 	else echo "$$(id -u):$$(id -g)"; fi)
 
-# Throwaway PostgreSQL and Redis for the integration suite. Every invocation gets its own compose
-# project name and ephemeral host ports so it can never touch the dev stack; all of them are
-# built inside the test-integration recipe, which is why there is no shared variable here.
 COMPOSE_TEST = infra/docker-compose.test.yml
 
-# `make test n=8` (or `n=auto`) spreads a suite over that many pytest-xdist workers;
-# without it the suite runs in one process.
+# `make test n=8` (or `n=auto`) runs a suite on that many pytest-xdist workers.
 PYTEST_WORKERS = $(if $(value n),-n $(call shell_quote,n))
 
-# Container names
 APP_CONTAINER = app
 
-# Requirements management
 REQ_DIR = infra/requirements
 REQ_NAMES = ansible base dev prod security
 REQ_DEV_TXT = $(REQ_DIR)/dev.txt
@@ -37,8 +28,7 @@ REQ_COMPILE_PLATFORM ?= linux/amd64
 REQ_COMPILE_USER = $(shell id -u):$(shell id -g)
 REQ_COMPILE_FLAGS ?=
 
-# Server provisioning (infra/ansible). Ansible lives in its own virtualenv:
-# `make req-sync-dev` would uninstall it from the dev one.
+# A virtualenv of its own: `make req-sync-dev` would uninstall Ansible from the dev one.
 ANSIBLE_DIR = infra/ansible
 ANSIBLE_VENV = $(ANSIBLE_DIR)/.venv
 ANSIBLE_BIN = $(ANSIBLE_VENV)/bin
@@ -55,8 +45,8 @@ shell_quote = '$(subst ','\'',$(value $(1)))'
 
 .PHONY: init-project
 init-project: ## Rename the template and write .env: make init-project NAME=myapp [TITLE="My API"] [SUBNET=10.20.30.0/24] [DRY_RUN=1]
-# The host python3, not .venv: a fresh fork runs this before the virtualenv exists.
-	@python3 scripts/ops/init_project.py --name $(call shell_quote,NAME) \
+# The host python3: a fresh fork runs this before the virtualenv exists.
+	@python3 -m scripts.ops.init_project --name $(call shell_quote,NAME) \
 		$(if $(value TITLE),--title $(call shell_quote,TITLE)) \
 		$(if $(value SUBNET),--subnet $(call shell_quote,SUBNET)) \
 		$(if $(value DRY_RUN),--dry-run)
@@ -146,14 +136,9 @@ backup-bucket: ## Apply object lock and lifecycle to the backup bucket: make bac
 	@test -n "$(BUCKET)" && test -n "$(REGION)" || { echo "Usage: make backup-bucket BUCKET=<bucket> REGION=<fsn1|nbg1|hel1>"; exit 1; }
 	scripts/ops/backup_bucket.sh apply $(BUCKET) $(REGION)
 
-# The backup targets start containers of their own: backup-info and backup-now
-# run the sidecar's service definition, backup-restore the postgres service
-# (`run --rm --no-deps` both), backup-verify a plain `docker run` on a throwaway
-# volume. So they work whether or not BACKUP_ENABLED started the sidecar, and
-# before the first deploy. Restore and verification: docs/readme/backups.md.
-#
-# The refusals are read while the Makefile is parsed, before any prerequisite
-# builds or any container stops; even `make -n` refuses.
+# The backup targets start containers of their own, so they work before the first deploy
+# and without the sidecar. The refusals run while make parses this file, before anything
+# is built or stopped.
 ifneq ($(filter backup-restore,$(MAKECMDGOALS)),)
 ifneq ($(CONFIRM),1)
 $(error backup-restore overwrites the live database; run again with CONFIRM=1)
@@ -165,9 +150,7 @@ $(error Usage: make backup-now type=full|diff)
 endif
 endif
 
-# Every backup target runs the postgres image, which is built on the box and
-# never pulled (`pull_policy: never` on the sidecar). Built with the box's
-# resource profile, as deploy.sh builds it; a cache hit when it is current.
+# Built on the box with its resource profile and never pulled, as deploy.sh does.
 .PHONY: backup-image
 backup-image: ## Build the postgres image the backup targets run, with this box's resource profile
 	$(DOCKER_COMPOSE) build postgres
@@ -176,8 +159,7 @@ backup-image: ## Build the postgres image the backup targets run, with this box'
 backup-info: backup-image ## List the backups and the WAL range in the pgBackRest repository
 	$(DOCKER_COMPOSE) --profile backup run --rm --no-deps backup pgbackrest --stanza=main info
 
-# The heartbeat stays the scheduled jobs' signal: a manual run neither pings it
-# nor, when it fails, pages anyone.
+# The heartbeat reports the scheduled jobs only.
 .PHONY: backup-now
 backup-now: backup-image ## Take a pgBackRest backup now, reported to no heartbeat: make backup-now type=full|diff
 	$(DOCKER_COMPOSE) --profile backup run --rm --no-deps -e BACKUP_HEARTBEAT_URL= -e BACKUP_RETRY_PAUSES= backup run-backup $(type)
@@ -186,8 +168,7 @@ backup-now: backup-image ## Take a pgBackRest backup now, reported to no heartbe
 backup-verify: backup-image ## Restore into a throwaway container and report: make backup-verify [target="2026-10-30 14:03:00+00"] [timeline=N] [backup=LABEL]
 	scripts/ops/backup_verify.sh $(if $(value target),--target $(call shell_quote,target)) $(if $(value timeline),--timeline $(call shell_quote,timeline)) $(if $(value backup),--backup $(call shell_quote,backup))
 
-# Works on a fresh box before its first deploy. Without target it restores to
-# the end of the archived WAL. The steps and the reasons: backup_restore.sh.
+# Without target it restores to the end of the archived WAL.
 .PHONY: backup-restore
 backup-restore: backup-image ## Restore the live database from the repository: make backup-restore [target="2026-10-30 14:03:00+00"] [timeline=N] [backup=LABEL] CONFIRM=1
 	CONFIRM=1 RESTORE_TARGET=$(call shell_quote,target) RESTORE_TIMELINE=$(call shell_quote,timeline) RESTORE_BACKUP=$(call shell_quote,backup) scripts/ops/backup_restore.sh $(DOCKER_COMPOSE)
@@ -202,8 +183,7 @@ redis-cli: ## Open redis-cli inside the redis container
 
 .PHONY: create-admin
 create-admin: ## Bootstrap the first admin (env: ADMIN_EMAIL, ADMIN_PASSWORD)
-# docker compose exec does not forward the caller's shell environment on its own; each
-# -e without a value re-requests it from the host process running this recipe.
+# `-e NAME` without a value forwards the caller's variable, which exec does not do itself.
 	$(DOCKER_COMPOSE_EXEC) -e ADMIN_EMAIL -e ADMIN_PASSWORD -e ADMIN_FIRST_NAME -e ADMIN_LAST_NAME -e ADMIN_USERNAME -e ADMIN_PHONE $(APP_CONTAINER) python -m scripts.app.create_admin
 
 ##@ Logs
@@ -249,11 +229,6 @@ test-backup: ## Back up to a local MinIO and restore from it, end to end (needs 
 
 .PHONY: test-all
 test-all: test test-integration ## Run the unit suite and then the integration suite
-
-.PHONY: count-code-lines
-count-code-lines: SHELL := /bin/bash
-count-code-lines: ## Count lines in tracked Python files, per top-level directory
-	@set -o pipefail; git ls-files -z -- '*.py' | python3 scripts/ops/count_code_lines.py
 
 ##@ Dependencies
 

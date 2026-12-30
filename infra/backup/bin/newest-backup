@@ -1,15 +1,14 @@
 #!/usr/bin/perl
 # Prints the state of the newest backup of the running cluster, nothing when it has none:
 #   <label> ok
-#   <label> damaged       pgBackRest exits 0 over a page whose checksum is wrong and tells
-#                         only here
+#   <label> damaged       a page with a wrong checksum, over which pgBackRest exits 0
 #   <label> past-fork     a restore to latest follows a branch without the end of this backup,
-#                         or cannot find it: a timeline history is lost
+#                         or a timeline history is lost
 #   replaced ok|damaged <arguments>
-#                         this server is not on that branch itself: another one was restored
-#                         from the repository. The state is that of the newest backup of this
-#                         server, and the arguments of make backup-restore bring back its data
-# Perl because the image has no other JSON parser.
+#                         another server was restored from the repository: the state of the
+#                         newest backup of this one, and the arguments of make backup-restore
+#                         that bring its data back
+# Perl: the image has no other JSON parser.
 use strict;
 use warnings;
 use JSON::PP qw(decode_json);
@@ -34,7 +33,7 @@ sub position {
 sub timeline { return hex(substr($_[0], 0, 8)) }
 
 my $stanza = decode_json(pgbackrest(qw(--output=json info)))->[0];
-# After a stanza-upgrade the backups of the previous major version stay in the list. One
+# After a stanza-upgrade the list keeps the backups of the previous major version. A backup
 # of a stopped server has no WAL position.
 my $cluster = $stanza->{db}[-1]{id};
 my @backups = grep { $_->{database}{id} == $cluster && $_->{archive}{stop} } @{ $stanza->{backup} };
@@ -42,9 +41,9 @@ exit unless @backups;
 my $newest = $backups[-1];
 my $timeline = timeline($newest->{archive}{stop});
 
-# The branch a restore to latest follows is the newest timeline. Its .history says where
-# each parent was left; a restored server ships it before it has any backup. Without that
-# file the timeline still shows in the WAL.
+# A restore to latest follows the newest timeline. Its .history says where each parent was
+# left, and a restored server ships it before any backup; without it the WAL shows the
+# timeline.
 my ($archive) = grep { $_->{database}{id} == $cluster } @{ $stanza->{archive} };
 my $path = "archive/main/$archive->{id}";
 my %created = map { timeline($_) => 1 } grep { /^[0-9A-F]{8}\.history$/ }
@@ -64,7 +63,7 @@ if ($followed > 1) {
     }
 }
 if ($timeline != $followed) {
-    # PostgreSQL probes one number after another and stops at the first file it misses.
+    # PostgreSQL probes the numbers in turn and stops at the first missing file.
     my $lost = grep { !$created{$_} } $timeline + 1 .. $followed;
     my $history = $lost ? '' : pgbackrest('repo-get', sprintf('%s/%08X.history', $path, $followed));
     my ($left) = $history =~ m{^\s*$timeline\s+([0-9A-Fa-f]+/[0-9A-Fa-f]+)\s}m;

@@ -13,7 +13,7 @@
       args:
         creates: "{{ base_swap_file }}"
 
-    # Swap holds process memory; any local account could read a world-readable file.
+    # Swap holds process memory, which other accounts must not read.
     - name: Restrict the swap file to root
       ansible.builtin.file:
         path: "{{ base_swap_file }}"
@@ -21,8 +21,8 @@
         group: root
         mode: "0600"
 
-    # A run stopped after fallocate leaves a file that exists and is not swap yet.
-    # blkid exits with 2 when it finds no signature.
+    # A run stopped after fallocate leaves a file that is not swap yet. blkid exits with 2 when
+    # it finds no signature.
     - name: Read the swap file's signature
       ansible.builtin.command: blkid -p -s TYPE -o value {{ base_swap_file }}
       register: base_swap_signature

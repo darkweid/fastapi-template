@@ -1,8 +1,6 @@
-"""Deny by default: a path is documentation only when a rule below names it, so
-an unfamiliar path, a new directory or a workflow edit all read as code. A wrong
-`true` here is invisible - GitHub counts a job skipped through `if:` as a passing
-required check, so untested code would merge under a green PR - which is why
-anything not clearly documentation answers `false`."""
+"""A path is documentation only when a rule below names it. GitHub counts a job skipped
+through `if:` as a passed required check, so a wrong `true` merges untested code under a
+green PR."""
 
 from collections.abc import Iterable
 import sys
@@ -20,8 +18,7 @@ def is_documentation(path: str) -> bool:
 
 
 def changes_are_documentation_only(paths: Iterable[str]) -> bool:
-    """An empty change set answers False: nothing was compared, so nothing
-    licenses a skip."""
+    """False for an empty change set: nothing was compared."""
     changed = list(paths)
     return bool(changed) and all(is_documentation(path) for path in changed)
 

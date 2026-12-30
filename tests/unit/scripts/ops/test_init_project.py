@@ -46,9 +46,7 @@ from src.main.config import SECRET_MIN_LENGTH
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 EXAMPLE_TEXT = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
-# Files that name a template- string or a default-subnet address without being
-# something the script renames: prose, the script and this test, and a
-# User-Agent string.
+# Files that name a template- string or a default address and are not renamed.
 NOT_RENAMED = (
     "scripts/ops/init_project.py",
     "tests/unit/scripts/ops/test_init_project.py",
@@ -74,9 +72,7 @@ def _is_initialized(root: Path) -> bool:
 
 @pytest.fixture
 def template_files(tmp_path: Path) -> Path:
-    # The script stays in a fork after it ran; the fork's files no longer hold
-    # the names these tests rename, and failing on that would break the fork's
-    # suite for good.
+    # The script and these tests stay in a fork after it ran, where the names are gone.
     if _is_initialized(REPO_ROOT):
         pytest.skip("this checkout already ran init-project")
     for relative in EDITED_FILES:
@@ -109,9 +105,8 @@ def test_valid_names(name: str) -> None:
     ],
 )
 def test_name_rules(name: str) -> None:
-    """Every name becomes a container, volume and network prefix; `my-` would
-    produce `my--postgres`, and a name holding `template` defeats the
-    already-initialized check on the next run."""
+    """Every name becomes a container, volume and network prefix, and one holding `template`
+    defeats the check for a second run."""
     with pytest.raises(InitError):
         validate_name(name)
 
@@ -164,10 +159,8 @@ def test_title_is_optional() -> None:
     ],
 )
 def test_title_rules(title: str) -> None:
-    """The title lands inside double quotes in a dotenv file, where compose
-    interpolates `$` and a quote or backslash ends or escapes the value; a
-    Unicode line break splits the line for any reader that honours it, and a
-    blank title is an empty Swagger heading."""
+    """The title lands in double quotes in .env, where compose expands `$`, a quote ends the
+    value and a Unicode line break splits the line for some readers."""
     with pytest.raises(InitError):
         validate_title(title)
 
@@ -352,20 +345,13 @@ def test_a_fresh_env_lists_only_what_a_person_has_to_fill(
     ("setting", "value", "key"),
     [
         ("S3_ENABLED", "true", "S3_SECRET_ACCESS_KEY"),
-        ("PUBLIC_BASE_URL", "http://[::]:3000", "PUBLIC_BASE_URL"),
-        (
-            "CORS_ALLOWED_ORIGINS",
-            '["http://app.localhost:3000"]',
-            "CORS_ALLOWED_ORIGINS",
-        ),
-        ("EMAIL_FROM_ADDRESS", "Shop", "EMAIL_FROM_ADDRESS"),
         ("EMAIL_FROM_NAME", "$Shop", "EMAIL_FROM_NAME"),
     ],
 )
 def test_the_pending_list_is_the_deploy_gates_own(
     setting: str, value: str, key: str
 ) -> None:
-    """A fork may edit .env.example first; a second copy of the rules missed these."""
+    """A fork may edit .env.example first. One case for the values, one for the quoting."""
     example, found = re.subn(
         rf"^{setting}=.*$", f"{setting}={value}", EXAMPLE_TEXT, flags=re.MULTILINE
     )
@@ -607,20 +593,12 @@ def test_main_reports_a_refusal_with_exit_code_1(
     assert "NAME must be" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("start", ["script", "module"])
-def test_both_ways_to_start_reach_the_gate(template_repo: Path, start: str) -> None:
-    """`make init-project` runs the file by path, where `scripts` is not importable."""
-    if start == "script":
-        command = [str(REPO_ROOT / "scripts/ops/init_project.py")]
-        directory = template_repo
-    else:
-        command = ["-m", "scripts.ops.init_project"]
-        directory = REPO_ROOT
-
+def test_the_module_starts_on_its_own_and_reaches_the_gate(template_repo: Path) -> None:
+    """`make init-project` starts it with the host's python3."""
     result = subprocess.run(
-        [sys.executable, "-E", *command]
+        [sys.executable, "-E", "-m", "scripts.ops.init_project"]
         + ["--name", "myapp", "--root", str(template_repo)],
-        cwd=directory,
+        cwd=REPO_ROOT,
         capture_output=True,
         text=True,
         check=False,

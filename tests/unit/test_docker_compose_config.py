@@ -48,9 +48,8 @@ def test_app_network_carries_both_address_families() -> None:
 
 @pytest.mark.parametrize("family", [0, 1], ids=["ipv4", "ipv6"])
 def test_app_network_hands_out_addresses_outside_its_gateway(family: int) -> None:
-    """Docker forwards the connections it proxies to a published port from the
-    gateway; the range containers draw from must not hold it, or trusting nginx's
-    range would trust those clients too."""
+    """Docker forwards the connections it proxies from the gateway: inside the range it would
+    be trusted like nginx."""
     ipam = _app_network_ipam()[family]
     subnet = ip_network(ipam["subnet"])
     address_range = ip_network(ipam["ip_range"])
@@ -62,8 +61,8 @@ def test_app_network_hands_out_addresses_outside_its_gateway(family: int) -> Non
 
 
 def test_trust_proxy_hosts_default_is_loopback_and_the_app_network_range() -> None:
-    """A wider default (every private network) held the gateway, so any client
-    Docker proxies could forge X-Forwarded-For and pick its own rate-limit bucket."""
+    """A range that holds the gateway lets every client Docker proxies forge X-Forwarded-For
+    and pick its own rate-limit bucket."""
     default = AppConfig.model_fields["TRUST_PROXY_HOSTS"].default
 
     ranges = [ipam["ip_range"] for ipam in _app_network_ipam()]
@@ -80,9 +79,7 @@ def test_env_example_trusts_the_same_proxy_hosts_as_the_default() -> None:
 
 
 def test_redis_gets_its_own_password_and_no_other_secret() -> None:
-    """The app's env_file carries every secret of the stack - JWT keys, SMTP,
-    S3 - and Redis needs one of them. A process holding the rest is one more
-    place for them to leak from."""
+    """The app's env_file carries every secret of the stack."""
     redis = _compose()["services"]["redis"]
 
     assert "env_file" not in redis
@@ -172,8 +169,7 @@ def _settings(path: Path) -> dict[str, str]:
 
 
 def test_the_shipped_profiles_are_complete() -> None:
-    """deploy.sh refuses a profile missing either file, so a half-written one
-    fails a deploy instead of a test."""
+    """deploy.sh refuses a profile missing either file."""
     assert {profile.name for profile in _profiles()} >= {"stage", "production"}
     for profile in _profiles():
         assert (profile / "compose.yml").is_file(), profile.name
@@ -197,9 +193,8 @@ def test_a_profile_sizes_only_services_the_base_file_declares() -> None:
 
 
 def test_a_profile_builds_its_own_sizing_into_postgres() -> None:
-    """The sizing is baked into the image, so a changed file is a new image
-    `up` recreates the server on; a bind mount would leave it running on the
-    old values. An overlay naming another profile would size the box wrongly."""
+    """Baked in, a changed file is a new image on which `up` recreates the server; a bind mount
+    would leave it running on the old values."""
     dockerfile = (PROJECT_ROOT / "infra/postgres/Dockerfile").read_text(
         encoding="utf-8"
     )
@@ -344,9 +339,8 @@ def test_the_pgbackrest_config_directory_is_enterable() -> None:
 
 
 def test_the_app_image_is_compiled_after_its_code_is_copied() -> None:
-    """The runtime writes no bytecode, so whatever the build leaves uncompiled is
-    compiled again on every start, inside the service's CPU limit: on 0.5 CPU that
-    made each restart of a service about 2.5 seconds longer."""
+    """The runtime writes no bytecode, so what the build leaves uncompiled is compiled again on
+    every start: about 2.5 seconds on 0.5 CPU."""
     dockerfile = (PROJECT_ROOT / "infra/docker/Dockerfile").read_text(encoding="utf-8")
     compile_line = next(
         line for line in dockerfile.splitlines() if "compileall" in line
@@ -374,8 +368,7 @@ def _env_file_paths(service: dict[str, Any]) -> list[str]:
 
 
 def test_only_postgres_and_backup_load_the_backup_env() -> None:
-    """The repository keys and the cipher passphrase must not reach the app,
-    worker or scheduler, which run user-facing code."""
+    """The app, the worker and the scheduler run user-facing code."""
     loaders = {
         name
         for name, service in _compose()["services"].items()
@@ -396,14 +389,12 @@ def test_the_backup_env_is_optional() -> None:
 
 
 def test_the_backup_sidecar_runs_only_in_its_profile() -> None:
-    """Without the profile a plain `up` would start a container that cannot
-    reach a repository."""
+    """A plain `up` would start a container without a repository."""
     assert _compose()["services"]["backup"]["profiles"] == ["backup"]
 
 
 def test_the_sidecar_sees_the_same_data_and_socket_as_postgres() -> None:
-    """pgBackRest reads the data directory and talks to the server over the
-    unix socket, so both volumes are shared."""
+    """pgBackRest reads the data directory and reaches the server over the unix socket."""
     services = _compose()["services"]
     shared = {
         "postgres-data:/var/lib/postgresql",
@@ -419,8 +410,7 @@ def test_the_sidecar_sees_the_same_data_and_socket_as_postgres() -> None:
 
 
 def test_the_sidecar_runs_the_postgres_image() -> None:
-    """The backup tool must match the server's version and extensions, so the
-    sidecar is the same image and never builds its own."""
+    """The backup tool must match the server's version."""
     services = _compose()["services"]
 
     assert services["backup"]["image"] == services["postgres"]["image"]
@@ -452,16 +442,20 @@ def test_the_postgres_healthcheck_goes_over_tcp() -> None:
 
 
 def test_postgres_runs_under_an_init_wherever_it_is_started() -> None:
-    """A healthcheck that times out leaves its process to PID 1. The postmaster
-    never reaps it, and reads a nonzero exit as a crashed backend of its own."""
-    for name in ("docker-compose.yml", "docker-compose.test.yml"):
+    """The postmaster as PID 1 reads the nonzero exit of an orphan, pgBackRest's async
+    archiver or a healthcheck that timed out, as a crashed backend of its own."""
+    for name in (
+        "docker-compose.yml",
+        "docker-compose.test.yml",
+        "backup/smoke/docker-compose.yml",
+    ):
         text = (PROJECT_ROOT / "infra" / name).read_text(encoding="utf-8")
         assert yaml.safe_load(text)["services"]["postgres"]["init"] is True, name
+    assert "--init" in (PROJECT_ROOT / "scripts/ops/backup_verify.sh").read_text()
 
 
 def test_the_containers_a_deploy_replaces_log_to_the_journal() -> None:
-    """A log driver's files go with the container: the logs of an app container a
-    deploy replaced, the one that failed included, were gone with it."""
+    """A log driver's files go with the container, those of a failed one included."""
     services = _compose()["services"]
     on_journal = {
         name

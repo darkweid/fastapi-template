@@ -2,19 +2,15 @@
 """Reads `pgbackrest --output=json info` from stdin, for the restore scripts.
 
 check-restore <target> <backup> <timeline> <major> <command that runs pgbackrest>
-                        exits 1 with the reason unless a restore can succeed: a healthy
-                        stanza with a backup, a target that is neither in the future nor
-                        older than the oldest backup nor past a fork, and a starting
-                        backup of this major version, on the branch the recovery
-                        follows and with no damaged page. pgBackRest and PostgreSQL find
-                        these out only after the services stop. All but the major and the
-                        command may be empty. A backup given by its label may hold
-                        damaged pages: then it prints the warning to repeat at the end.
+                        exits 1 with the reason unless a restore can succeed, which
+                        pgBackRest and PostgreSQL find out only after the services stop.
+                        All but the major and the command may be empty. A backup given by
+                        its label may hold damaged pages: then it prints the warning to
+                        repeat at the end.
 restore-size <target> <backup>  prints the bytes the data of that backup takes.
 newest-wal <target> <backup>  prints the newest segment of that backup's cluster, if any.
 
-Runs on the host next to check_env.py, so it stays on the standard library.
-"""
+Runs on the host's python3: standard library only."""
 
 from __future__ import annotations
 
@@ -167,9 +163,9 @@ def wal_end(backup: dict[str, Any]) -> tuple[int, int] | None:
 
 
 class Branch(NamedTuple):
-    """The timeline a recovery follows and where each of its parents was left. The number
-    of a timeline says nothing: its backups are on the branch up to the fork only, and a
-    lower timeline can be an abandoned sibling."""
+    """The timeline a recovery follows and where each of its parents was left. Its number
+    alone says nothing: its backups are on the branch up to the fork only, and a lower
+    timeline can be an abandoned sibling."""
 
     timeline: int
     left: dict[int, int]
@@ -269,8 +265,7 @@ def start_problem(
         return f"cannot read the timeline history: {error}. {bring_back}"
     if followed > newest:
         return f"the repository holds no timeline {followed}, the newest is {newest}"
-    # To the newest timeline PostgreSQL probes one number after another, and it stops at the
-    # first file it misses.
+    # PostgreSQL probes the timelines in turn and stops at the first missing file.
     first = followed if timeline or not end else end[0] + 1
     for number in range(max(first, 2), followed + 1):
         if number not in created:
@@ -326,8 +321,8 @@ def damage_problem(
     named: str,
     timeline: str,
 ) -> str | None:
-    """A page damaged on the disk is whole in an older clean backup with the WAL after it,
-    so that way loses nothing. Naming a backup accepts its damage."""
+    """A page damaged on the disk is whole in an older clean backup with the WAL after it, so
+    that way loses nothing."""
     if named or not backup.get("error"):
         return None
     label = backup["label"]
@@ -356,13 +351,11 @@ def damage_warning(stanza: dict[str, Any], target: str | None, label: str) -> st
 
 
 def fork_problem(history: str, target: str, created: dict[int, int]) -> str | None:
-    """A moment after a restore's stop but before its branch existed lies only on the
-    parent, and a recovery following this branch never replays it: the server comes up on
-    older data with exit 0. A moment after the branch was created lies on the branch and
-    is fine. A fork with no target (a restore to latest) ended at the end of its
-    parent and hides nothing. A branch whose .history arrived late only refuses more.
-    Expire removes old .history files; timeline numbers only grow with time, so the next
-    one still in the repository bounds the time of a removed one."""
+    """A moment after a restore's stop but before its branch existed lies only on the parent:
+    a recovery on this branch comes up on older data with exit 0. A moment after the branch
+    was created is fine, and a restore to latest ended at the end of its parent. A branch
+    whose .history arrived late only refuses more. Expire removes old .history files; the
+    next timeline still in the repository bounds the time of a removed one."""
     moment = parse_target(target)
     lines = history_lines(history)
     parsed = [HISTORY_LINE.match(line) for line in lines]

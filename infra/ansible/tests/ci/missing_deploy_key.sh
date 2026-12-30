@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# A repository the server cannot read yet: the run must print the deploy key and the
-# summary, and still fail, so nobody mistakes it for a finished server.
+# With a repository it cannot read yet the run prints the deploy key and the summary, and
+# still fails.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -14,15 +14,14 @@ if output="$(.venv/bin/ansible-playbook -i tests/ci/inventory playbooks/site.yml
     exit 1
 fi
 printf '%s\n' "$output"
-# "Permission denied" is git's own answer: the summary shows why access failed,
-# since a network or host key problem looks the same from the outside.
+# "Permission denied" is git's own answer: the summary has to show why access failed.
 for expected in "ssh-ed25519 " "read-only deploy key" "[127.0.0.1]:22022 ssh-ed25519 " "Permission denied"; do
     grep -qF "$expected" <<<"$output" || {
         echo "FAIL: the output lacks '$expected'" >&2
         exit 1
     }
 done
-# .env goes in after the clone: git refuses to clone into a directory that holds it.
+# git refuses to clone into a directory that holds .env.
 if grep -q ".env is missing" <<<"$output"; then
     echo "FAIL: the summary asks for .env before the repository is cloned" >&2
     exit 1

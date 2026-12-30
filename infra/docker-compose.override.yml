@@ -1,12 +1,5 @@
-# Do not deploy this file on server, it is only for local development
-#
-# Every service drops the base file's restart policy: on a server the stack
-# must come back by itself, on a laptop it must not. Without this, starting
-# Docker for anything at all resurrects the whole dev stack, and a hung one
-# comes back hung.
-#
-# The app, worker and scheduler also drop the journald log driver: Docker Desktop
-# has no journald, and a container with that driver does not start.
+# Local development only, never on a server. Services drop the restart policy, or starting
+# Docker brings the dev stack back, and the journald log driver, which Docker Desktop lacks.
 
 services:
   app-builder:
@@ -21,9 +14,8 @@ services:
     logging: !reset null
     image: template-app-dev-image:latest
     command: uvicorn src.main.web:app --host 0.0.0.0 --port ${APP_BACKEND_PORT} --reload
-    # Loopback-only: direct app access (bypassing Nginx) for local debugging.
-    # Never bind backing services to 0.0.0.0 — Docker writes the DOCKER iptables
-    # chain and would bypass UFW. See docs/readme/security.md.
+    # The app without nginx, for debugging. Loopback only: Docker's own iptables chain
+    # bypasses UFW (docs/readme/security.md).
     ports:
       - "127.0.0.1:${APP_BACKEND_PORT}:${APP_BACKEND_PORT}"
     volumes:
@@ -52,14 +44,11 @@ services:
       - ..:/app
       - /app/.venv
 
-  # Dev serves the production nginx config, so the proxy-dependent paths - the
-  # forwarded headers TrustedProxy reads, the body limit, the WebSocket upgrade -
-  # behave locally the way they will on a server. Only the published port differs.
+  # The production nginx config, so forwarded headers, the body limit and the WebSocket
+  # upgrade behave as on a server.
   nginx:
     restart: "no"
-    # !override replaces the published ports instead of appending to them: dev keeps
-    # the stack off the privileged ports, where a locally running web server usually
-    # already sits.
+    # !override replaces the ports instead of appending: a local web server often holds 80.
     ports: !override
       - "8000:80"
 

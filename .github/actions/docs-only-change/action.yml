@@ -29,21 +29,14 @@ runs:
         HEAD: ${{ inputs.head }}
       run: |
         set -euo pipefail
-        # A push with no successful run behind it on this history and a manual
-        # dispatch pass no base. Neither leaves a commit to diff against, and the
-        # safe answer there is the one that runs everything.
+        # A manual dispatch passes no base, nor does a push with no successful run behind it.
         if [ -z "$BASE" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
           echo "No usable base commit - treating the change as code."
           echo "docs_only=false" >> "$GITHUB_OUTPUT"
           exit 0
         fi
-        # --no-renames: rename detection prints only a rename's destination, so
-        # `git mv src/routers.py docs/routers.md` would look like a lone
-        # documentation path and skip the pipeline over deleted source. Disabling
-        # it lists both sides, and the source side answers the question honestly.
-        # core.quotePath=false: a non-ASCII path is otherwise escaped into
-        # "docs/\321\204.md", which no rule matches, and the skip silently stops
-        # applying to whole languages.
+        # --no-renames: `git mv src/routers.py docs/routers.md` would show as a documentation
+        # path alone. core.quotePath=false: no rule matches a non-ASCII path in its escaped form.
         changed="$(git -c core.quotePath=false diff --no-renames --name-only "${BASE}...${HEAD}")"
         echo "Changed paths:"
         printf '%s\n' "$changed"

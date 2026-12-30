@@ -1,6 +1,5 @@
 ---
-# The password stays, so where the image set one, the provider's web console
-# remains a way back in.
+# A password the image set stays, for the provider's web console.
 - name: Look up the bootstrap user
   ansible.builtin.getent:
     database: passwd
