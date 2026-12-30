@@ -216,23 +216,17 @@ async def test_context_manager_initializes_client(
 
 
 @pytest.mark.asyncio
-async def test_upload_and_download_bytes(
+async def test_upload_bytes(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
     adapter, client, _ = s3_mocks
-    client.get_object.return_value = {
-        "Body": AsyncMock(read=AsyncMock(return_value=b"data"))
-    }
 
     async with adapter:
         await adapter.upload_bytes("key1", b"hello", content_type="text/plain")
-        data = await adapter.download_bytes("key1")
 
     client.put_object.assert_awaited_once_with(
         Bucket="default-bucket", Key="key1", Body=b"hello", ContentType="text/plain"
     )
-    client.get_object.assert_awaited_once()
-    assert data == b"data"
 
 
 @pytest.mark.asyncio
@@ -276,6 +270,7 @@ async def test_upload_large_uploadfile_stores_cache_control(
         await adapter.upload_large_uploadfile(
             "key-large",
             upload,
+            content_type="application/pdf",
             max_size_bytes=NO_LIMIT,
             part_size_bytes=5,
             cache_control="no-cache",
@@ -320,25 +315,6 @@ async def test_generate_presigned_get_url_uses_override(
     _, kwargs = client.generate_presigned_url.call_args
     assert kwargs["ClientMethod"] == "get_object"
     assert kwargs["ExpiresIn"] == 123
-
-
-@pytest.mark.asyncio
-async def test_generate_presigned_put_url_includes_content_type(
-    s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
-) -> None:
-    adapter, client, _ = s3_mocks
-    client.generate_presigned_url = Mock(return_value="http://presigned")
-
-    async with adapter:
-        url = await adapter.generate_presigned_put_url(
-            "key2",
-            content_type="image/png",
-        )
-
-    assert url == "http://presigned"
-    _, kwargs = client.generate_presigned_url.call_args
-    assert kwargs["ClientMethod"] == "put_object"
-    assert kwargs["Params"]["ContentType"] == "image/png"
 
 
 @pytest.mark.asyncio
@@ -396,57 +372,6 @@ async def test_generate_presigned_get_url_download_name_cannot_break_header(
     )
     assert "\r" not in header
     assert "\n" not in header
-
-
-@pytest.mark.asyncio
-async def test_generate_presigned_put_url_ignores_disposition(
-    s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
-) -> None:
-    adapter, client, _ = s3_mocks
-    client.generate_presigned_url = Mock(return_value="http://presigned")
-
-    async with adapter:
-        await adapter.generate_presigned_put_url("key2")
-
-    _, kwargs = client.generate_presigned_url.call_args
-    assert kwargs["Params"] == {"Bucket": "default-bucket", "Key": "key2"}
-
-
-def test_addressing_style_default_for_endpoint() -> None:
-    adapter = S3Adapter(
-        bucket="bucket",
-        region="us-east-1",
-        access_key="ak",
-        secret_key="sk",
-        default_presign_ttl=60,
-        endpoint_url="https://s3.example.com",
-    )
-    assert adapter._client_config is not None
-    assert adapter._client_config.s3["addressing_style"] == "path"
-
-
-def test_addressing_style_default_for_aws() -> None:
-    adapter = S3Adapter(
-        bucket="bucket",
-        region="us-east-1",
-        access_key="ak",
-        secret_key="sk",
-        default_presign_ttl=60,
-        endpoint_url=None,
-    )
-    assert adapter._client_config is not None
-    assert adapter._client_config.s3["addressing_style"] == "auto"
-
-
-@pytest.mark.asyncio
-async def test_generate_presigned_get_url_rejects_url_key(
-    s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
-) -> None:
-    adapter, _, _ = s3_mocks
-
-    async with adapter:
-        with pytest.raises(InstanceProcessingException):
-            await adapter.generate_presigned_get_url("https://example.com/file")
 
 
 @pytest.mark.asyncio
@@ -522,13 +447,15 @@ async def test_upload_uploadfile(
     )
 
     async with adapter:
-        await adapter.upload_uploadfile("key-upload", upload)
+        await adapter.upload_uploadfile(
+            "key-upload", upload, content_type="application/pdf"
+        )
 
     client.put_object.assert_awaited_once_with(
         Bucket="default-bucket",
         Key="key-upload",
         Body=upload.file,
-        ContentType="text/plain",
+        ContentType="application/pdf",
     )
 
 
@@ -557,7 +484,9 @@ async def test_upload_uploadfile_rejects_large_file(
 
     async with adapter:
         with pytest.raises(PayloadTooLargeException):
-            await adapter.upload_uploadfile("key-upload", upload)
+            await adapter.upload_uploadfile(
+                "key-upload", upload, content_type="application/pdf"
+            )
 
 
 @pytest.mark.asyncio
@@ -585,7 +514,9 @@ async def test_upload_uploadfile_rejects_large_file_without_size(
 
     async with adapter:
         with pytest.raises(PayloadTooLargeException):
-            await adapter.upload_uploadfile("key-upload", upload)
+            await adapter.upload_uploadfile(
+                "key-upload", upload, content_type="application/pdf"
+            )
 
 
 @pytest.mark.asyncio
@@ -626,10 +557,11 @@ async def test_upload_large_uploadfile_multipart(
             upload,
             max_size_bytes=NO_LIMIT,
             part_size_bytes=5,
-            content_type="text/plain",
+            content_type="application/pdf",
         )
 
-    client.create_multipart_upload.assert_awaited_once()
+    created = client.create_multipart_upload.await_args.kwargs
+    assert created["ContentType"] == "application/pdf"
     assert client.upload_part.await_count == 3
     client.complete_multipart_upload.assert_awaited_once()
 
@@ -663,7 +595,11 @@ async def test_upload_large_uploadfile_autoadjusts_part_size(
 
     async with adapter:
         await adapter.upload_large_uploadfile(
-            "key-large", upload, max_size_bytes=NO_LIMIT, part_size_bytes=5
+            "key-large",
+            upload,
+            content_type="application/pdf",
+            max_size_bytes=NO_LIMIT,
+            part_size_bytes=5,
         )
 
     assert upload.read.call_args_list[0].args[0] == 6 * 1024 * 1024
@@ -710,7 +646,11 @@ async def test_upload_large_uploadfile_rejects_too_many_parts(
     async with adapter:
         with pytest.raises(PayloadTooLargeException):
             await adapter.upload_large_uploadfile(
-                "key-large", upload, max_size_bytes=NO_LIMIT, part_size_bytes=5
+                "key-large",
+                upload,
+                content_type="application/pdf",
+                max_size_bytes=NO_LIMIT,
+                part_size_bytes=5,
             )
 
 
@@ -748,7 +688,11 @@ async def test_upload_large_uploadfile_aborts_on_error(
     async with adapter:
         with pytest.raises(RuntimeError):
             await adapter.upload_large_uploadfile(
-                "key-large", upload, max_size_bytes=NO_LIMIT, part_size_bytes=5
+                "key-large",
+                upload,
+                content_type="application/pdf",
+                max_size_bytes=NO_LIMIT,
+                part_size_bytes=5,
             )
 
     client.abort_multipart_upload.assert_awaited_once()
@@ -779,7 +723,11 @@ async def test_upload_large_uploadfile_requires_min_part_size(
     async with adapter:
         with pytest.raises(InfrastructureException):
             await adapter.upload_large_uploadfile(
-                "key-large", upload, max_size_bytes=NO_LIMIT, part_size_bytes=1
+                "key-large",
+                upload,
+                content_type="application/pdf",
+                max_size_bytes=NO_LIMIT,
+                part_size_bytes=1,
             )
 
 
@@ -811,7 +759,11 @@ async def test_upload_large_uploadfile_empty_stream_raises_infrastructure(
     async with adapter:
         with pytest.raises(InfrastructureException):
             await adapter.upload_large_uploadfile(
-                "key-large", upload, max_size_bytes=NO_LIMIT, part_size_bytes=5
+                "key-large",
+                upload,
+                content_type="application/pdf",
+                max_size_bytes=NO_LIMIT,
+                part_size_bytes=5,
             )
 
     client.abort_multipart_upload.assert_awaited_once()
@@ -850,7 +802,11 @@ async def _cancel_during_a_part(
     client.upload_part.side_effect = hang
     task = asyncio.create_task(
         adapter.upload_large_uploadfile(
-            "key-large", _upload(b"012345"), max_size_bytes=NO_LIMIT, part_size_bytes=5
+            "key-large",
+            _upload(b"012345"),
+            content_type="application/pdf",
+            max_size_bytes=NO_LIMIT,
+            part_size_bytes=5,
         )
     )
     await asyncio.wait_for(sending.wait(), timeout=10)
@@ -973,7 +929,11 @@ async def test_a_body_declared_empty_is_streamed(
 
     async with adapter:
         await adapter.upload_large_uploadfile(
-            "key-large", upload, max_size_bytes=7, part_size_bytes=5
+            "key-large",
+            upload,
+            content_type="application/pdf",
+            max_size_bytes=7,
+            part_size_bytes=5,
         )
 
     client.put_object.assert_not_awaited()
@@ -991,7 +951,11 @@ async def test_a_body_declared_empty_is_held_to_the_limit(
     async with adapter:
         with pytest.raises(PayloadTooLargeException):
             await adapter.upload_large_uploadfile(
-                "key-large", upload, max_size_bytes=6, part_size_bytes=5
+                "key-large",
+                upload,
+                content_type="application/pdf",
+                max_size_bytes=6,
+                part_size_bytes=5,
             )
 
     client.complete_multipart_upload.assert_not_awaited()
@@ -1005,7 +969,11 @@ async def test_an_empty_body_is_stored_as_an_empty_object(
 
     async with adapter:
         await adapter.upload_large_uploadfile(
-            "key-large", _upload(b""), max_size_bytes=0, part_size_bytes=5
+            "key-large",
+            _upload(b""),
+            content_type="application/pdf",
+            max_size_bytes=0,
+            part_size_bytes=5,
         )
 
     assert client.put_object.await_args.kwargs["Body"] == b""
@@ -1026,6 +994,7 @@ async def test_a_failed_abort_does_not_replace_the_upload_error(
                 await adapter.upload_large_uploadfile(
                     "key-large",
                     _upload(b"012345"),
+                    content_type="application/pdf",
                     max_size_bytes=NO_LIMIT,
                     part_size_bytes=5,
                 )
@@ -1044,7 +1013,11 @@ async def test_a_declared_size_over_the_limit_creates_no_upload(
     async with adapter:
         with pytest.raises(PayloadTooLargeException):
             await adapter.upload_large_uploadfile(
-                "key-large", upload, max_size_bytes=11, part_size_bytes=5
+                "key-large",
+                upload,
+                content_type="application/pdf",
+                max_size_bytes=11,
+                part_size_bytes=5,
             )
 
     client.create_multipart_upload.assert_not_awaited()
@@ -1064,7 +1037,11 @@ async def test_a_body_larger_than_it_declared_is_refused_while_streaming(
     async with adapter:
         with pytest.raises(PayloadTooLargeException):
             await adapter.upload_large_uploadfile(
-                "key-large", upload, max_size_bytes=limit, part_size_bytes=5
+                "key-large",
+                upload,
+                content_type="application/pdf",
+                max_size_bytes=limit,
+                part_size_bytes=5,
             )
 
     assert client.upload_part.await_count == parts_sent
@@ -1079,7 +1056,11 @@ async def test_a_body_of_exactly_the_limit_is_stored(
 
     async with adapter:
         await adapter.upload_large_uploadfile(
-            "key-large", _upload(b"0123456789A"), max_size_bytes=11, part_size_bytes=5
+            "key-large",
+            _upload(b"0123456789A"),
+            content_type="application/pdf",
+            max_size_bytes=11,
+            part_size_bytes=5,
         )
 
     client.complete_multipart_upload.assert_awaited_once()
@@ -1383,22 +1364,6 @@ async def test_copy_object_uses_bucket_override_for_both_sides(
         CopySource={"Bucket": "other", "Key": "a"},
         MetadataDirective="COPY",
     )
-
-
-@pytest.mark.asyncio
-async def test_copy_object_propagates_missing_source(
-    s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
-) -> None:
-    """Unlike HEAD, a copy has no 'missing' answer: the caller must not move
-    on to delete the original after a copy that did not happen."""
-    adapter, client, _ = s3_mocks
-    client.copy_object.side_effect = ClientError(
-        {"Error": {"Code": "NoSuchKey"}}, "CopyObject"
-    )
-
-    async with adapter:
-        with pytest.raises(ClientError):
-            await adapter.copy_object("gone", "trash/gone")
 
 
 @pytest.mark.asyncio

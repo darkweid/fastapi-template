@@ -27,6 +27,18 @@ def test_exception_declares_status_and_code(
     assert exception_class.error_code is code
 
 
+@pytest.mark.parametrize(
+    ("error", "text"),
+    [
+        (exc.CoreException(message="missing"), "missing"),
+        (exc.TooManyRequestsException("slow down", 42), "slow down"),
+        (exc.UnauthorizedException(), ""),
+    ],
+)
+def test_a_traceback_shows_the_message(error: exc.CoreException, text: str) -> None:
+    assert str(error) == text
+
+
 def test_default_headers_and_extras_are_empty() -> None:
     error = exc.InstanceNotFoundException("missing")
     assert error.response_headers() == {}

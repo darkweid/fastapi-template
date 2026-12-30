@@ -2,22 +2,36 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 import hashlib
 
-from botocore.exceptions import ClientError
 from starlette.datastructures import UploadFile
 
 from src.core.errors.exceptions import (
+    InfrastructureException,
+    InstanceNotFoundException,
     InstanceProcessingException,
     PayloadTooLargeException,
 )
-from src.core.storage.s3.adapter import MAX_LIST_PAGE_SIZE
+from src.core.storage.s3.adapter import (
+    MAX_LIST_PAGE_SIZE,
+    MIN_MULTIPART_PART_SIZE_BYTES,
+)
 from src.core.storage.s3.interface import (
     DEFAULT_MULTIPART_PART_SIZE_BYTES,
+    OBJECT_MISSING,
+    OBJECT_TOO_LARGE,
     StoredObject,
+    validate_presign,
 )
+
+DEFAULT_PRESIGN_SECONDS = 60
 
 
 class InMemoryS3Client:
-    def __init__(self, default_bucket: str = "test-bucket") -> None:
+    def __init__(
+        self,
+        default_bucket: str = "test-bucket",
+        max_upload_size_bytes: int = 10 * 1024 * 1024,
+    ) -> None:
+        self._max_upload_size_bytes = max_upload_size_bytes
         self._default_bucket = default_bucket
         self._buckets: dict[str, dict[str, bytes]] = {}
         self._modified: dict[str, dict[str, datetime]] = {}
@@ -41,7 +55,7 @@ class InMemoryS3Client:
         if value.tzinfo is None:
             raise ValueError("last_modified must be timezone-aware.")
         if key not in self._get_bucket(bucket):
-            raise FileNotFoundError(f"Object not found: {key}")
+            raise InstanceNotFoundException(OBJECT_MISSING)
         self._get_modified(bucket)[key] = value
 
     def _get_bucket(self, bucket: str | None) -> dict[str, bytes]:
@@ -73,22 +87,29 @@ class InMemoryS3Client:
         key: str,
         file: UploadFile,
         *,
+        content_type: str,
         bucket: str | None = None,
     ) -> None:
+        await file.seek(0)
         data = await file.read()
-        await self.upload_bytes(key, data, bucket=bucket)
+        if len(data) > self._max_upload_size_bytes:
+            raise PayloadTooLargeException("Upload file size exceeds configured limit.")
+        await self.upload_bytes(key, data, bucket=bucket, content_type=content_type)
 
     async def upload_large_uploadfile(
         self,
         key: str,
         file: UploadFile,
         *,
+        content_type: str,
         bucket: str | None = None,
         max_size_bytes: int,
         part_size_bytes: int = DEFAULT_MULTIPART_PART_SIZE_BYTES,
-        content_type: str | None = None,
         cache_control: str | None = None,
     ) -> None:
+        if part_size_bytes < MIN_MULTIPART_PART_SIZE_BYTES:
+            raise InfrastructureException("Multipart part size must be at least 5 MB.")
+        await file.seek(0)
         data = await file.read()
         if len(data) > max_size_bytes:
             raise PayloadTooLargeException("Upload file size exceeds configured limit.")
@@ -100,10 +121,14 @@ class InMemoryS3Client:
             cache_control=cache_control,
         )
 
-    async def download_bytes(self, key: str, *, bucket: str | None = None) -> bytes:
+    async def download_bytes(
+        self, key: str, *, max_size_bytes: int, bucket: str | None = None
+    ) -> bytes:
         source = self._get_bucket(bucket)
         if key not in source:
-            raise FileNotFoundError(f"Object not found: {key}")
+            raise InstanceNotFoundException(OBJECT_MISSING)
+        if len(source[key]) > max_size_bytes:
+            raise PayloadTooLargeException(OBJECT_TOO_LARGE)
         return source[key]
 
     async def delete_object(self, key: str, *, bucket: str | None = None) -> None:
@@ -119,12 +144,8 @@ class InMemoryS3Client:
         max_keys: int | None = None,
     ) -> list[str]:
         source = self._get_bucket(bucket)
-        keys = list(source.keys())
-        if prefix:
-            keys = [key for key in keys if key.startswith(prefix)]
-        if max_keys is not None:
-            keys = keys[:max_keys]
-        return keys
+        keys = sorted(key for key in source if key.startswith(prefix or ""))
+        return keys if max_keys is None else keys[: max(max_keys, 0)]
 
     async def generate_presigned_get_url(
         self,
@@ -135,19 +156,22 @@ class InMemoryS3Client:
         download_name: str | None = None,
     ) -> str:
         name = bucket or self._default_bucket
-        ttl = expires_in or 0
+        ttl = DEFAULT_PRESIGN_SECONDS if expires_in is None else expires_in
+        validate_presign(key, ttl)
         return f"https://s3.local/{name}/{key}?op=get&expires_in={ttl}"
 
     async def generate_presigned_put_url(
         self,
         key: str,
         *,
+        content_type: str,
+        content_length: int,
         expires_in: int | None = None,
         bucket: str | None = None,
-        content_type: str | None = None,
     ) -> str:
         name = bucket or self._default_bucket
-        ttl = expires_in or 0
+        ttl = DEFAULT_PRESIGN_SECONDS if expires_in is None else expires_in
+        validate_presign(key, ttl, content_length)
         return f"https://s3.local/{name}/{key}?op=put&expires_in={ttl}"
 
     async def object_exists(self, key: str, *, bucket: str | None = None) -> bool:
@@ -179,15 +203,7 @@ class InMemoryS3Client:
             )
         source = self._get_bucket(bucket)
         if source_key not in source:
-            raise ClientError(
-                {
-                    "Error": {
-                        "Code": "NoSuchKey",
-                        "Message": f"Object not found: {source_key}",
-                    }
-                },
-                "CopyObject",
-            )
+            raise InstanceNotFoundException(OBJECT_MISSING)
         source[destination_key] = source[source_key]
         self._get_modified(bucket)[destination_key] = datetime.now(UTC)
 

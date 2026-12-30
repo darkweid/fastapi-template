@@ -532,6 +532,11 @@ def test_s3_enabled_requires_credentials() -> None:
         S3Config(S3_ENABLED=True, S3_BUCKET_NAME="b")  # missing the rest
 
 
+def test_a_link_lifetime_s3_cannot_sign_stops_the_start() -> None:
+    with pytest.raises(ValidationError, match="S3_PRE_SIGNED_URL_SECONDS"):
+        S3Config(S3_PRE_SIGNED_URL_SECONDS=604801)
+
+
 def test_redis_dsn_escapes_special_characters_in_password() -> None:
     raw_password = "p@ss/word%:x"
     redis_config = RedisConfig(
