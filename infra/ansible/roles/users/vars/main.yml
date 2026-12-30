@@ -1,14 +1,24 @@
 ---
 users_ops_listed_keys_file: /run/ops-listed-keys
+users_ops_listed_keys_sshd_config: /run/ops-listed-keys.sshd_config
+# What decides whether sshd accepts a key. AllowUsers and the like are left out: they
+# judge the account and its address, which this connection has already passed.
+users_ops_key_settings:
+  - pubkeyacceptedalgorithms
+  - casignaturealgorithms
+  - requiredrsasize
+  - pubkeyauthoptions
+  - revokedkeys
 users_ops_private_key_file: >-
   {{ lookup('ansible.builtin.config', 'private_key_file', plugin_type='connection', plugin_name='ssh') }}
-# Without the server's configuration, where a Match block would override these options.
+# With the server's key settings alone: a Match block in its configuration would override
+# these options.
 # UsePAM, because sshd without it refuses an account that has no password.
 users_ops_listed_keys_sshd: >-
   ssh -o BatchMode=yes {{ ('-i ' ~ (users_ops_private_key_file | quote)) if users_ops_private_key_file else '' }}
   {{ ansible_ssh_common_args | default('') }}
   -p {{ ansible_port }} ops@{{ ansible_host | default(inventory_hostname) }}
-  sudo -n /usr/sbin/sshd -i -f /dev/null
+  sudo -n /usr/sbin/sshd -i -f {{ users_ops_listed_keys_sshd_config }}
   -o UsePAM=yes
   -o AuthorizedKeysFile={{ users_ops_listed_keys_file }}
   -o AuthenticationMethods=publickey

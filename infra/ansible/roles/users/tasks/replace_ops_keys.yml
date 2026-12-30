@@ -26,6 +26,31 @@
         key: "{{ users_ops_authorized_keys | join('\n') }}"
         exclusive: true
 
+    # For the address this run comes from, so a Match block counts as it will at the
+    # next login.
+    - name: Read what the server requires of a key
+      ansible.builtin.shell: >-
+        sudo -n /usr/sbin/sshd -T
+        -C "user=ops,host=${SSH_CONNECTION%% *},addr=${SSH_CONNECTION%% *}"
+      become: false
+      register: users_ops_sshd_effective
+      changed_when: false
+      failed_when: >-
+        users_ops_sshd_effective.rc != 0
+        or users_ops_key_settings
+        | difference(users_ops_sshd_effective.stdout_lines | map('split') | map('first')) != []
+
+    - name: Hold the listed keys to the same requirements
+      ansible.builtin.copy:
+        dest: "{{ users_ops_listed_keys_sshd_config }}"
+        content: "{{ users_ops_sshd_effective.stdout_lines | select('match', users_ops_key_settings_line) | join('\n') }}\n"
+        owner: root
+        group: root
+        mode: "0600"
+        validate: /usr/sbin/sshd -t -f %s
+      vars:
+        users_ops_key_settings_line: "({{ users_ops_key_settings | join('|') }}) "
+
     # The variable is set by that sshd alone, so a login that reached the server's
     # own sshd by another way proves nothing here.
     - name: Log in with the listed keys only
