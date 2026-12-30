@@ -34,11 +34,17 @@ FORBIDDEN_BOOLEANS = {
 # URLs that must point somewhere the outside world can reach. A deploy that
 # keeps the example value here mails every user a link to their own machine.
 PUBLIC_URL_KEYS = ("PUBLIC_BASE_URL",)
+CORS_ORIGINS_KEY = "CORS_ALLOWED_ORIGINS"
+# The app takes a JSON list or one separated by commas or semicolons.
+CORS_LIST_SYNTAX = re.compile(r"""[\s,;\[\]"'\\]+""")
 
-# Blank in .env.example because a local stack runs without them, required on a
-# deployed box. RESOURCE_PROFILE picks infra/resources/<profile>/; deploy.sh
-# also refuses a name with no profile behind it.
-REQUIRED_IN_DEPLOY_KEYS = ("RESOURCE_PROFILE",)
+# May not be blank on a deployed box. RESOURCE_PROFILE picks
+# infra/resources/<profile>/; deploy.sh also refuses a name with no profile behind it.
+REQUIRED_IN_DEPLOY_KEYS = ("RESOURCE_PROFILE", "POSTGRES_PASSWORD", "REDIS_PASSWORD")
+
+# No secrets, so nothing else tells them from a real value. Spelled out rather than
+# read from .env.example, which a fork fills with its own.
+EXAMPLE_MAIL_VALUES = {"EMAIL_USER": "user@gmail.com", "EMAIL_FROM_NAME": "string"}
 
 # `make init-project` renames these to the project; a box still carrying the
 # template's name accepts tokens of every other fork that skipped it too.
@@ -102,6 +108,8 @@ BACKUP_CIPHER_PASS_PATTERN = re.compile(r"^[A-Za-z0-9]{32,}$")
 DOUBLE_QUOTED_VALUE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 SINGLE_QUOTED_VALUE = re.compile(r"'([^']*)'")
 INLINE_COMMENT = re.compile(r"\s#")
+# `$name` and `${name}` become that variable, usually nothing, and `$$` becomes `$`.
+COMPOSE_EXPANSION = re.compile(r"\$[A-Za-z_{$]")
 
 
 def parse_value(raw: str) -> str:
@@ -128,6 +136,17 @@ def parse_raw_env(path: Path) -> dict[str, str]:
 
 def parse_env(path: Path) -> dict[str, str]:
     return {key: parse_value(raw) for key, raw in parse_raw_env(path).items()}
+
+
+def collect_expansion_problems(raw_env: dict[str, str]) -> list[str]:
+    """Checks raw values (parse_raw_env): the containers would get another value than
+    the one written, and than the one every other check here reads."""
+    return [
+        f"{key} holds a $ that compose expands: put the value in single quotes"
+        for key, raw in sorted(raw_env.items())
+        if not SINGLE_QUOTED_VALUE.match(raw.strip())
+        and COMPOSE_EXPANSION.search(parse_value(raw))
+    ]
 
 
 def as_bool(value: str) -> bool | None:
@@ -250,6 +269,10 @@ def collect_problems(example: dict[str, str], actual: dict[str, str]) -> list[st
             f"{S3_VERIFY_SSL_KEY}=false is not allowed outside local development"
         )
 
+    sentry_enabled = as_bool(actual.get("SENTRY_ENABLED", "")) is True
+    if sentry_enabled and not actual.get("SENTRY_DSN", "").strip():
+        problems.append("SENTRY_DSN is empty: SENTRY_ENABLED=true needs it set")
+
     for key, value in sorted(actual.items()):
         skip_s3_placeholder = is_dormant_s3_key(key, s3_enabled)
         is_secret = bool(SECRET_KEY_PATTERN.search(key))
@@ -292,6 +315,16 @@ def collect_problems(example: dict[str, str], actual: dict[str, str]) -> list[st
                 "between 16MiB (one WAL segment) and 4PiB"
             )
 
+        if value and value == EXAMPLE_MAIL_VALUES.get(key):
+            problems.append(f"{key} still holds the example value from .env.example")
+
+        if key == CORS_ORIGINS_KEY and any(
+            points_at_localhost(origin) for origin in CORS_LIST_SYNTAX.split(value)
+        ):
+            problems.append(
+                f"{key} names localhost: list the deployed front-end's origins only"
+            )
+
         if key in PUBLIC_URL_KEYS and points_at_localhost(value):
             problems.append(
                 f"{key}={value} points at localhost: users receive email links "
@@ -318,7 +351,8 @@ def check_env_file() -> None:
         print(f"File not found: {e}")
         raise SystemExit(1) from e
 
-    problems = collect_problems(example, actual)
+    problems = collect_expansion_problems(parse_raw_env(ENV_FILE))
+    problems.extend(collect_problems(example, actual))
     if backup_example is not None:
         backup_actual = (
             parse_raw_env(BACKUP_ENV_FILE) if BACKUP_ENV_FILE.exists() else None

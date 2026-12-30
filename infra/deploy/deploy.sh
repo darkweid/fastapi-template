@@ -18,11 +18,28 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$REPO_ROOT"
 
+# One deploy at a time, locked on the checkout directory itself. CD takes the same
+# lock before it moves the checkout (.github/workflows/_deploy.yml) and passes the
+# descriptor on: locking an inherited descriptor again succeeds, a new one would
+# wait for its own parent.
+if [ -z "${DEPLOY_LOCK_FD:-}" ]; then
+  exec 9<"$REPO_ROOT"
+  DEPLOY_LOCK_FD=9
+fi
+if ! flock -n "$DEPLOY_LOCK_FD"; then
+  echo "[deploy] another deploy is running on this box; run this one again once it is done"
+  exit 1
+fi
+
 BUILD="${BUILD:-1}"
 APP_IMAGE_WAS_GIVEN="${APP_IMAGE:+yes}"
+LOCAL_IMAGE=template-app-image
 # Consumed by infra/docker-compose.yml for app, worker, scheduler and the builder.
-APP_IMAGE="${APP_IMAGE:-template-app-image:latest}"
+APP_IMAGE="${APP_IMAGE:-$LOCAL_IMAGE:latest}"
 export APP_IMAGE
+# The version of the last deploy that succeeded as a whole, what a failed one goes
+# back to. A tag, since Docker drops an image once a rebuild takes its only tag away.
+LAST_GOOD_IMAGE="$LOCAL_IMAGE:last-good"
 
 if [ "$BUILD" = "0" ] && [ -z "$APP_IMAGE_WAS_GIVEN" ]; then
   echo "[deploy] BUILD=0 requires APP_IMAGE - the local fallback tag exists in no registry"
@@ -133,12 +150,25 @@ container_names() {
   done
 }
 
+# The containers of a service. `ps -a` also lists the one-off ones an operator started
+# with `compose run`, which are not part of the stack.
+service_ids() {
+  local ids id
+  ids="$("${COMPOSE[@]}" ps -a -q "$1")" || return 1
+  for id in $ids; do
+    if [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.oneoff"}}' "$id")" = "False" ]; then
+      echo "$id"
+    fi
+  done
+}
+
 # The app containers that are running and passing their own healthcheck - the
 # only ones nginx may be pinned to. A deploy interrupted mid-roll can leave a
 # second container behind that is still starting, unhealthy or crash-looping.
 healthy_app_ids() {
-  local id
-  for id in $("${COMPOSE[@]}" ps -a -q app); do
+  local ids id
+  ids="$(service_ids app)" || return 1
+  for id in $ids; do
     if [ "$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")" = "running healthy" ]; then
       echo "$id"
     fi
@@ -160,7 +190,7 @@ pinned_app_names() {
 # - otherwise every healthy one.
 serving_app_ids() {
   local healthy pinned id serving=""
-  healthy="$(healthy_app_ids)"
+  healthy="$(healthy_app_ids)" || return 1
   pinned="$(pinned_app_names)"
   if [ -n "$pinned" ]; then
     for id in $healthy; do
@@ -191,11 +221,10 @@ roll_app() {
   local all_ids old_ids leftover_ids new_id new_name id count=1
 
   # A stopped container of the service would be started again by the scale-up
-  # below and counted as one of its replicas. `ps -a` from here on: a container
-  # the restart policy is bringing back up is not listed as running.
+  # below and counted as one of its replicas.
   "${COMPOSE[@]}" rm -f app >/dev/null || return 1
 
-  all_ids="$("${COMPOSE[@]}" ps -a -q app)" || return 1
+  all_ids="$(service_ids app)" || return 1
   old_ids="$(serving_app_ids)" || return 1
   if [ -n "$old_ids" ]; then
     leftover_ids=""
@@ -241,7 +270,7 @@ roll_app() {
   fi
 
   new_id=""
-  for id in $("${COMPOSE[@]}" ps -a -q app); do
+  for id in $(service_ids app); do
     printf '%s\n' "$old_ids" | grep -qxF "$id" || new_id="$id"
   done
   if [ -z "$new_id" ]; then
@@ -286,13 +315,103 @@ discard_new_app() {
     route_app_to $(container_names $keep) || true
     wait_for_retired_nginx_workers || true
   fi
-  for id in $("${COMPOSE[@]}" ps -a -q app); do
+  for id in $(service_ids app); do
     if ! printf '%s\n' "$keep" | grep -qxF "$id"; then
       docker stop "$id" >/dev/null 2>&1 || true
       docker rm -f "$id" >/dev/null || true
     fi
   done
   route_app_to app || true
+}
+
+# True while the app, the worker and the scheduler all run the image given.
+stack_runs() {
+  local image="$1" service ids id
+  for service in app worker scheduler; do
+    ids="$(service_ids "$service")"
+    [ -n "$ids" ] || return 1
+    for id in $ids; do
+      [ "$(docker inspect -f '{{.Image}}' "$id")" = "$image" ] || return 1
+    done
+  done
+}
+
+# Puts the last good version back on the whole stack, so no two versions of the code
+# keep running together. The app goes back whatever the worker does: a fault of the
+# box can fail the worker of every version. The previous code then runs against the
+# new schema.
+roll_back() {
+  local failed=""
+  if [ -z "$ROLLBACK_IMAGE" ]; then
+    echo "[deploy] there is no previous image to roll back to"
+    return 0
+  fi
+  if stack_runs "$(docker image inspect -f '{{.Id}}' "$ROLLBACK_IMAGE")"; then
+    echo "[deploy] the whole stack runs the last good image; nothing to roll back"
+    return 0
+  fi
+  echo "[deploy] rolling back to ${ROLLBACK_IMAGE}; the migrations stay applied"
+  if ! APP_IMAGE="$ROLLBACK_IMAGE" "${COMPOSE[@]}" up -d --no-deps --wait worker scheduler; then
+    echo "[deploy] the worker or the scheduler is not healthy on the previous image either"
+    failed=yes
+  fi
+  if ! roll_app "$ROLLBACK_IMAGE"; then
+    echo "[deploy] rolling the app back failed"
+    failed=yes
+  fi
+  if [ -n "$failed" ]; then
+    echo "[deploy] THE ROLLBACK IS INCOMPLETE: the stack needs a person"
+  else
+    echo "[deploy] rolled back"
+  fi
+}
+
+# Empty when it cannot be read: no server yet, or no migration ever applied.
+database_revision() {
+  # shellcheck disable=SC2016  # expanded by the shell inside the postgres container
+  "${COMPOSE[@]}" exec -T postgres sh -c '
+    PGCONNECT_TIMEOUT=5 PGOPTIONS="-c statement_timeout=5s" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+      -tAc "select string_agg(version_num, chr(32)) from alembic_version"
+  ' 2>/dev/null || true
+}
+
+# What a deploy leaves behind, printed on every exit, a failed step's included.
+report_state() {
+  local service id images="" image revision
+  echo "[deploy] state:"
+  for service in app worker scheduler; do
+    for id in $(service_ids "$service"); do
+      image="$(docker inspect -f '{{.Image}}' "$id")"
+      images="${images}${image}"$'\n'
+      echo "[deploy]   $(container_names "$id"): $(docker inspect -f '{{.Config.Image}} ({{.Image}}), {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
+    done
+  done
+  if [ "$(printf '%s' "$images" | sort -u | grep -c .)" -gt 1 ]; then
+    echo "[deploy]   WARNING: the app, the worker and the scheduler do not run the same image"
+  fi
+  revision="$(database_revision)"
+  if [ -z "$REVISION_BEFORE" ] || [ "$revision" = "$REVISION_BEFORE" ]; then
+    echo "[deploy]   database: revision ${revision:-unknown}"
+  else
+    echo "[deploy]   database: revision ${revision:-unknown}, was ${REVISION_BEFORE} before this deploy; migrations are not rolled back"
+  fi
+}
+
+# Every BUILD=0 deploy leaves a tagged sha- image behind, so the disk grows until a
+# pull fails. Only this application's images: the box may hold those of others.
+prune_images() {
+  local ref project
+  for ref in $(docker image ls --filter "reference=${APP_IMAGE%:*}" --filter "until=168h" --format '{{.Repository}}:{{.Tag}}'); do
+    case "$ref" in
+      "$APP_IMAGE" | "$LAST_GOOD_IMAGE" | *:"<none>") ;;
+      # Refused while a container still uses it.
+      *) docker image rm "$ref" || true ;;
+    esac
+  done
+  # What a rebuild on the box left without a tag.
+  project="$(sed -n 's/^name: //p' infra/docker-compose.yml)"
+  docker image prune -f --filter "until=168h" --filter "label=com.docker.compose.project=${project}" || return 1
+  docker builder prune -f --filter "until=168h"
 }
 
 test -f .env || {
@@ -336,19 +455,20 @@ fi
 echo "[deploy] testing the nginx configuration"
 "${COMPOSE[@]}" run --rm --no-deps nginx nginx -t
 
-# The image the serving app runs, recorded before anything is rolled, so the
-# whole stack can go back to it when the worker or the scheduler never turns
-# healthy. The image id, not the tag: BUILD=1 rebuilds the same tag, which would
-# then name the new image. Empty on the first deploy, when there is nothing to
-# go back to.
-PREVIOUS_IMAGE=""
-# The first line taken in the shell, not with `head`: head exits after one line,
-# and with two healthy containers left by an interrupted roll the writer's
-# SIGPIPE fails the pipeline under pipefail.
-RUNNING_APP="$(serving_app_ids)"
-RUNNING_APP="${RUNNING_APP%%$'\n'*}"
-if [ -n "$RUNNING_APP" ]; then
-  PREVIOUS_IMAGE="$(docker inspect -f '{{.Image}}' "$RUNNING_APP")"
+REVISION_BEFORE=""
+trap 'report_state || true' EXIT
+
+# Until a deploy has succeeded, the version to go back to is the one serving now. It
+# is tagged before the build, which may take its only tag. Empty on a first deploy.
+ROLLBACK_IMAGE="$LAST_GOOD_IMAGE"
+if ! docker image inspect "$LAST_GOOD_IMAGE" >/dev/null 2>&1; then
+  # The first line taken in the shell, not with `head`: with two healthy containers
+  # its early exit fails the writer, and pipefail the deploy.
+  RUNNING_APP="$(serving_app_ids)"
+  RUNNING_APP="${RUNNING_APP%%$'\n'*}"
+  if [ -z "$RUNNING_APP" ] || ! docker tag "$(docker inspect -f '{{.Image}}' "$RUNNING_APP")" "$LAST_GOOD_IMAGE"; then
+    ROLLBACK_IMAGE=""
+  fi
 fi
 
 # The database image stays box-local in both modes - CD ships application code,
@@ -371,6 +491,13 @@ fi
 
 echo "[deploy] starting data services"
 "${COMPOSE[@]}" up -d --wait postgres redis
+# compose does not look into a mounted file, and `git checkout` replaced this one: the
+# running container still holds the previous one.
+if ! "${COMPOSE[@]}" exec -T redis cat /etc/redis/redis.conf | cmp -s - infra/redis.conf; then
+  echo "[deploy] infra/redis.conf changed; recreating redis"
+  "${COMPOSE[@]}" up -d --no-deps --force-recreate --wait redis
+fi
+REVISION_BEFORE="$(database_revision)"
 
 if [ "$BACKUP_ENABLED" = "true" ]; then
   # A stanza created by another cluster makes stanza-create and check fail on
@@ -416,36 +543,26 @@ echo "[deploy] applying migrations before any new code serves traffic"
 
 echo "[deploy] rolling the app"
 if ! roll_app "$APP_IMAGE"; then
-  echo "[deploy] rolling the app failed; the previous one keeps serving and the deploy failed"
+  echo "[deploy] rolling the app failed"
+  roll_back
   exit 1
 fi
 
 # The worker and the scheduler are recreated in place: nothing waits on them
 # synchronously, tasks queue in Redis while they restart, and taskiq has no
 # duplicate-fire protection, so two schedulers side by side would fire every
-# cron twice. When they never turn healthy the whole stack goes back to the
-# previous image, the app through the same zero-downtime roll, so no two
-# versions of the code keep running together. The migrations stay applied:
-# the previous code runs against the new schema.
+# cron twice.
 echo "[deploy] rolling the worker and the scheduler"
 if ! "${COMPOSE[@]}" up -d --no-deps --wait worker scheduler; then
-  if [ -z "$PREVIOUS_IMAGE" ]; then
-    echo "[deploy] the worker or the scheduler did not become healthy and there is no previous image to roll back to"
-    exit 1
-  fi
-  echo "[deploy] the worker or the scheduler did not become healthy; rolling back to ${PREVIOUS_IMAGE}"
-  APP_IMAGE="$PREVIOUS_IMAGE" "${COMPOSE[@]}" up -d --no-deps --wait worker scheduler
-  roll_app "$PREVIOUS_IMAGE"
-  echo "[deploy] rolled back; the deploy failed"
+  echo "[deploy] the worker or the scheduler did not become healthy"
+  roll_back
   exit 1
 fi
+docker tag "$APP_IMAGE" "$LAST_GOOD_IMAGE"
 
-# Every BUILD=0 deploy leaves a tagged sha- image behind, and plain
-# `image prune` only touches dangling ones, so the disk grows until a pull
-# fails. A week keeps enough recent tags to roll back to.
-echo "[deploy] pruning images and build cache unused for a week"
-docker image prune -af --filter "until=168h"
-docker builder prune -f --filter "until=168h"
+echo "[deploy] pruning this application's images and build cache unused for a week"
+# The deploy has worked by now: a failure here is no more than a warning.
+prune_images || echo "[deploy] WARNING: pruning failed; old images stay on the disk"
 
 echo "[deploy] done"
 "${COMPOSE[@]}" ps

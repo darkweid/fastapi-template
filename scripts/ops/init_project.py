@@ -274,6 +274,9 @@ INLINE_COMMENT = re.compile(r"\s#")
 TRUTHY_VALUES = {"1", "true", "t", "y", "yes", "on"}
 S3_KEY_PREFIX = "S3_"
 PUBLIC_URL_KEYS = ("PUBLIC_BASE_URL",)
+CORS_ORIGINS_KEY = "CORS_ALLOWED_ORIGINS"
+CORS_LIST_SYNTAX = re.compile(r"""[\s,;\[\]"'\\]+""")
+EXAMPLE_MAIL_VALUES = {"EMAIL_USER": "user@gmail.com", "EMAIL_FROM_NAME": "string"}
 REQUIRED_IN_DEPLOY_KEYS = ("RESOURCE_PROFILE",)
 LOCAL_HOSTNAMES = {"localhost", "::1", "0.0.0.0"}  # nosec B104
 
@@ -315,6 +318,12 @@ def pending_before_deploy(env_text: str) -> tuple[str, ...]:
             pending.append(f"{key}: empty, name the box's infra/resources profile")
         if key in TOKEN_NAME_KEYS and value.strip() == TEMPLATE_PROJECT_NAME:
             pending.append(f"{key}: still names the template")
+        if value and value == EXAMPLE_MAIL_VALUES.get(key):
+            pending.append(f"{key}: still the example value")
+        if key == CORS_ORIGINS_KEY and any(
+            _points_at_localhost(origin) for origin in CORS_LIST_SYNTAX.split(value)
+        ):
+            pending.append(f"{key}: names localhost, list the deployed frontend")
         if key in PUBLIC_URL_KEYS and _points_at_localhost(value):
             pending.append(f"{key}: points at localhost, set the deployed frontend")
     return tuple(pending)
