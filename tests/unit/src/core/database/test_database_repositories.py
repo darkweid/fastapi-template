@@ -682,6 +682,21 @@ async def test_base_repository_delete_commits_and_returns_instance() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_hard_delete_locks_against_new_child_rows() -> None:
+    """The DELETE takes this lock itself; a weaker one first is an upgrade that
+    deadlocks with a transaction inserting a child row."""
+    repo = RepositoryModelRepository()
+    session = RepositorySession()
+    session.execute.return_value = FakeResult(items=[])
+
+    await repo.delete(session=session, id=1)
+
+    query = session.execute.await_args.args[0]
+    compiled = str(query.compile(dialect=postgresql.dialect()))
+    assert compiled.endswith("FOR UPDATE OF repository_models")
+
+
+@pytest.mark.asyncio
 async def test_base_repository_delete_returns_none_when_not_found() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()

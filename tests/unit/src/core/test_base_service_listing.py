@@ -58,6 +58,21 @@ async def test_base_service_passes_list_query_to_repository() -> None:
     assert "query" in inspect.signature(BaseService.get_paginated_list).parameters
 
 
+async def test_base_service_passes_conditions_to_an_unpaged_list() -> None:
+    """A dropped condition returns rows the caller must not see."""
+    repository = ServiceModelRepository()
+    repository.get_list = AsyncMock(return_value=[])
+    service: BaseService[ServiceModel, ServiceModelRepository, ServiceModelView] = (
+        BaseService(repository=repository, session=AsyncMock())
+    )
+    where = [ServiceModel.name != "beta"]
+
+    await service.get_list(where=where, is_active=True)
+
+    assert repository.get_list.await_args.kwargs["where"] is where
+    assert repository.get_list.await_args.kwargs["is_active"] is True
+
+
 class NamedService(BaseService[ServiceModel, ServiceModelRepository, ServiceModelView]):
     not_found_message = "Listing not found."
 
