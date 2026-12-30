@@ -20,6 +20,7 @@ from scripts.ops.init_project import (
     DEFAULT_SUBNET,
     EDITED_FILES,
     ENV_EXAMPLE_FILE,
+    IPV6_ADDRESS_COUNTS,
     NAME_PREFIX,
     NAME_PREFIX_COUNTS,
     PASSWORD_KEYS,
@@ -30,11 +31,14 @@ from scripts.ops.init_project import (
     build_env,
     env_hints,
     format_report,
+    gateway_address,
+    ipv6_subnet,
     main,
     parse_subnet,
     pending_before_deploy,
     plan_edits,
     run,
+    trusted_proxy_range,
     validate_name,
     validate_title,
 )
@@ -183,12 +187,35 @@ def test_rename_leaves_no_template_name(template_files: Path) -> None:
     assert "\nJWT_ISSUER=myapp\nJWT_AUDIENCE=myapp\n" in planned[ENV_EXAMPLE_FILE]
 
 
-def test_default_subnet_leaves_the_addresses_alone(template_files: Path) -> None:
+def test_default_subnet_leaves_the_ipv4_addresses_alone(template_files: Path) -> None:
     planned = plan_edits(template_files, _options())
 
-    assert "src/main/config.py" not in planned
-    assert "infra/nginx/proxy.inc" not in planned
     assert "subnet: 172.30.0.0/24" in planned[COMPOSE_FILE]
+    assert '"172.30.0.128/25"' in planned["src/main/config.py"]
+    assert "deny 172.30.0.1;" in planned["infra/nginx/proxy.inc"]
+
+
+def test_every_project_gets_an_ipv6_subnet_of_its_own(template_files: Path) -> None:
+    """Docker refuses a second network on a subnet the host already uses, so two
+    forks with the template's IPv6 subnet could not run side by side."""
+    planned = plan_edits(template_files, _options())
+    subnet = ipv6_subnet("myapp")
+    trusted = trusted_proxy_range(subnet)
+
+    assert subnet != ipv6_subnet("other")
+    assert subnet.prefixlen == 64
+    assert subnet.subnet_of(ipaddress.IPv6Network("fd00::/8"))
+    assert trusted.subnet_of(subnet)
+    assert gateway_address(subnet) not in trusted
+    compose = planned[COMPOSE_FILE]
+    assert f"subnet: {subnet}\n" in compose
+    assert f"gateway: {subnet.network_address + 1}\n" in compose
+    assert f"ip_range: {trusted}\n" in compose
+    assert f'"{trusted}"' in planned["src/main/config.py"]
+    assert f'"{trusted}"]\n' in planned[ENV_EXAMPLE_FILE]
+    assert f"deny {subnet.network_address + 1};" in planned["infra/nginx/proxy.inc"]
+    for text in planned.values():
+        assert "fd2b:584c:9394" not in text
 
 
 def test_subnet_moves_every_value_that_names_it(template_files: Path) -> None:
@@ -200,10 +227,10 @@ def test_subnet_moves_every_value_that_names_it(template_files: Path) -> None:
     assert "ip_range: 10.42.7.128/25" in compose
     assert '"10.42.7.128/25"' in planned["src/main/config.py"]
     assert (
-        'TRUST_PROXY_HOSTS=["127.0.0.1","::1","10.42.7.128/25"]'
-        in planned[".env.example"]
+        'TRUST_PROXY_HOSTS=["127.0.0.1","::1","10.42.7.128/25",'
+        '"fdc1:b702:4794:0:8000::/65"]' in planned[".env.example"]
     )
-    assert "10.42.7.1," in planned[".env.example"]
+    assert "10.42.7.1 and" in planned[".env.example"]
     assert "deny 10.42.7.1;" in planned["infra/nginx/proxy.inc"]
     for text in planned.values():
         assert "172.30.0." not in text
@@ -257,6 +284,7 @@ def test_every_file_naming_the_template_is_one_the_script_edits() -> None:
 
     assert _files_naming(REPO_ROOT, NAME_PREFIX) == set(NAME_PREFIX_COUNTS)
     assert _files_naming(REPO_ROOT, "172.30.0.") == set(SUBNET_ADDRESS_COUNTS)
+    assert _files_naming(REPO_ROOT, "fd2b:584c:9394") == set(IPV6_ADDRESS_COUNTS)
 
 
 def _parsed(text: str, tmp_path: Path) -> dict[str, str]:
@@ -364,11 +392,15 @@ def test_hints_name_what_an_existing_env_needs() -> None:
         "JWT_ISSUER=myapp",
         "JWT_AUDIENCE=myapp",
         'PROJECT_NAME="Shop"',
-        'TRUST_PROXY_HOSTS=["127.0.0.1","::1","10.42.7.128/25"]',
+        'TRUST_PROXY_HOSTS=["127.0.0.1","::1","10.42.7.128/25","fdc1:b702:4794:0:8000::/65"]',
     )
     assert env_hints(
         Options(name="myapp", title=None, subnet=DEFAULT_SUBNET, dry_run=False)
-    ) == ("JWT_ISSUER=myapp", "JWT_AUDIENCE=myapp")
+    ) == (
+        "JWT_ISSUER=myapp",
+        "JWT_AUDIENCE=myapp",
+        'TRUST_PROXY_HOSTS=["127.0.0.1","::1","172.30.0.128/25","fdc1:b702:4794:0:8000::/65"]',
+    )
 
 
 def _git(root: Path, *args: str) -> None:
@@ -416,7 +448,10 @@ def test_run_writes_the_planned_files_and_env(template_repo: Path) -> None:
     assert "deny 10.42.7.1;" in (template_repo / "infra/nginx/proxy.inc").read_text()
     env = parse_env(template_repo / ".env")
     assert env["PROJECT_NAME"] == "Shop"
-    assert env["TRUST_PROXY_HOSTS"] == '["127.0.0.1","::1","10.42.7.128/25"]'
+    assert (
+        env["TRUST_PROXY_HOSTS"]
+        == '["127.0.0.1","::1","10.42.7.128/25","fdc1:b702:4794:0:8000::/65"]'
+    )
     assert "PUBLIC_BASE_URL" in _problem_keys(report.pending)
 
 

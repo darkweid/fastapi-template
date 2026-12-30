@@ -66,10 +66,12 @@ project name in place: `git checkout --` the files it names and run it again.
 | Volume names `template-postgres-data`, `template-redis-data`, `template-nginx-upstream` | `infra/docker-compose.yml` | `myapp-postgres-data`, `myapp-redis-data`, `myapp-nginx-upstream` |
 | Integration-suite project prefix `template-test-$$` | `Makefile` | `myapp-test-$$` |
 | Docker network name `app-network` (the compose key stays `app-network`) | `infra/docker-compose.yml` | `myapp-network` |
-| With `SUBNET`: the subnet, gateway and `ip_range`, the default `TRUST_PROXY_HOSTS`, the gateway `deny` | `infra/docker-compose.yml`, `src/main/config.py`, `.env.example`, `infra/nginx/proxy.inc` | the new `/24`, its `.1`, its upper `/25` |
+| IPv6 subnet, gateway and `ip_range`, the default `TRUST_PROXY_HOSTS`, the gateway `deny` | `infra/docker-compose.yml`, `src/main/config.py`, `.env.example`, `infra/nginx/proxy.inc` | a private `/64` derived from `NAME`, its `::1`, its upper `/65` |
+| With `SUBNET`: the IPv4 subnet, gateway and `ip_range`, the default `TRUST_PROXY_HOSTS`, the gateway `deny` | `infra/docker-compose.yml`, `src/main/config.py`, `.env.example`, `infra/nginx/proxy.inc` | the new `/24`, its `.1`, its upper `/25` |
 
 The network's Docker name always changes, so two forks on one host never share
-a bridge. Its subnet moves only with `SUBNET`: two forks on one host also need
+a bridge, and its IPv6 subnet follows `NAME`. The IPv4 subnet moves only with
+`SUBNET`: two forks on one host also need
 distinct subnets, and `SUBNET` must be a private `/24` outside `172.17.0.0/16`
 (docker0). Pick it clear of Docker's default address pools (`172.17.0.0/16`
 through `172.31.0.0/16`, `192.168.0.0/16`) and of every LAN or VPN the host
@@ -216,13 +218,14 @@ and the example `EMAIL_USER` and `EMAIL_FROM_NAME`.
 - `TRUST_PROXY_HOSTS` — the real proxy hops. `*` is rejected at startup, as is
   any range wider than `/8` (IPv4) or `/32` (IPv6), `0.0.0.0/0` included, a host
   name, and an IPv4 address written as IPv6 (`::ffff:10.0.0.1`). The
-  default trusts loopback and `172.30.0.128/25`, the range compose assigns on
-  `app-network` (pinned in `infra/docker-compose.yml`), where nginx sits. The
-  network's gateway, `172.30.0.1`, stays outside it: Docker forwards
-  published-port connections it proxies, every IPv6 client included, from
-  there. These are the defaults: `make init-project SUBNET=` moves the subnet,
-  and with it the `172.30.0.x` values here become that `/24`'s `.1` and upper
-  `/25`.
+  default trusts loopback, `172.30.0.128/25` and `fd2b:584c:9394:0:8000::/65`, the
+  ranges compose assigns on `app-network` (pinned in `infra/docker-compose.yml`),
+  where nginx sits. The network's gateways, `172.30.0.1` and `fd2b:584c:9394::1`,
+  stay outside them: Docker forwards published-port connections it proxies from
+  there. These are the defaults: `make init-project` moves the IPv6 values, and with
+  `SUBNET=` the `172.30.0.x` ones become that `/24`'s `.1` and upper `/25`.
+  Behind a CDN or a load balancer, name its ranges to nginx instead
+  ([security.md](security.md#nginx-hardening)).
 - `DEBUG=false`, `TESTING=false`, `VALIDATE_CERTS=true`, `COOKIE_SECURE=true`
   outside local development; `check_env.py` hard-blocks the other way round in a
   deploy. It also refuses `EMAIL_USE_TLS` and `EMAIL_STARTTLS` both true or both

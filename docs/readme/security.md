@@ -305,7 +305,7 @@ reports the port as blocked.
   `127.0.0.1` the same way.
 
 **The remaining public ports (Nginx, `80`/`443`):** these are the intended front
-door and are published on `0.0.0.0` by design. Because of the bypass above, UFW
+door and are published on `0.0.0.0` and `[::]` by design. Because of the bypass above, UFW
 alone will not govern them. The `firewall` role in `infra/ansible` ships the
 policy that does: UFW for host listeners, plus a `DOCKER-USER` chain for container
 traffic (Docker evaluates `DOCKER-USER` before every rule of its own). The chain
@@ -342,8 +342,18 @@ public port via `DOCKER-USER`/`ufw-docker` closes that gap.
 - `server_tokens off` — no version disclosure, set once for the whole http context.
 - Unknown hosts are dropped: a `default_server` answers every Host that is not a configured `server_name` with 444 (no response at all), and under TLS refuses the handshake for an unknown SNI name. A forged Host never reaches the app, and nothing nginx builds — the http-to-https redirect uses `$server_name` — reflects one. The app itself never redirects to its slash-twin path (`redirect_slashes=False`), the one place it used to build a URL from the Host header.
 - Only GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS reach the app; TRACE and every other method answer a JSON 405 from nginx.
-- The errors nginx answers itself (400, 405, 413, 414, 421, 502, 504) carry the same JSON body as the app's, never nginx's HTML page.
-- `/ready/` and `/health/` answer only loopback and private networks, the `app-network` gateway excepted (Docker forwards published-port connections it proxies from there, every IPv6 client included); anyone else gets the app's JSON 404. `/live/` stays public.
+- The errors nginx answers itself (400, 405, 413, 414, 421, 429, 502, 504) carry the same JSON body as the app's, never nginx's HTML page.
+- `/ready/` and `/health/` answer only loopback and private networks, the `app-network` gateways excepted (Docker forwards published-port connections it proxies from there); anyone else gets the app's JSON 404. `/live/` stays public.
+- Flood limits per client, an IPv4 address or the /64 of an IPv6 one (`limit_req` and `limit_conn` in `main.conf` and `proxy.inc`): 100 requests a second with a burst of 400, and 200 requests in work at once. They sit above the application's limits per route and cover what those do not: routes without a limit. An office behind one address that opens twenty pages of twenty calls at once stays inside the burst. A request over a limit gets the application's 429 body with `retry_after`. `/live/` has its own budget, 10 a second with a burst of 20; `/ready/` and `/health/` have none, being closed to the public.
+- A WebSocket or a streamed answer counts toward the 200 for as long as it lives: raise `limit_conn` in a project that keeps several open per user.
+- **Behind a CDN or a load balancer, tell Nginx who the client is**, or all visitors count as one: set these in the API's `server` block, with the proxy's ranges. Nginx then passes the real address on, so `TRUST_PROXY_HOSTS` needs no change.
+
+  ```nginx
+  set_real_ip_from 203.0.113.0/24;
+  real_ip_header X-Forwarded-For;
+  real_ip_recursive on;
+  ```
+
 - `client_max_body_size 20m` — the upload limit, kept in sync with `S3_MAX_UPLOAD_SIZE_BYTES`. The lower cap for every other body is the application's ([Request Body Limits](#request-body-limits)): the template has no upload route nginx could name.
 - The request log leaves out the query string and the Referer, where one-time tokens travel. The nginx error log prints both when the application is unreachable; that format is fixed.
 - Proper proxy headers (`X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`).

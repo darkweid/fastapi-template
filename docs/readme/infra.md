@@ -9,7 +9,7 @@ away.
 
 | Service | Port | Host exposure |
 |---|---|---|
-| Nginx | 80 / 443 | **Public** (`0.0.0.0`) — proxies to `app:8001`; dev publishes `8000` instead |
+| Nginx | 80 / 443 | **Public** (`0.0.0.0` and `[::]`) — proxies to `app:8001`; dev publishes `8000` instead |
 | App | 8001 | Internal only (dev: `127.0.0.1:8001` for direct access) |
 | Postgres | 5432 | `127.0.0.1:${POSTGRES_HOST_PORT:-5432}`, every environment |
 | Redis | 6379 | `127.0.0.1:${REDIS_HOST_PORT:-6379}`, every environment |
@@ -21,6 +21,30 @@ network, so the Docker iptables/UFW bypass does not apply — see
 `docs/readme/security.md` → *Host Port Exposure (Docker & UFW)*.
 
 Configs live in `infra/` (compose, nginx, dockerfiles, redis/postgres, requirements).
+
+## IPv6
+
+`app-network` carries an IPv6 subnet beside the IPv4 one, so a client that connects
+over IPv6 reaches Nginx with its own address. On an IPv4-only network Docker proxies
+such a connection and Nginx sees the network's gateway: every IPv6 visitor then
+shares one rate limit.
+
+- The IPv6 subnet is private (`fd…::/64`), pinned in `infra/docker-compose.yml` and
+  derived from the project name by `make init-project`, so two forks on one host do
+  not collide. The gateways stay outside `TRUST_PROXY_HOSTS` and are denied on
+  `/ready/` and `/health/`: Docker still proxies from there when its `ip6tables` is
+  off, and for connections from the host itself.
+- The kernel must have IPv6. With `ipv6.disable=1` on its command line Docker refuses
+  to create the network (`Cannot read IPv6 setup for bridge`) and Nginx refuses
+  `listen [::]:80`; there, delete `enable_ipv6` and the IPv6 `ipam` entry, and the
+  `listen [::]:` lines in `infra/nginx/`. A host with IPv6 only switched off by the
+  `disable_ipv6` sysctl needs no change.
+- Docker turns on IPv6 forwarding on the host, and a kernel that forwards stops
+  accepting router advertisements. Ubuntu's `systemd-networkd` reads them itself and
+  keeps its route; a host whose IPv6 route comes from the kernel needs
+  `net.ipv6.conf.<interface>.accept_ra=2`.
+- A deploy does not apply a change of `app-network`: Compose leaves a network in use
+  as it is and prints a warning. Take the stack down (`make down`) and deploy again.
 
 ## Containers
 - **Postgres:** `infra/postgres/Dockerfile`, stores data in volume. The image carries `infra/postgres/postgresql.conf` and the server reads it at every start (`-c config_file=`), so a changed setting reaches an existing database on the next deploy, which rebuilds the image with `--pull` and recreates the container. The file ends with `include_dir '/etc/postgresql/conf.d'`; a deploy builds the image with its resource profile's sizing in that directory (see *Resource profiles* below), and built without one the directory is empty.
@@ -321,7 +345,7 @@ index that has to be dropped before the next try.
 - TLS terminates at Nginx: replace the content of `infra/nginx/app.conf` with `infra/nginx/tls.conf.example`, put the certificate under `infra/nginx/certs/` (git-ignored) and set the real hostname. It redirects plain http to https and leaves the ACME challenge path reachable.
 - `Strict-Transport-Security` comes from the application, not from Nginx — one header, one source. It is only appropriate once clients actually reach the site over HTTPS end to end.
 - `infra/ansible` provisions the host: users, key-only SSH, Docker, UFW plus a fail-closed `DOCKER-USER` chain installed as a systemd unit, the application checkout. See `infra/ansible/README.md`.
-- `client_max_body_size 20m` is the current default, kept in sync with `S3_MAX_UPLOAD_SIZE_BYTES`. Change both together if the project needs larger uploads. It is the limit for uploads only: the application refuses any other body over 1 MiB (`src/core/body_limit.py`). Nginx answers some errors itself - 400 (a malformed request line such as `/%00`, oversized headers), 405 (a method outside GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS, TRACE included), 413, 414, 421, 502 and 504 - so `error_pages.inc` rewrites those into the same `{"code", "message"}` JSON the app returns. Every server includes it, the default ones too: a request line nginx cannot parse is refused before the Host is read, by the default server.
-- Probes: `/live/` has no dependencies and is what the `app` container healthcheck polls. Plain Compose never restarts a container on a failed healthcheck — what an `unhealthy` app used to cost was `depends_on: service_healthy`, which kept nginx from starting, plus a misleading `docker ps`; under an orchestrator or an autoheal sidecar it costs the container. `/ready/` returns 503 while Postgres is unreachable or the connection pool cannot hand out a connection within two seconds — the gate to put in front of a load balancer. `/health/` is the detailed report for monitoring and always answers 200, with `"status": "degraded"` and a per-dependency breakdown, precisely so the body survives the outage it describes. `/live/` is public; nginx serves `/ready/` and `/health/` only to loopback and private networks (`infra/nginx/proxy.inc`) and answers everyone else the JSON 404 of a missing route, since each call costs a Postgres query and a Redis ping and logs a warning per call during an outage. The `app-network` gateway is denied even though it is private: Docker forwards published-port connections it proxies from there, every IPv6 client included. None of them reports to Sentry: they run on a timer, and a single outage would file one event per poll.
+- `client_max_body_size 20m` is the current default, kept in sync with `S3_MAX_UPLOAD_SIZE_BYTES`. Change both together if the project needs larger uploads. It is the limit for uploads only: the application refuses any other body over 1 MiB (`src/core/body_limit.py`). Nginx answers some errors itself - 400 (a malformed request line such as `/%00`, oversized headers), 405 (a method outside GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS, TRACE included), 413, 414, 421, 429 (its flood limits, see [security.md](security.md#nginx-hardening)), 502 and 504 - so `error_pages.inc` rewrites those into the same `{"code", "message"}` JSON the app returns. Every server includes it, the default ones too: a request line nginx cannot parse is refused before the Host is read, by the default server.
+- Probes: `/live/` has no dependencies and is what the `app` container healthcheck polls. Plain Compose never restarts a container on a failed healthcheck — what an `unhealthy` app used to cost was `depends_on: service_healthy`, which kept nginx from starting, plus a misleading `docker ps`; under an orchestrator or an autoheal sidecar it costs the container. `/ready/` returns 503 while Postgres is unreachable or the connection pool cannot hand out a connection within two seconds — the gate to put in front of a load balancer. `/health/` is the detailed report for monitoring and always answers 200, with `"status": "degraded"` and a per-dependency breakdown, precisely so the body survives the outage it describes. `/live/` is public; nginx serves `/ready/` and `/health/` only to loopback and private networks (`infra/nginx/proxy.inc`) and answers everyone else the JSON 404 of a missing route, since each call costs a Postgres query and a Redis ping and logs a warning per call during an outage. The `app-network` gateways are denied even though they are private: Docker forwards published-port connections it proxies from there. None of them reports to Sentry: they run on a timer, and a single outage would file one event per poll.
 - Liveness independence covers a running process, not a restarting one: `verify_redis_client` (`src/core/redis/lifecycle.py`) pings Redis at startup and raises, so a container restarted during a Redis outage never reaches `/live/` at all.
 - `worker` has no HTTP surface. taskiq restarts a crashed process for ever, so the container stays up even when no process survives its start; its healthcheck (`python -m taskiq_worker.worker_heartbeat`) therefore asserts a heartbeat of every one of the `WORKER_PROCESSES` processes. A process touches a file in `/dev/shm` every 5 seconds from its event loop, first after 15 seconds of listening, and a heartbeat older than 30 seconds is stale. So a crash loop, one process that keeps dying and a blocked event loop all turn the container `unhealthy`, about two minutes after the start or the block, and a deploy rolls back. The file, unlike a Redis key, does not depend on Redis: a listening process that loses Redis keeps running, tries again every second and stays `healthy` however long the outage lasts, so `healthy` means the processes are alive, not that tasks are being taken - look at the `redis` healthcheck and the `[worker] Redis is degraded` Sentry report for that. A process that starts while Redis is away exits and is restarted until it answers, which does turn the container `unhealthy`. `WORKER_PROCESSES` below 1 is `unhealthy` too. A process that survives longer than 15 seconds before each crash still looks alive. The `scheduler` check (`python -m taskiq_worker.heartbeat`) asserts the heartbeat its schedule loop writes to Redis once a minute.

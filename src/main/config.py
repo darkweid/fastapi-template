@@ -415,13 +415,13 @@ class AppConfig(Section):
     )
 
     TRUST_PROXY_HEADERS: bool
-    # Loopback plus the address range compose hands out on app-network
-    # (infra/docker-compose.yml), which nginx always sits in. The range leaves
-    # out the network's gateway on purpose: Docker forwards every published-port
-    # connection it proxies, each IPv6 client included, from the gateway, so a
-    # trusted gateway lets any such client forge X-Forwarded-For.
+    # Loopback plus the address ranges compose hands out on app-network
+    # (infra/docker-compose.yml), which nginx always sits in. The ranges leave
+    # out the network's gateways on purpose: Docker forwards every published-port
+    # connection it proxies from a gateway, so a trusted gateway lets any such
+    # client forge X-Forwarded-For.
     TRUST_PROXY_HOSTS: Annotated[list[str], NoDecode] = Field(
-        ["127.0.0.1", "::1", "172.30.0.128/25"]
+        ["127.0.0.1", "::1", "172.30.0.128/25", "fd2b:584c:9394:0:8000::/65"]
     )
 
     PROJECT_NAME: str
@@ -537,8 +537,7 @@ class AppConfig(Section):
         resolver has no honest end to start from and the rate limiter ends up
         keyed by a value the caller writes. `0.0.0.0/0` and `::/0` are that
         wildcard spelled as a range, so a range wider than the prefix floor is
-        refused too. List the edge addresses or ranges instead - for a CDN, the
-        published ranges of that CDN.
+        refused too. List the edge addresses or ranges instead.
         """
         if "*" in [host.strip() for host in self.TRUST_PROXY_HOSTS]:
             raise ValueError(

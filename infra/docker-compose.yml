@@ -328,12 +328,17 @@ networks:
   app-network:
     name: app-network
     driver: bridge
+    # Without an IPv6 subnet Docker hands nginx every IPv6 client from the IPv4
+    # gateway, and all of them share one rate limit. Needs a kernel with IPv6
+    # (docs/readme/infra.md, "IPv6").
+    enable_ipv6: true
     # Pinned so the app can trust exactly its own proxy. Containers, one-off
-    # `compose run` ones included, take addresses from ip_range only; the
+    # `compose run` ones included, take addresses from ip_range only; each
     # gateway sits outside it, and Docker forwards published-port connections it
-    # proxies (every IPv6 client among them) from the gateway. TRUST_PROXY_HOSTS
-    # trusts ip_range and infra/nginx/proxy.inc denies the gateway on the
-    # probes: change the three together (`make init-project SUBNET=` does).
+    # proxies from there. TRUST_PROXY_HOSTS trusts both ranges and
+    # infra/nginx/proxy.inc denies both gateways on the probes: change them
+    # together (`make init-project` moves the IPv6 ones, with SUBNET= the IPv4
+    # ones too).
     # No static address for nginx:
     # `compose run nginx nginx -t` in deploy.sh would collide with the running
     # container's.
@@ -342,3 +347,6 @@ networks:
         - subnet: 172.30.0.0/24
           gateway: 172.30.0.1
           ip_range: 172.30.0.128/25
+        - subnet: fd2b:584c:9394::/64
+          gateway: fd2b:584c:9394::1
+          ip_range: fd2b:584c:9394:0:8000::/65
