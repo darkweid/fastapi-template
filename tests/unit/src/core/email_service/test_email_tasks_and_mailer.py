@@ -18,7 +18,6 @@ from src.core.email_service.tasks import (
 )
 from src.core.errors.exceptions import (
     InfrastructureException,
-    PayloadTooLargeException,
 )
 from src.core.errors.scrubbed import NotRetryableError, ScrubbedError
 from src.main.config import config
@@ -261,7 +260,7 @@ async def test_an_attachment_over_the_upload_limit_is_not_read_into_a_mail(
     monkeypatch.setattr(tasks, "get_mailer", ProvideValue(mock_mailer))
     await fake_s3.upload_bytes("a.pdf", b"1234")
 
-    with pytest.raises(PayloadTooLargeException):
+    with pytest.raises(NotRetryableError, match="PayloadTooLargeException"):
         await send_email_with_s3_attachments_task("S", [ADDRESS], ["a.pdf"], "plain")
 
 
@@ -332,6 +331,38 @@ async def test_a_mail_refused_for_good_is_tried_and_reported_once(
 
     assert send.await_count == 1
     assert [str(error) for error in reported] == ["SMTPRecipientsRefused codes=[550]"]
+
+
+@pytest.mark.parametrize("denied_means_missing", [False, True])
+async def test_a_missing_attachment_is_tried_and_reported_once(
+    denied_means_missing: bool,
+    fake_s3: InMemoryS3Client,
+    mock_mailer: MockMailer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When a denied read counts as missing, the object may be there and the
+    permission be fixed before the last attempt."""
+    monkeypatch.setattr(config.s3, "S3_ENABLED", True)
+    monkeypatch.setattr(
+        config.s3, "S3_TREAT_ACCESS_DENIED_AS_MISSING", denied_means_missing
+    )
+    monkeypatch.setattr(
+        tasks, "build_s3_adapter", lambda s3_config: FakeS3AdapterContext(fake_s3)
+    )
+    monkeypatch.setattr(tasks, "get_mailer", ProvideValue(mock_mailer))
+    reported: list[BaseException] = []
+    monkeypatch.setattr(sentry_sdk, "capture_exception", reported.append)
+    broker = InMemoryBroker(await_inplace=True).with_middlewares(
+        RetryMiddleware(default_delay=0, use_jitter=False), SentryMiddleware()
+    )
+    task = broker.task(task_name="probe", retry_on_error=True, max_retries=2)(
+        send_email_with_s3_attachments_task.original_func
+    )
+
+    await task.kiq("S", [ADDRESS], ["gone.pdf"], "plain")
+
+    assert len(reported) == (2 if denied_means_missing else 1)
+    assert all("InstanceNotFoundException" in repr(error) for error in reported)
 
 
 @pytest.mark.parametrize(

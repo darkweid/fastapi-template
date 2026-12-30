@@ -10,8 +10,12 @@ from loggers import get_logger
 from src.core.email_service.enums import MessageType
 from src.core.email_service.interfaces import AbstractMailer
 from src.core.email_service.smtp_mailer import SmtpMailer
-from src.core.errors.describe import reportable
-from src.core.errors.exceptions import InfrastructureException
+from src.core.errors.describe import describe_error, reportable
+from src.core.errors.exceptions import (
+    InfrastructureException,
+    InstanceNotFoundException,
+    PayloadTooLargeException,
+)
 from src.core.errors.scrubbed import NotRetryableError
 from src.core.storage.s3.dependencies import build_s3_adapter
 from src.core.utils.security import mask_email
@@ -47,10 +51,21 @@ def delivery_failure(error: Exception) -> BaseException:
     What a mail task logs and raises in place of `error`.
 
     An SMTP error quotes the recipients, and taskiq logs whatever leaves the
-    task; an error that echoes nothing is answered as it is. Only a wrong address
-    of every recipient ends the retries: a quota or a blocklist answers 5xx as
-    well and may let the mail through later.
+    task; an error that echoes nothing is answered as it is. Two things end the
+    retries. One is a wrong address of every recipient: a quota or a blocklist
+    answers 5xx as well and may let the mail through later. The other is an
+    attachment that is too large or missing: S3 shows an object as soon as its
+    upload returns, and the caller uploads before it queues the mail. A missing one
+    is retried only when a denied read is reported as missing too, since a
+    permission can be fixed.
     """
+    if isinstance(error, PayloadTooLargeException) or (
+        isinstance(error, InstanceNotFoundException)
+        and not config.s3.S3_TREAT_ACCESS_DENIED_AS_MISSING
+    ):
+        return NotRetryableError(describe_error(error)).with_traceback(
+            error.__traceback__
+        )
     if isinstance(error, SMTPRecipientsRefused) and all(
         refusal.code >= 500 and WRONG_RECIPIENT_STATUS.match(refusal.message)
         for refusal in error.recipients
