@@ -268,6 +268,20 @@ def test_a_one_off_container_is_left_alone(running: DeployBox) -> None:
     assert running.versions() == _all_on("v2")
 
 
+def test_redis_restarts_only_on_a_changed_configuration(running: DeployBox) -> None:
+    """compose does not look into a mounted file, so a change never arrived."""
+    [redis] = running.ids("redis")
+    assert running.deploy("v2").returncode == 0
+    assert running.ids("redis") == [redis]
+    with (running.root / "infra/redis.conf").open("a") as conf:
+        conf.write("maxclients 500\n")
+
+    result = running.deploy("v3")
+
+    assert result.returncode == 0, result.stdout
+    assert running.ids("redis") != [redis]
+
+
 @pytest.mark.parametrize(
     ("profile", "refusal"),
     [

@@ -478,6 +478,12 @@ fi
 
 echo "[deploy] starting data services"
 "${COMPOSE[@]}" up -d --wait postgres redis
+# compose does not look into a mounted file, and `git checkout` replaced this one: the
+# running container still holds the previous one.
+if ! "${COMPOSE[@]}" exec -T redis cat /etc/redis/redis.conf | cmp -s - infra/redis.conf; then
+  echo "[deploy] infra/redis.conf changed; recreating redis"
+  "${COMPOSE[@]}" up -d --no-deps --force-recreate --wait redis
+fi
 REVISION_BEFORE="$(database_revision)"
 
 if [ "$BACKUP_ENABLED" = "true" ]; then
