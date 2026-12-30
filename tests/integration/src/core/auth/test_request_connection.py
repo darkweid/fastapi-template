@@ -31,8 +31,6 @@ from src.core.database.uow import ApplicationUnitOfWork
 from src.core.redis.dependencies import get_redis_client
 from src.core.utils.security import password_hasher
 from src.main.config import get_settings
-from src.note.models import Note
-from src.note.repositories import NoteRepository
 from src.user.auth.dependencies import get_current_user
 from src.user.enums import UserRole
 from src.user.models import User
@@ -55,16 +53,16 @@ class SlowWork:
 router = APIRouter()
 
 
-async def get_own_note(
+async def get_named_user(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
-) -> Note | None:
+) -> User | None:
     """A dependency that reads after authentication, the way a resolver of the
     object a path names does."""
     async with detached_read(session) as read:
-        note = await NoteRepository().get_single(session, owner_id=user.id)
-        read.detach(note)
-    return note
+        named = await UserRepository().get_single(session, username=user.username)
+        read.detach(named)
+    return named
 
 
 @router.get("/slow")
@@ -78,15 +76,15 @@ async def wait_outside_any_unit_of_work(
     return {"email": user.email}
 
 
-@router.get("/slow-note")
+@router.get("/slow-dependency")
 async def wait_after_a_dependency_read(
     request: Request,
-    note: Annotated[Note | None, Depends(get_own_note)],
+    named: Annotated[User | None, Depends(get_named_user)],
 ) -> dict[str, str | None]:
     work: SlowWork = request.app.state.slow_work
     work.entered.set()
     await work.release.wait()
-    return {"title": note.title if note else None}
+    return {"username": named.username if named else None}
 
 
 @router.get("/after-rollback")
@@ -152,17 +150,6 @@ async def stored_user(integration_engine: AsyncEngine) -> AsyncGenerator[User]:
     async with AsyncSession(integration_engine) as session:
         await session.execute(delete(User).where(User.id == user.id))
         await session.commit()
-
-
-@pytest_asyncio.fixture(loop_scope="session")
-async def stored_note(integration_engine: AsyncEngine, stored_user: User) -> Note:
-    """Removed with its owner by the foreign key's cascade."""
-    async with AsyncSession(integration_engine, expire_on_commit=False) as session:
-        return await NoteRepository().create(
-            session,
-            {"title": "Held", "content": "", "owner_id": stored_user.id},
-            commit=True,
-        )
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -266,7 +253,6 @@ async def test_slow_handler_after_authentication_holds_no_connection(
 async def test_slow_handler_after_a_dependency_read_holds_no_connection(
     client: tuple[httpx2.AsyncClient, InMemoryRedis, SlowWork],
     stored_user: User,
-    stored_note: Note,
     request_engine: AsyncEngine,
     integration_engine: AsyncEngine,
     application_name: str,
@@ -276,7 +262,7 @@ async def test_slow_handler_after_a_dependency_read_holds_no_connection(
     connection is held idle in transaction for the handler's whole wait."""
     held = await _wait_in_handler(
         client,
-        "/slow-note",
+        "/slow-dependency",
         stored_user,
         request_engine,
         integration_engine,
@@ -286,7 +272,7 @@ async def test_slow_handler_after_a_dependency_read_holds_no_connection(
     assert "idle in transaction" not in held.states
     assert held.checked_out == 0
     assert held.response.status_code == 200
-    assert held.response.json() == {"title": stored_note.title}
+    assert held.response.json() == {"username": stored_user.username}
 
 
 async def test_principal_stays_readable_after_a_unit_of_work_rolls_back(

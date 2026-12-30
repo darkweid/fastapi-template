@@ -296,11 +296,19 @@ debugging the template, not your project.
 
 - **`src/note` is the domain template.** Flat layout with the full CRUD +
   ownership + list-query pattern and no auth baggage. Copy it for the first real
-  domain. Deleting it afterwards means unwiring it in the same commit, or the
-  checkout stops importing: the router in `src/main/presentation.py`, the model
-  in `models/__init__.py`, the `notes` property on
-  `src/core/database/uow/application.py`, and `tests/unit/src/note/`. Point each
-  of those at your own domain rather than dropping the module on its own.
+  domain, then delete it:
+
+  ```bash
+  bash scripts/ops/remove_note.sh
+  make migration m="drop notes"
+  ```
+
+  The script removes the module, its unit and integration tests and
+  `tests/factories/note_factory.py`, and every line that names them: the router in
+  `src/main/presentation.py`, the model in `models/__init__.py`, the `notes`
+  property on `src/core/database/uow/application.py`, `ObjectType.NOTE`, and the
+  permissions `VIEW_NOTES` and `MANAGE_NOTES`. It fails and names the line if
+  something of yours still uses the module.
 - **`src/user` is authentication infrastructure, not a copy source** — accounts,
   sessions, permissions. So is `src/core/auth`.
 - A second class of principal (staff, partner, …) is a six-line `AuthRealm`

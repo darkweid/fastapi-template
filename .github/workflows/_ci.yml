@@ -338,6 +338,20 @@ jobs:
           for p in infra/resources/*/; do docker compose --env-file .env -f infra/docker-compose.yml -f "${p}compose.yml" config --quiet; done
           TESTING=true pytest -q -p no:cacheprovider tests/unit/test_docker_compose_config.py tests/unit/test_nginx_security_config.py tests/unit/scripts/ops/test_init_project.py
 
+      # A fork deletes the sample module. Whatever still imports it breaks there,
+      # and nowhere here. Only in the template itself: a fork may have run it.
+      - name: Remove the sample module and collect the tests
+        if: github.repository == 'darkweid/fastapi-template'
+        shell: bash
+        run: |
+          export PATH="$PWD/.venv/bin:$PATH"
+          workdir="$(mktemp -d)/without-note"
+          git clone --quiet "file://$PWD" "$workdir"
+          cd "$workdir"
+          bash scripts/ops/remove_note.sh
+          TESTING=true pytest -qq -p no:cacheprovider --collect-only -m "" tests
+          TESTING=true pytest -q -p no:cacheprovider tests/unit/test_models_registration.py tests/unit/src/event_log tests/unit/src/main/test_presentation_web.py tests/unit/src/user/auth/test_role_matrix.py
+
       # A pull request from a fork gets a read-only token whatever this asks
       # for, so the report lands on coveralls.io and the comment does not.
       - name: Upload coverage to Coveralls

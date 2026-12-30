@@ -18,7 +18,7 @@ from tests.integration.conftest import REPO_ROOT, ScratchDatabase
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-EXPECTED_TABLES = {"users", "notes", "outbox_messages"}
+EXPECTED_TABLES = {"users", "event_logs", "outbox_messages"}
 
 
 async def test_chain_applies_to_a_clean_database(
@@ -182,7 +182,7 @@ down_revision = "aaaaaaaaaaa1"
 
 def upgrade() -> None:
     op.execute("UPDATE users SET role = 'TESTER' WHERE false")
-    op.execute("ALTER TABLE notes ADD COLUMN extra integer")
+    op.execute("ALTER TABLE event_logs ADD COLUMN extra integer")
 """
 
 
@@ -228,7 +228,7 @@ async def test_a_migration_gives_up_on_a_lock_and_keeps_the_ones_before_it(
             )
 
     async with scratch_database.engine.connect() as reader:
-        await reader.execute(text("SELECT count(*) FROM notes"))
+        await reader.execute(text("SELECT count(*) FROM event_logs"))
         blocked = await upgrade()
 
     assert "lock timeout" in blocked.stderr

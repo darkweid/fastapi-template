@@ -10,8 +10,9 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database.query import ListQuery, RelatedSearch
-from src.core.database.repositories import SoftDeleteRepository
-from src.note.models import Note
+from src.core.database.repositories import BaseRepository
+from src.event_log.enums import ActorType
+from src.event_log.models import EventLog
 from src.user.models import User
 from tests.integration.src.core.database.test_repository_crud import (
     SearchableUserRepository,
@@ -21,16 +22,16 @@ from tests.integration.src.core.database.test_repository_crud import (
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="session")]
 
 
-class NoteByOwnerRepository(SoftDeleteRepository[Note]):
-    """Notes searched by their title and by their owner's name."""
+class EventByUserRepository(BaseRepository[EventLog]):
+    """Events searched by their code and by the name of the user they are about."""
 
-    model = Note
-    searchable_fields = ("title",)
+    model = EventLog
+    searchable_fields = ("event_type",)
 
     def _related_search(self) -> Sequence[RelatedSearch]:
         return [
             RelatedSearch(
-                User, User.id == Note.owner_id, (User.first_name, User.last_name)
+                User, User.id == EventLog.object_id, (User.first_name, User.last_name)
             )
         ]
 
@@ -61,23 +62,30 @@ async def test_full_name_matches_across_first_and_last_name(
 async def test_related_search_mixes_own_and_joined_columns(
     db_session: AsyncSession,
 ) -> None:
-    """One word may match the note's own title and another its owner, and the
+    """One word may match the event's own code and another its user, and the
     count carries the join the page does."""
     marker = uuid4().hex[:8]
     users = SearchableUserRepository()
-    owner = await users.create(
+    wanted_user = await users.create(
         db_session, build_user_data(f"o{marker}", first_name=f"Grace{marker}")
     )
-    other = await users.create(db_session, build_user_data(f"x{marker}"))
+    other_user = await users.create(db_session, build_user_data(f"x{marker}"))
     await db_session.flush()
-    notes = NoteByOwnerRepository()
-    wanted = await notes.create(
-        db_session, {"owner_id": owner.id, "title": f"Budget {marker}"}
-    )
-    await notes.create(db_session, {"owner_id": other.id, "title": f"Budget {marker}"})
+    events = EventByUserRepository()
+    wanted, _ = [
+        await events.create(
+            db_session,
+            {
+                "actor_type": ActorType.SYSTEM,
+                "event_type": f"budget.{marker}",
+                "object_id": user.id,
+            },
+        )
+        for user in (wanted_user, other_user)
+    ]
     await db_session.flush()
 
-    items, total = await notes.get_paginated_list(
+    items, total = await events.get_paginated_list(
         db_session,
         page=1,
         size=10,

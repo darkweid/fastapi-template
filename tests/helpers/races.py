@@ -6,8 +6,10 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy import text, update
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+
+from src.core.database.base import Base
 
 WAIT_SECONDS = 10
 
@@ -52,3 +54,35 @@ async def wait_for_lock_wait(engine: AsyncEngine, table: str) -> None:
             if waiting:
                 return
             await asyncio.sleep(0.01)
+
+
+async def write_behind_a_change(
+    engine: AsyncEngine,
+    row: Base,
+    change: dict[str, Any],
+    write: Callable[[AsyncSession], Awaitable[Any]],
+) -> Any:
+    """The result of `write`, forced to wait for `change` to `row` to commit.
+
+    Another session holds the row with the change uncommitted; it commits once
+    PostgreSQL reports `write` waiting for the lock. The session `write` gets has
+    already loaded the old row, so a read that kept stale values shows too.
+    """
+    model: Any = type(row)
+    row_id = row.id  # type: ignore[attr-defined]
+    async with (
+        AsyncSession(engine, expire_on_commit=False) as holder,
+        AsyncSession(engine, expire_on_commit=False) as session,
+    ):
+        # Held in a name: the session's identity map keeps only weak references.
+        stale = await session.get(model, row_id)
+        assert stale is not None
+        await session.commit()
+        await holder.execute(update(model).where(model.id == row_id).values(**change))
+        writing = asyncio.ensure_future(write(session))
+        try:
+            await wait_for_lock_wait(engine, model.__tablename__)
+        finally:
+            await holder.commit()
+            await asyncio.wait([writing])
+        return await writing

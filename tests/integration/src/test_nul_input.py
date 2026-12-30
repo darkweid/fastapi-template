@@ -19,12 +19,10 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     ("method", "path", "body"),
     [
-        ("POST", "/v1/notes/", {"title": "Title", "content": "a\x00b"}),
-        ("POST", "/v1/notes/", {"title": "a\x00b"}),
-        ("GET", "/v1/notes/?search=a%00b", None),
+        ("PATCH", "/v1/users/me", {"first_name": "a\x00b"}),
         ("GET", "/v1/event-logs/?event_type=a%00b", None),
     ],
-    ids=["content", "title", "search", "event_type"],
+    ids=["name", "event_type"],
 )
 async def test_a_nul_answers_422(
     app: FastAPI,
