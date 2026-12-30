@@ -13,6 +13,12 @@ WORKFLOWS = GITHUB / "workflows"
 CI = yaml.safe_load((WORKFLOWS / "_ci.yml").read_text(encoding="utf-8"))["jobs"]
 CD = yaml.safe_load((WORKFLOWS / "_deploy.yml").read_text(encoding="utf-8"))["jobs"]
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+PRE_COMMIT = yaml.safe_load(
+    (PROJECT_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+)["repos"]
+# Every job but the ones that publish what the checks produced.
+CHECKS = set(CI) - {"carry-coverage", "record-pass", "build-and-push"}
+ACCESS = {"none": 0, "read": 1, "write": 2}
 # Contexts carrying text whoever names a branch or tag, opens a pull request or
 # dispatches a run can choose.
 FREE_TEXT = re.compile(r"github\.(ref|ref_name|head_ref|base_ref|event\.)|inputs\.")
@@ -52,6 +58,11 @@ def test_a_pull_request_gets_no_package_write_and_no_secret(caller: str) -> None
             assert re.search(r"&& inputs\.push_image \}\}$", called["if"]), name
 
 
+def _step(job: dict[str, Any], name: str) -> dict[str, Any]:
+    [step] = [step for step in job["steps"] if step.get("name") == name]
+    return step
+
+
 def test_a_pull_request_proves_the_image_before_its_tree_is_recorded() -> None:
     """A tree recorded as passed skips every check on the push that lands it."""
     job = CI["image-check"]
@@ -60,7 +71,114 @@ def test_a_pull_request_proves_the_image_before_its_tree_is_recorded() -> None:
     assert job["permissions"] == {"contents": "read"}
     assert "!inputs.push_image" in job["if"]
     assert "import src.main.web, taskiq_worker.app" in scripts
-    assert "image-check" in CI["record-pass"]["needs"]
+    assert "||" not in scripts
+    assert _step(job, "Build without pushing")["with"]["push"] is False
+
+
+def test_nothing_is_recorded_or_published_before_every_check() -> None:
+    """`record-pass` lets later pushes of the tree skip all of these."""
+    assert set(CI["record-pass"]["needs"]) == CHECKS
+    assert set(CI["build-and-push"]["needs"]) == CHECKS - {"image-check"}
+
+
+def test_a_push_is_classified_against_the_last_successful_run() -> None:
+    """With `github.event.before` a docs commit hides the code of a cancelled run."""
+    job = CI["changes"]
+    base = _step(job, "Find the commit this push is compared with")
+
+    assert job["steps"][0]["with"]["fetch-depth"] == 0
+    assert "$(.github/scripts/push_base.sh)" in base["run"]
+    assert 'echo "sha=${base}" >> "$GITHUB_OUTPUT"' in base["run"]
+    assert _step(job, "Classify the changed paths")["with"]["base"].endswith(
+        f"|| steps.{base['id']}.outputs.sha }}}}"
+    )
+
+
+def test_gitleaks_scans_the_whole_history_with_a_verified_binary() -> None:
+    job = CI["gitleaks"]
+    install = _step(job, "Install Gitleaks")["run"].splitlines()
+
+    assert job["steps"][0]["with"]["fetch-depth"] == 0
+    assert any(line.endswith("| sha256sum --check --strict") for line in install)
+    run = _step(job, "Run Gitleaks")["run"]
+    assert "--config .gitleaks.toml --log-opts=HEAD " in run
+    assert "||" not in run
+
+
+@pytest.mark.parametrize(
+    ("hook_id", "path"),
+    [
+        ("bandit", "src/main/web.py"),
+        ("bandit", "scripts/ops/check_env.py"),
+        ("bandit", "migrations/env.py"),
+        ("migration-heads", "migrations/versions/0001_init.py"),
+    ],
+)
+def test_lint_runs_the_checks_that_have_no_job(hook_id: str, path: str) -> None:
+    [hook] = [h for repo in PRE_COMMIT for h in repo["hooks"] if h["id"] == hook_id]
+
+    assert re.search(hook["files"], path)
+
+
+@pytest.mark.parametrize(
+    ("caller", "called"),
+    [
+        ("prod_ci.yml", "_ci.yml"),
+        ("stage_ci.yml", "_ci.yml"),
+        ("prod_deploy.yml", "_deploy.yml"),
+        ("stage_deploy.yml", "_deploy.yml"),
+    ],
+)
+def test_a_caller_grants_what_the_called_workflow_asks(
+    caller: str, called: str
+) -> None:
+    """A called workflow holds no more than its caller, and GitHub refuses to
+    start one that asks for more."""
+    [job] = yaml.safe_load((WORKFLOWS / caller).read_text(encoding="utf-8"))[
+        "jobs"
+    ].values()
+    document = yaml.safe_load((WORKFLOWS / called).read_text(encoding="utf-8"))
+
+    for asked in [document, *document["jobs"].values()]:
+        for scope, access in asked.get("permissions", {}).items():
+            granted = job["permissions"].get(scope, "none")
+            assert ACCESS[granted] >= ACCESS[access], scope
+
+
+@pytest.mark.parametrize(
+    ("condition", "clauses"),
+    [
+        (
+            CD["gate"]["if"],
+            {
+                "github.event_name == 'workflow_run'",
+                "github.event.workflow_run.conclusion == 'success'",
+                "github.event.workflow_run.event == 'push'",
+                "github.event.workflow_run.head_branch == inputs.branch",
+            },
+        ),
+        (CD["gate-alert"]["if"], {"!cancelled()", "needs.gate.result == 'failure'"}),
+        (
+            CD["deploy"]["if"],
+            {
+                "!cancelled()",
+                "(github.event_name == 'workflow_dispatch' || "
+                "needs.gate.outputs.deploy == 'true')",
+            },
+        ),
+        (
+            _step(CD["deploy"], "Check that no newer image was built meanwhile")["if"],
+            {"github.event_name != 'workflow_dispatch'"},
+        ),
+    ],
+    ids=["gate", "gate-alert", "deploy", "recheck"],
+)
+def test_a_cd_condition_keeps_every_clause(condition: str, clauses: set[str]) -> None:
+    """A lost clause deploys a failed or foreign run; a lost `!cancelled()` skips
+    every dispatch, whose gate was skipped."""
+    expression = condition.removeprefix("${{").removesuffix("}}")
+
+    assert {clause.strip() for clause in expression.split("&&")} == clauses
 
 
 def test_cd_reads_the_name_of_the_job_that_pushes_the_image() -> None:
@@ -81,7 +199,6 @@ def test_the_gate_waits_outside_the_deploy_queue() -> None:
         "group": "deploy-${{ inputs.environment }}",
         "cancel-in-progress": False,
     }
-    assert "needs.gate.outputs.deploy == 'true'" in CD["deploy"]["if"]
 
 
 @pytest.mark.parametrize("job", ["deploy", "gate-alert"])
