@@ -226,10 +226,15 @@ keeps the stream as the priority: `-p err` finds the errors of `app` and `worker
 tracebacks included. Two streams are read separately, so lines written within the same
 moment may swap places; order them by their timestamp or follow one request id. The
 processes that are not ours print every level to stderr, so `-p err` also shows the start
-and stop lines of the gunicorn master and of the taskiq CLI, and all lines taskiq itself
-writes in the scheduler. Text lines print control characters and bidirectional marks
+and stop lines of the gunicorn master and of the taskiq worker CLI. Text lines print control characters and bidirectional marks
 escaped (`\n`, `\x1b`, `\u202e`) and indent tracebacks by two spaces: a line that starts
 with a date is a record.
+
+nginx writes one line per request (`infra/nginx/access_log.conf`): the client address, the
+request id the application logs as well, the method and the path. The query string and the
+Referer are left out, because links in mails carry their token there. The nginx error log has
+a fixed format: when the application cannot be reached it prints the whole request line, the
+query string included, so treat that log as confidential.
 
 `LOG_LEVEL` applies to the application's own loggers. Libraries, uvicorn and asyncio go
 through the root logger, which never goes below INFO: at DEBUG they print task arguments

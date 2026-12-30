@@ -155,6 +155,7 @@ the escape hatch for roles that may reach another user's object.
 │   ├── nginx/                           # Nginx configuration
 │   │   ├── app.conf                     # App reverse-proxy server (http)
 │   │   ├── entrypoint.sh                # Writes the app upstream before nginx starts
+│   │   ├── access_log.conf              # Format of the request log
 │   │   ├── main.conf                    # Top-level nginx settings
 │   │   ├── error_pages.inc              # JSON bodies for the errors nginx answers itself
 │   │   ├── proxy.inc                    # Shared proxy settings and allowed methods

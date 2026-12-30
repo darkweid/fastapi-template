@@ -47,6 +47,22 @@ def test_every_server_block_includes_the_security_headers() -> None:
             assert SECURITY_HEADERS_INCLUDE in block, (name, block)
 
 
+def test_every_server_logs_without_the_query_string() -> None:
+    """A server that names no log inherits the image's, which prints the whole
+    request line and the Referer: one-time tokens travel in both."""
+    log_format = re.search(r"^log_format app ([^;]+);", _read("access_log.conf"), re.M)
+
+    assert log_format is not None
+    # nginx loads the files by name and refuses a format declared after its use.
+    assert min(path.name for path in NGINX_DIR.glob("*.conf")) == "access_log.conf"
+    variables = set(re.findall(r"\$(\w+)", log_format[1]))
+    assert {"request_id", "request_method", "uri"} <= variables
+    assert not variables & {"request", "request_uri", "args", "http_referer"}
+    for name in SERVER_CONFIGS:
+        for block in _server_blocks(_read(name)):
+            assert "access_log /var/log/nginx/access.log app;" in block, (name, block)
+
+
 def test_every_error_location_includes_the_security_headers() -> None:
     """A location declaring add_header of its own drops every add_header of
     the server around it, and each error page adds CORS headers - so without
