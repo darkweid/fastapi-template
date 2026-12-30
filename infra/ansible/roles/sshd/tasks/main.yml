@@ -95,6 +95,16 @@
   changed_when: false
   check_mode: false
 
+# A Match Address block shows only to the address it names.
+- name: Read the effective settings for ops at the operator's address
+  ansible.builtin.shell: >-
+    sudo -n /usr/sbin/sshd -T
+    -C "user=ops,host=${SSH_CONNECTION%% *},addr=${SSH_CONNECTION%% *}"
+  become: false
+  register: sshd_effective_operator
+  changed_when: false
+  check_mode: false
+
 # Equality, not presence: an extra Port or AllowUsers from another file must fail.
 - name: Require exactly the declared settings
   ansible.builtin.assert:
@@ -109,12 +119,15 @@
       - "'pubkeyauthentication yes' in sshd_effective_ops.stdout_lines"
       - "'authorizedkeysfile .ssh/authorized_keys' in sshd_effective_ops.stdout_lines"
       - "'authorizedkeysfile .ssh/authorized_keys' in sshd_effective_deploy.stdout_lines"
+      - sshd_effective_operator.stdout_lines == sshd_effective_ops.stdout_lines
       - "'allowtcpforwarding yes' in sshd_effective_ops.stdout_lines"
       - "'allowtcpforwarding no' in sshd_effective_deploy.stdout_lines"
       - "'permittty no' in sshd_effective_deploy.stdout_lines"
     fail_msg: >-
       The effective sshd configuration differs from 00-hardening.conf: another file
       in /etc/ssh/sshd_config.d or sshd_config overrides or adds to it.
+      Only for your address: {{ sshd_effective_operator.stdout_lines
+      | difference(sshd_effective_ops.stdout_lines) | join('; ') | default('nothing', true) }}.
     quiet: true
   # A preview (--check) does not write the drop-in, so sshd still reports the old one.
   when: not (ansible_check_mode and (sshd_dropin is changed or sshd_main_port is changed))
