@@ -296,8 +296,8 @@ def _busy() -> JSONResponse:
 
 
 def _incomplete() -> JSONResponse:
-    """Sent to a client that left as well: without any response the middlewares
-    around this one raise, and the error goes to Sentry."""
+    """Sent to a client that left as well, since `_read` does not tell it from a
+    slow one; the server drops the answer."""
     return JSONResponse(
         status_code=408,
         content=format_error_response(ErrorCode.PROCESSING_ERROR, INCOMPLETE_MESSAGE),

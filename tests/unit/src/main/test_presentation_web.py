@@ -3,8 +3,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 import pytest
 
+from src.core.body_limit import BodyLimitMiddleware
 from src.core.errors.exceptions import CoreException
-from src.core.middleware import DOCS_CONTENT_SECURITY_POLICY
+from src.core.middleware import (
+    DOCS_CONTENT_SECURITY_POLICY,
+    DatabaseErrorMiddleware,
+    RequestIdMiddleware,
+    RequestTimingMiddleware,
+    SecurityHeadersMiddleware,
+    UnexpectedErrorMiddleware,
+)
+from src.core.proxy_headers import TrustedProxyHeadersMiddleware
 from src.main.config import config
 from src.main.presentation import include_exceptions_handlers, include_routers
 from src.main.web import get_application
@@ -33,13 +42,21 @@ def test_include_exceptions_handlers_registers_handlers() -> None:
     assert CoreException in app.exception_handlers
 
 
-def test_get_application_registers_middlewares() -> None:
+def test_get_application_orders_the_middlewares() -> None:
+    """Outermost first. An error answer carries the headers, the id and a timing line
+    only while the layers that add them stay outside the ones that make it."""
     app = get_application()
 
-    middleware_classes = {middleware.cls for middleware in app.user_middleware}
-
-    assert CORSMiddleware in middleware_classes
-    assert isinstance(app.openapi(), dict)
+    assert [middleware.cls for middleware in app.user_middleware] == [
+        CORSMiddleware,
+        RequestIdMiddleware,
+        SecurityHeadersMiddleware,
+        RequestTimingMiddleware,
+        UnexpectedErrorMiddleware,
+        DatabaseErrorMiddleware,
+        TrustedProxyHeadersMiddleware,
+        BodyLimitMiddleware,
+    ]
 
 
 def test_docs_route_uses_docs_friendly_csp(monkeypatch: pytest.MonkeyPatch) -> None:

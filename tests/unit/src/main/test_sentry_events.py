@@ -179,6 +179,7 @@ for handler in paths:
     thread.join()
     outcome[handler.__name__] = {
         "status": answer.split()[1].decode(),
+        "complete": answer.endswith(b"\\r\\n0\\r\\n\\r\\n"),
         "log": text.getvalue(),
         "events": list(events),
     }
@@ -349,8 +350,10 @@ def test_a_third_party_call_leaves_no_token_in_an_event() -> None:
 
 def test_an_error_raised_after_the_response_started_is_scrubbed() -> None:
     """It is past every middleware: only Sentry's own integration and the server's
-    logger see it."""
+    logger see it, and the client sees a body that never ends properly."""
     outcome = run(LATE_FAILURES)
+
+    assert outcome["stream"]["complete"] is False
 
     for name in ("dependency", "background", "stream", "group"):
         late = outcome[name]
