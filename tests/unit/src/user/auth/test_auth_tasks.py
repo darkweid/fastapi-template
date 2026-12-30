@@ -7,6 +7,7 @@ import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy.exc import OperationalError
 
+from src.core.auth.send_throttle import claim_send_slot
 from src.core.errors.scrubbed import NotRetryableError, ScrubbedError
 from src.core.utils.datetime_utils import get_utc_now
 from src.event_log.enums import ObjectType
@@ -582,4 +583,58 @@ async def test_a_mail_refused_for_good_gives_its_slot_back_and_is_not_retried(
             session=FakeAsyncSession(),
         )
 
+    assert await fake_redis.exists("throttle:key") == 0
+
+
+@pytest.mark.parametrize(("task", "purpose"), TASKS)
+async def test_a_mail_a_retry_delivers_counts_against_the_address(
+    task: Any, purpose: str, mailer: MockMailer, fake_redis: InMemoryRedis
+) -> None:
+    """The failed run gave its claim back. Uncounted, the next request would be
+    mailed at once and retire the link that has just arrived."""
+    key = USER_AUTH_REALM.keys.link_sends(purpose, EMAIL)
+
+    await task(
+        EMAIL,
+        "John Doe",
+        throttle_key=key,
+        throttle_owner="owner",
+        retry=True,
+        redis_client=fake_redis,
+        session=FakeAsyncSession(),
+    )
+
+    assert len(mailer.sent_template_emails) == 1
+    assert await fake_redis.zrange(key, 0, -1) == ["owner"]
+    assert await claim_send_slot(key, fake_redis, link_ttl_seconds=600) is None
+
+
+@pytest.mark.parametrize(("task", "purpose"), TASKS)
+async def test_a_retry_that_fails_leaves_nothing_counted(
+    task: Any,
+    purpose: str,
+    mailer: MockMailer,
+    fake_redis: InMemoryRedis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counted: list[list[str]] = []
+
+    async def fail(*_: object, **__: object) -> None:
+        counted.append(await fake_redis.zrange("throttle:key", 0, -1))
+        raise RuntimeError("send failed")
+
+    monkeypatch.setattr(mailer, "send_template", fail)
+
+    with pytest.raises(RuntimeError, match="send failed"):
+        await task(
+            EMAIL,
+            "John Doe",
+            throttle_key="throttle:key",
+            throttle_owner="owner",
+            retry=True,
+            redis_client=fake_redis,
+            session=FakeAsyncSession(),
+        )
+
+    assert counted == [["owner"]]
     assert await fake_redis.exists("throttle:key") == 0

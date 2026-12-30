@@ -10,7 +10,11 @@ from loggers import get_logger
 from src.core.auth.challenges import ActiveChallengeRegistry
 from src.core.auth.errors import ChallengeAlreadyLiveError
 from src.core.auth.one_time_tokens import issue_one_time_token
-from src.core.auth.send_throttle import ThrottleSlot, release_send_slot
+from src.core.auth.send_throttle import (
+    ThrottleSlot,
+    recount_send,
+    release_send_slot,
+)
 from src.core.database.filters import FilterCondition
 from src.core.database.uow import ApplicationUnitOfWork
 from src.core.email_service.schemas import (
@@ -98,7 +102,8 @@ async def _deliver_tokenized_email(
     One exception: if the failed run could not retire its own challenge (Redis
     unreachable), the retry stops at that one and the user asks for a new link.
     The retry cannot tell the two apart, hence the warning. A retry also sends
-    nothing once the account no longer needs the mail.
+    nothing once the account no longer needs the mail. One that does send counts
+    against the address again, or the next request would retire its link at once.
 
     Token creation happens inside the cleanup scope on purpose: if it fails
     (for example a transient Redis error), the throttle slot must be released
@@ -110,6 +115,11 @@ async def _deliver_tokenized_email(
     of the template already filled in and this replaces just that field.
     """
     email_service = EmailService(get_mailer())
+    slot = (
+        ThrottleSlot(throttle_key, throttle_owner)
+        if throttle_key and throttle_owner
+        else None
+    )
     jti: str | None = None
     try:
         if retry and not await _still_needed(session, email, purpose, requested_at):
@@ -128,6 +138,8 @@ async def _deliver_tokenized_email(
             redis_client=redis_client,
             only_if_absent=retry,
         )
+        if retry and slot:
+            await recount_send(slot, redis_client)
         link = build_public_url(config.app.PUBLIC_BASE_URL, link_path, token=token)
         await email_service.send_template_email(
             subject=subject,
@@ -147,11 +159,9 @@ async def _deliver_tokenized_email(
                 await ActiveChallengeRegistry(USER_AUTH_REALM).retire(
                     purpose, email, jti, redis_client
                 )
-        if throttle_key and throttle_owner:
+        if slot:
             with suppress(Exception):
-                await release_send_slot(
-                    ThrottleSlot(throttle_key, throttle_owner), redis_client
-                )
+                await release_send_slot(slot, redis_client)
         failure = delivery_failure(error)
         logger.error(
             "Failed to process %s email task for %s",

@@ -37,20 +37,41 @@ async def claim_send_slot(
     decode, must never reset the count.
     """
     slot = ThrottleSlot(key, uuid4().hex)
-    claimed = await cast(
+    claimed = await _count(
+        slot,
+        redis_client,
+        interval_seconds=SEND_INTERVAL_SECONDS,
+        busy_interval_seconds=max(link_ttl_seconds, SEND_INTERVAL_SECONDS),
+    )
+    return slot if claimed else None
+
+
+async def recount_send(slot: ThrottleSlot, redis_client: Redis) -> None:
+    """Count again a send whose failed run was released, now that a retry mails
+    it. No wait applies: the wait is for new requests."""
+    await _count(slot, redis_client, interval_seconds=0, busy_interval_seconds=0)
+
+
+async def _count(
+    slot: ThrottleSlot,
+    redis_client: Redis,
+    *,
+    interval_seconds: int,
+    busy_interval_seconds: int,
+) -> int:
+    return await cast(
         Awaitable[int],
         redis_client.eval(
             CLAIM_SEND_SLOT_SCRIPT,
             1,  # Number of keys
             slot.key,
             slot.owner,
-            str(SEND_INTERVAL_SECONDS),
-            str(max(link_ttl_seconds, SEND_INTERVAL_SECONDS)),
+            str(interval_seconds),
+            str(busy_interval_seconds),
             str(BUSY_AFTER_SENDS),
             str(DAY_SECONDS),
         ),
     )
-    return slot if claimed else None
 
 
 async def release_send_slot(slot: ThrottleSlot, redis_client: Redis) -> None:

@@ -11,6 +11,7 @@ from src.core.auth.send_throttle import (
     SEND_INTERVAL_SECONDS,
     ThrottleSlot,
     claim_send_slot,
+    recount_send,
     release_send_slot,
 )
 from src.user.auth.realm import RESET_PASSWORD_PURPOSE, USER_AUTH_REALM
@@ -110,6 +111,35 @@ async def test_a_failed_send_gives_back_its_own_claim_and_count(
     sends = await redis_backend.zrange(key, 0, -1)
     assert len(sends) == len(earlier) + 1
     assert sends[-1] == newer.owner
+
+
+async def test_a_recounted_send_waits_for_nothing_and_starts_the_wait_anew(
+    redis_backend: Redis, key: str
+) -> None:
+    """Its mail is on the way whatever the address was sent meanwhile."""
+    await _sent(key, redis_backend, *range(BUSY_AFTER_SENDS))
+    slot = ThrottleSlot(key, "owner")
+
+    await recount_send(slot, redis_backend)
+
+    sends = await redis_backend.zrange(key, 0, -1)
+    assert len(sends) == BUSY_AFTER_SENDS + 1
+    assert slot.owner in sends
+    assert DAY_SECONDS - 60 <= await redis_backend.ttl(key) <= DAY_SECONDS
+    assert await _claim(key, redis_backend) is None
+
+
+async def test_a_send_recounted_twice_counts_once_from_the_later_time(
+    redis_backend: Redis, key: str
+) -> None:
+    """The failed run may have been unable to give its claim back."""
+    await _sent(key, redis_backend, SEND_INTERVAL_SECONDS + MARGIN_SECONDS)
+    slot = ThrottleSlot(key, f"sent-{SEND_INTERVAL_SECONDS + MARGIN_SECONDS}")
+
+    await recount_send(slot, redis_backend)
+
+    assert await redis_backend.zrange(key, 0, -1) == [slot.owner]
+    assert await _claim(key, redis_backend) is None
 
 
 async def test_parallel_requests_send_one_mail(
