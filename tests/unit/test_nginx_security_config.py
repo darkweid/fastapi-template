@@ -2,6 +2,7 @@ from ipaddress import ip_address, ip_network
 from pathlib import Path
 import re
 
+import pytest
 import yaml
 
 from src.core.errors.codes import ErrorCode
@@ -224,26 +225,42 @@ def test_only_the_liveness_probe_is_public() -> None:
     assert "live" not in _probe_location()
 
 
-PRIVATE_IPV4_RANGES = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+PRIVATE_RANGES = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
 
 
-def test_probe_rules_deny_the_app_network_gateway_before_private_ranges() -> None:
-    """Docker forwards published-port connections it proxies, every IPv6
-    client included, from the app-network gateway - a private address that the
-    private-range allow covering it would otherwise let in, internet clients
-    and all. Whichever range a fork's subnet sits in, the deny comes first."""
+@pytest.mark.parametrize("family", [0, 1], ids=["ipv4", "ipv6"])
+def test_probe_rules_deny_the_app_network_gateway_before_private_ranges(
+    family: int,
+) -> None:
+    """Docker forwards published-port connections it proxies from the app-network
+    gateway - a private address that the private-range allow covering it would
+    otherwise let in, internet clients and all. Whichever range a fork's subnet
+    sits in, the deny comes first."""
     compose = yaml.safe_load(
         (PROJECT_ROOT / "infra/docker-compose.yml").read_text(encoding="utf-8")
     )
-    gateway = compose["networks"]["app-network"]["ipam"]["config"][0]["gateway"]
+    gateway = compose["networks"]["app-network"]["ipam"]["config"][family]["gateway"]
     covering = next(
         network
-        for network in PRIVATE_IPV4_RANGES
+        for network in PRIVATE_RANGES
         if ip_address(gateway) in ip_network(network)
     )
     rules = _access_rules(_probe_location())
 
     assert rules.index(f"deny {gateway}") < rules.index(f"allow {covering}")
+
+
+@pytest.mark.parametrize("name", SERVER_CONFIGS)
+def test_every_server_listens_on_both_address_families(name: str) -> None:
+    """A server listening on IPv4 alone refuses the IPv6 connections Docker now
+    delivers with the client's own address."""
+    for block in _server_blocks(_read(name)):
+        listens = re.findall(r"^\s*listen (.+);$", block, re.M)
+        ipv4 = [listen for listen in listens if not listen.startswith("[::]:")]
+        ipv6 = [listen for listen in listens if listen.startswith("[::]:")]
+
+        assert ipv4
+        assert ipv6 == [f"[::]:{listen}" for listen in ipv4], block
 
 
 def test_a_denied_probe_answers_the_json_404_of_a_missing_route() -> None:

@@ -305,7 +305,7 @@ reports the port as blocked.
   `127.0.0.1` the same way.
 
 **The remaining public ports (Nginx, `80`/`443`):** these are the intended front
-door and are published on `0.0.0.0` by design. Because of the bypass above, UFW
+door and are published on `0.0.0.0` and `[::]` by design. Because of the bypass above, UFW
 alone will not govern them. The `firewall` role in `infra/ansible` ships the
 policy that does: UFW for host listeners, plus a `DOCKER-USER` chain for container
 traffic (Docker evaluates `DOCKER-USER` before every rule of its own). The chain
@@ -343,7 +343,7 @@ public port via `DOCKER-USER`/`ufw-docker` closes that gap.
 - Unknown hosts are dropped: a `default_server` answers every Host that is not a configured `server_name` with 444 (no response at all), and under TLS refuses the handshake for an unknown SNI name. A forged Host never reaches the app, and nothing nginx builds — the http-to-https redirect uses `$server_name` — reflects one. The app itself never redirects to its slash-twin path (`redirect_slashes=False`), the one place it used to build a URL from the Host header.
 - Only GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS reach the app; TRACE and every other method answer a JSON 405 from nginx.
 - The errors nginx answers itself (400, 405, 413, 414, 421, 502, 504) carry the same JSON body as the app's, never nginx's HTML page.
-- `/ready/` and `/health/` answer only loopback and private networks, the `app-network` gateway excepted (Docker forwards published-port connections it proxies from there, every IPv6 client included); anyone else gets the app's JSON 404. `/live/` stays public.
+- `/ready/` and `/health/` answer only loopback and private networks, the `app-network` gateways excepted (Docker forwards published-port connections it proxies from there); anyone else gets the app's JSON 404. `/live/` stays public.
 - `client_max_body_size 20m` — the upload limit, kept in sync with `S3_MAX_UPLOAD_SIZE_BYTES`. The lower cap for every other body is the application's ([Request Body Limits](#request-body-limits)): the template has no upload route nginx could name.
 - Proper proxy headers (`X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`).
 - WebSocket upgrade support with secure defaults.

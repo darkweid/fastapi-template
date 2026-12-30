@@ -337,7 +337,7 @@ Only Nginx is published on a public address. Postgres and Redis are published on
 `127.0.0.1` everywhere, so a server's database is one SSH tunnel away; the app
 port only in dev — see `docs/readme/security.md` → *Host Port Exposure (Docker & UFW)*.
 
-- Nginx: 80 / 443 → app:8001 — **public** (`0.0.0.0`); dev publishes 8000 instead
+- Nginx: 80 / 443 → app:8001 — **public** (`0.0.0.0` and `[::]`); dev publishes 8000 instead
 - App direct: 8001 — internal (dev: `127.0.0.1`)
 - Postgres: 5432 — `127.0.0.1:${POSTGRES_HOST_PORT:-5432}`
 - Redis: 6379 — `127.0.0.1:${REDIS_HOST_PORT:-6379}`
@@ -369,7 +369,7 @@ for `app.conf` once the certificate is in place.
 
 ## Useful Make Targets
 - `make` (or `make help`) — list every target with its description
-- `make init-project NAME=<slug> [TITLE="..."] [SUBNET=a.b.c.0/24] [DRY_RUN=1]` — once, on a fresh fork: rename the compose project, containers, images, volumes and network, optionally move the pinned subnet, name the token issuer and audience after the project, and write `.env` with generated secrets (`docs/readme/bootstrap.md`)
+- `make init-project NAME=<slug> [TITLE="..."] [SUBNET=a.b.c.0/24] [DRY_RUN=1]` — once, on a fresh fork: rename the compose project, containers, images, volumes and network, move the pinned IPv6 subnet and optionally the IPv4 one, name the token issuer and audience after the project, and write `.env` with generated secrets (`docs/readme/bootstrap.md`)
 - `make run-dev` — build+up with override (reload)
 - `make run` — build+up prod-like
 - `make migrate` / `make migration m="add users table"` — apply/create Alembic revisions

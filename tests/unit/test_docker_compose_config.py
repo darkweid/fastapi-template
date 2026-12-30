@@ -5,6 +5,7 @@ import re
 import shlex
 from typing import Any
 
+import pytest
 from taskiq_redis import RedisStreamBroker
 import yaml
 
@@ -23,18 +24,34 @@ def _compose() -> dict[str, Any]:
     return loaded
 
 
-def _app_network_ipam() -> dict[str, str]:
-    configs = _compose()["networks"]["app-network"]["ipam"]["config"]
-    assert len(configs) == 1
-    ipam: dict[str, str] = configs[0]
-    return ipam
+def _app_network_ipam() -> list[dict[str, str]]:
+    configs: list[dict[str, str]] = _compose()["networks"]["app-network"]["ipam"][
+        "config"
+    ]
+    return configs
 
 
-def test_app_network_hands_out_addresses_outside_its_gateway() -> None:
+def test_app_network_carries_both_address_families() -> None:
+    """Without an IPv6 subnet Docker hands every IPv6 client to nginx from the IPv4
+    gateway, and all of them share one rate limit."""
+    network = _compose()["networks"]["app-network"]
+
+    assert network["enable_ipv6"] is True
+    assert [ip_network(ipam["subnet"]).version for ipam in _app_network_ipam()] == [
+        4,
+        6,
+    ]
+    assert ip_network(_app_network_ipam()[1]["subnet"]).subnet_of(
+        ip_network("fd00::/8")  # type: ignore[arg-type]
+    )
+
+
+@pytest.mark.parametrize("family", [0, 1], ids=["ipv4", "ipv6"])
+def test_app_network_hands_out_addresses_outside_its_gateway(family: int) -> None:
     """Docker forwards the connections it proxies to a published port from the
-    gateway, every IPv6 client included; the range containers draw from must
-    not hold it, or trusting nginx's range would trust those clients too."""
-    ipam = _app_network_ipam()
+    gateway; the range containers draw from must not hold it, or trusting nginx's
+    range would trust those clients too."""
+    ipam = _app_network_ipam()[family]
     subnet = ip_network(ipam["subnet"])
     address_range = ip_network(ipam["ip_range"])
     gateway = ip_address(ipam["gateway"])
@@ -45,11 +62,12 @@ def test_app_network_hands_out_addresses_outside_its_gateway() -> None:
 
 
 def test_trust_proxy_hosts_default_is_loopback_and_the_app_network_range() -> None:
-    """A wider default (every private network) held the gateway, so any IPv6
-    client could forge X-Forwarded-For and pick its own rate-limit bucket."""
+    """A wider default (every private network) held the gateway, so any client
+    Docker proxies could forge X-Forwarded-For and pick its own rate-limit bucket."""
     default = AppConfig.model_fields["TRUST_PROXY_HOSTS"].default
 
-    assert default == ["127.0.0.1", "::1", _app_network_ipam()["ip_range"]]
+    ranges = [ipam["ip_range"] for ipam in _app_network_ipam()]
+    assert default == ["127.0.0.1", "::1", *ranges]
 
 
 def test_env_example_trusts_the_same_proxy_hosts_as_the_default() -> None:
