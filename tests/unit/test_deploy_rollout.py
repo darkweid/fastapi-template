@@ -95,6 +95,23 @@ def test_a_broken_worker_takes_the_whole_stack_back(
     assert running.state["violations"] == []
 
 
+def test_a_rebuild_that_changes_nothing_is_the_same_version(
+    running: DeployBox,
+) -> None:
+    """compose keeps the worker and the scheduler then. Under a new image id they
+    looked outdated, and the next failed roll recreated a good stack."""
+    running.deploy("v2", build=True)
+    kept = running.ids("worker") + running.ids("scheduler")
+
+    result = running.deploy("v2", build=True)
+
+    assert running.ids("worker") + running.ids("scheduler") == kept
+    assert "do not run the same image" not in result.stdout
+    running.health("v3", "app", "unhealthy")
+    assert running.deploy("v3", build=True).returncode == 1
+    assert running.ids("worker") + running.ids("scheduler") == kept
+
+
 def test_the_first_build_over_an_untagged_version_can_go_back(
     running: DeployBox,
 ) -> None:

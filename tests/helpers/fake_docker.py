@@ -6,6 +6,9 @@ way Docker and compose would.
 An image whose last tag moves away is gone at once, as in the containerd image store
 of Docker 29. A command it does not know, a request nobody could have answered and
 a container stopped under nginx land in `violations`.
+
+An image id is the version it holds. A build with attestations adds the number of the
+build, since those record its time; compose compares only what the image holds.
 """
 
 import json
@@ -23,6 +26,7 @@ POSTGRES_DIR = STATE_FILE.parent / "postgres-data"
 PROJECT = "shop"
 RUNS_APP_IMAGE = ("app", "worker", "scheduler")
 APP_PORT = "8001"
+REFUSED_BY_REDIS = "no-such-directive"
 STANZA_READY = "touch /var/lib/postgresql/pgbackrest/state/stanza-ready"
 
 state: dict[str, Any] = json.loads(STATE_FILE.read_text())
@@ -59,6 +63,10 @@ def image_id(ref: str) -> str:
     raise Failed(f"No such image: {ref}")
 
 
+def version(image: str) -> str:
+    return image.split("@")[0]
+
+
 def health(c: dict[str, Any], final: bool = False) -> str:
     """One healthcheck result per look, the last one forever."""
     script = c["health"]
@@ -67,7 +75,7 @@ def health(c: dict[str, Any], final: bool = False) -> str:
     return str(script.pop(0) if len(script) > 1 else script[0])
 
 
-def create(service: str) -> None:
+def create(service: str, name: str = "") -> None:
     ref = os.environ["APP_IMAGE"] if service in RUNS_APP_IMAGE else service
     image = image_id(ref) if service in RUNS_APP_IMAGE else service
     if service in RUNS_APP_IMAGE and state["revision"] != state["head"]:
@@ -75,17 +83,23 @@ def create(service: str) -> None:
     numbers = {c["name"].rsplit("-", 1)[1] for c in containers(service)}
     number = next(str(n) for n in range(1, 10) if str(n) not in numbers)
     state["created"] += 1
+    conf = Path("infra/redis.conf").read_text()
+    crashes = service == "redis" and REFUSED_BY_REDIS in conf
     state["containers"].append(
         {
             "id": f"c{state['created']}",
-            "name": f"{PROJECT}-{service}-{number}",
+            "name": name or f"{PROJECT}-{service}-{number}",
             "service": service,
             "ref": ref,
             "image": image,
-            "status": state["starts"].get(service, "running"),
-            "health": list(state["health"].get(f"{image}/{service}", ["healthy"])),
-            "one_off": False,
-            "redis_conf": Path("infra/redis.conf").read_text(),
+            "status": (
+                "exited" if crashes else state["starts"].get(service, "running")
+            ),
+            "health": list(
+                state["health"].get(f"{version(image)}/{service}", ["healthy"])
+            ),
+            "one_off": bool(name),
+            "redis_conf": conf,
         }
     )
     if service == "nginx":
@@ -163,7 +177,11 @@ def compose(argv: list[str]) -> None:
                     remove(c)
     elif command == "build":
         if names == ["app-builder"]:
-            state["tags"][os.environ["APP_IMAGE"]] = state["next_build"]
+            built = state["next_build"]
+            if os.environ.get("BUILDX_NO_DEFAULT_ATTESTATIONS") != "1":
+                state["builds"] += 1
+                built = f"{built}@{state['builds']}"
+            state["tags"][os.environ["APP_IMAGE"]] = built
     elif command == "pull":
         ref = os.environ["APP_IMAGE"]
         if ref not in state["registry"]:
@@ -216,8 +234,13 @@ def up(args: list[str]) -> None:
             services.append(arg)
     for service in services:
         for c in containers(service):
-            outdated = service in RUNS_APP_IMAGE and (
-                c["ref"] != os.environ["APP_IMAGE"] or c["image"] != image_id(c["ref"])
+            outdated = (
+                service in state["outdated"]
+                or service in RUNS_APP_IMAGE
+                and (
+                    c["ref"] != os.environ["APP_IMAGE"]
+                    or version(c["image"]) != version(image_id(c["ref"]))
+                )
             )
             if "--force-recreate" in args or (outdated and "--no-recreate" not in args):
                 remove(c)

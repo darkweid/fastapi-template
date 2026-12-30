@@ -32,6 +32,9 @@ if ! flock -n "$DEPLOY_LOCK_FD"; then
 fi
 
 BUILD="${BUILD:-1}"
+# An attestation records when the build ran. With one, a rebuild that changed nothing
+# has a new image id, while compose keeps the containers of the old one.
+export BUILDX_NO_DEFAULT_ATTESTATIONS=1
 APP_IMAGE_WAS_GIVEN="${APP_IMAGE:+yes}"
 LOCAL_IMAGE=template-app-image
 # Consumed by infra/docker-compose.yml for app, worker, scheduler and the builder.
