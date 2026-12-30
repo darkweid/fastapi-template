@@ -7,7 +7,6 @@ from src.core.database.filters import FilterCondition
 from src.core.pagination import ListQueryParams, PaginatedResponse
 from src.event_log.actor import Actor
 from src.note.dependencies import get_note_service
-from src.note.policies import ensure_note_view_access
 from src.note.schemas import NoteCreateModel, NoteUpdateModel, NoteViewModel
 from src.note.services import NoteService
 from src.note.usecases.create_note import CreateNoteUseCase, get_create_note_use_case
@@ -59,8 +58,7 @@ async def get_note(
     """
     Returns a single note by its identifier.
     """
-    note = await note_service.get_single_or_404(id=note_id)
-    ensure_note_view_access(note.owner_id, current_user.id, current_user.role)
+    note = await note_service.get_visible(note_id, current_user)
     return NoteViewModel.model_validate(note)
 
 
