@@ -218,6 +218,23 @@ async def test_a_framework_5xx_is_logged_with_its_traceback(
     assert "test_error_handlers.py" in caplog.text
 
 
+async def test_a_framework_5xx_logs_no_text_of_its_cause(
+    _patch_response_logger: logging.Logger, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Past root: the filter of its handler edits the record for everyone after it.
+    _patch_response_logger.propagate = False
+    _patch_response_logger.addHandler(caplog.handler)
+    error = HTTPException(status_code=502, detail="Bad Gateway")
+    # Joined here: the traceback prints the source lines of this file.
+    secret = "@".join(("somebody", "example.com"))
+    error.__cause__ = RedisError(f"unknown command 'SET {secret}'")
+
+    await handlers.handle_http_exception(make_request(), error)
+
+    assert "(from RedisError)" in caplog.text
+    assert secret not in caplog.text
+
+
 def test_the_logged_path_is_read_from_the_scope() -> None:
     """`request.url` raises on a query that is not UTF-8, and a WebSocket has no
     method; an error handler that fails turns a 422 into a 500."""

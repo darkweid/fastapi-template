@@ -257,7 +257,12 @@ def bare_logging() -> Iterator[logging.Logger]:
     fixtures are set up.
     """
     root = logging.getLogger()
-    names = (*loggers._SERVER_LOGGERS, loggers._SQL_ECHO_LOGGER)
+    names = (
+        "uvicorn",
+        "uvicorn.error",
+        "gunicorn.error",
+        loggers._SQL_ECHO_LOGGER,
+    )
     touched = [root, *map(logging.getLogger, names)]
     saved = [(item, item.handlers, item.level, item.propagate) for item in touched]
     root.handlers = []
@@ -278,7 +283,9 @@ def bare_logging() -> Iterator[logging.Logger]:
 def test_every_library_line_of_the_api_is_printed_once_in_one_format(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    names = [*loggers._SERVER_LOGGERS, loggers._SQL_ECHO_LOGGER, "asyncio", "library"]
+    # Written out: a name missing from the module's own list must fail here.
+    servers = ["uvicorn", "uvicorn.error", "gunicorn.error"]
+    names = [*servers, loggers._SQL_ECHO_LOGGER, "asyncio", "library"]
 
     with bare_logging():
         loggers.configure_server_logging()

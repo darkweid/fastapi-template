@@ -62,6 +62,23 @@ async def test_a_forgotten_task_with_an_ordinary_error_is_printed_whole(
     assert "exception=RuntimeError('plain text of our own')" in asyncio_log.getvalue()
 
 
+def logged(message: str, error: BaseException) -> str:
+    """The message the filter leaves of a record logged with `error`."""
+    record = logging.LogRecord(
+        "library", logging.ERROR, "", 1, message, None, (type(error), error, None)
+    )
+    ScrubbedTracebacks().filter(record)
+    return record.getMessage()
+
+
+def test_the_text_of_the_error_leaves_the_message_too() -> None:
+    error = DBAPIError("SELECT 1", None, ValueError("somebody@example.com"))
+
+    assert logged(f"job failed: {error}!", error) == (
+        "job failed: DBAPIError driver=ValueError!"
+    )
+
+
 @pytest.mark.parametrize(
     ("message", "status", "printed"),
     [

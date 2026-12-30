@@ -326,6 +326,13 @@ def test_a_location_holds_declared_names_only(payload: Any, expected: str) -> No
     assert describe_error(caught.value) == f"Order: {expected}"
 
 
+def test_an_undeclared_key_at_the_top_is_not_named() -> None:
+    with pytest.raises(ValidationError) as caught:
+        Line.model_validate({SECRET: 1})
+
+    assert describe_error(caught.value) == "Line: *: extra_forbidden"
+
+
 def raised(error: BaseException) -> BaseException:
     """`error` with the traceback of the place that raised it."""
     try:
