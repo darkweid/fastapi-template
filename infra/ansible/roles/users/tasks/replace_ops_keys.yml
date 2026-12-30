@@ -47,13 +47,33 @@
       {{ (users_ops_sshd_effective.stdout_lines | select('match', 'authorizedkeysfile ') | first).split()[1:]
          | difference(['.ssh/authorized_keys'] + ([] if users_ops_second_file.stat.exists else ['.ssh/authorized_keys2'])) }}
   block:
+    # As the last task leaves it, so the login below is judged by the same directory.
+    - name: Make the key directory belong to ops
+      ansible.builtin.file:
+        path: /home/ops/.ssh
+        state: directory
+        owner: ops
+        group: ops
+        mode: "0700"
+        follow: false
+
+    # ops owns the directory and could leave a link here, so nothing is written to this
+    # path as root, and whatever is there goes first.
+    - name: Remove what an interrupted run left
+      ansible.builtin.file:
+        path: "/home/ops/{{ users_ops_listed_keys_file }}"
+        state: absent
+      vars:
+        ansible_become: false
+
     - name: Write the listed keys to a file of their own
       ansible.posix.authorized_key:
         user: ops
-        path: "{{ users_ops_listed_keys_file }}"
-        manage_dir: false
+        path: "/home/ops/{{ users_ops_listed_keys_file }}"
         key: "{{ users_ops_authorized_keys | join('\n') }}"
         exclusive: true
+      vars:
+        ansible_become: false
 
     - name: Hold the listed keys to the same requirements
       ansible.builtin.copy:
@@ -88,12 +108,21 @@
         fail_msg: >-
           No login with a key in users_ops_authorized_keys alone. The keys on the
           server were not changed, so your current key still works. Check that your key
-          is on the list, and that the server accepts its type. A key with from= or
+          is on the list, that the server accepts its type, and that nobody but ops can
+          write to /home/ops (sshd's StrictModes). A key with from= or
           command= cannot pass even when the option is right, because this login comes
           through the server itself: run this with another listed key that has neither.
           A jump host in ansible_ssh_common_args must be written -o ProxyJump=<host>,
           not -J <host>. ssh said: {{ users_ops_login.msg | default('nothing') }}
         quiet: true
+
+  always:
+    - name: Remove the file of listed keys
+      ansible.builtin.file:
+        path: "/home/ops/{{ users_ops_listed_keys_file }}"
+        state: absent
+      vars:
+        ansible_become: false
 
 - name: Authorise the listed keys and no others
   ansible.posix.authorized_key:

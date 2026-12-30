@@ -161,8 +161,12 @@ run first logs in with only the listed keys accepted, and then writes the list. 
 that login fails - your own key is not on the list, has a typo or is of a type the
 server's sshd does not accept - the run stops and no key was changed: fix the list
 and run it again. To replace your own key, have the new private key available to ssh
-before the run. A hardware key has 60 seconds to be touched. An `authorized_keys` that
-is a symbolic link stops the run too: put a file with the same keys in its place.
+before the run. A hardware key has 60 seconds to be touched.
+
+Two states of the server stop the run too, again with no key changed. A `~/.ssh` or
+`authorized_keys` of `ops` or `deploy` that is a symbolic link: put a real directory or
+file with the same keys in its place. And a `/home/ops` that others can write to: sshd
+then ignores the keys in it, so close it with `sudo chmod go-w /home/ops`.
 
 That login comes through the server itself, so a key with a `from=` or `command=`
 option never passes it, even when the option is right: run a change of the list with

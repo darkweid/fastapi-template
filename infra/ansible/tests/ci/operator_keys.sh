@@ -8,7 +8,9 @@ cd "$(dirname "$0")/../.."
 export ANSIBLE_CONFIG="$PWD/ansible.cfg"
 keys="${RUNNER_TEMP:?}/ansible-ci"
 planted=/etc/ssh/sshd_config.d/10-planted.conf
-trap 'sudo rm -f "$planted"' EXIT
+second_path=/etc/ssh/keys.d
+listed_keys=/home/ops/.ssh/ops-listed-keys
+trap 'sudo rm -rf "$planted" "$second_path"' EXIT
 ssh-keygen -q -t rsa -b 3072 -N '' -C ci-rsa -f "$keys/rsa"
 
 fail() {
@@ -41,6 +43,7 @@ refuse() {
     ops_login "$1" || fail "ops can no longer log in with the key it had"
     grep -q "${refused_with:-were not changed.*Permission denied}" <<<"$(tr -s ' \n' ' ' <<<"$output")" || fail "the run failed for another reason"
     [ "$(sudo cat /home/ops/.ssh/authorized_keys)" = "$before" ] || fail "the refused list changed authorized_keys"
+    if sudo test -e "$listed_keys" || sudo test -L "$listed_keys"; then fail "the refused run left $listed_keys behind"; fi
 }
 
 ops_login() {
@@ -105,6 +108,22 @@ sudo sed -i '/^AuthorizedKeysFile/d' /etc/ssh/sshd_config.d/00-hardening.conf
 sudo systemctl restart ssh.socket ssh.service
 sudo install -o ops -g ops -m 0600 "$keys/rsa.pub" /home/ops/.ssh/authorized_keys2
 refuse rsa ops2
+
+# sshd ignores every file under a home that others can write to, so the key works from
+# the second path only, which the run closes. The planted link leads the test login to
+# that path as well, unless the run removes it first.
+echo "== a listed key in a second path, and a home directory open to everyone"
+echo 'AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/keys.d/%u' | sudo tee "$planted" >/dev/null
+sudo install -D -m 0644 "$keys/ops2.pub" "$second_path/ops"
+home_mode="$(stat -c %a /home/ops)"
+sudo chmod 0777 /home/ops
+sudo systemctl restart ssh.socket ssh.service
+ops_login ops2 || fail "sshd does not read the second path"
+sudo ln -s "$second_path/ops" "$listed_keys"
+refuse ops2 ops2
+sudo chmod "$home_mode" /home/ops
+sudo rm -r "$planted" "$second_path"
+sudo systemctl restart ssh.socket ssh.service
 
 echo "== and back to both keys"
 .venv/bin/ansible-playbook -i tests/ci/inventory playbooks/site.yml \
