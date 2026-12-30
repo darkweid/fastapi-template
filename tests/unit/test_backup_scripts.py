@@ -15,6 +15,7 @@ from scripts.ops.backup_info import (
     history_times,
     parse_target,
     restore_problem,
+    restore_size,
 )
 from scripts.ops.check_env import TRUTHY_VALUES
 
@@ -30,8 +31,37 @@ STUB = """#!/bin/sh
 echo "$@" >> "$STUB_LOG"
 [ -z "$STUB_SIDE_EFFECT" ] || eval "$STUB_SIDE_EFFECT"
 case " $* " in *" $STUB_FAIL_ON "*) exit "${STUB_FAIL_CODE:-1}" ;; esac
+case " $* " in *" info "*) printf '%s\\n' "$STUB_INFO" ;; esac
 exit 0
 """
+
+
+def _repository(*damaged: bool, database: int = 1, current: int = 1) -> str:
+    """`info` over one backup per flag, a day apart, all of the same database."""
+    return json.dumps(
+        [
+            {
+                "status": {"code": 0, "message": "ok"},
+                "db": [{"id": number} for number in range(1, current + 1)],
+                "backup": [
+                    {
+                        "label": f"backup-{number}",
+                        "database": {"id": database},
+                        "error": error,
+                        "info": {"size": 1024**3},
+                        "timestamp": {"stop": 1700000000 + number * 86400},
+                    }
+                    for number, error in enumerate(damaged, start=1)
+                ],
+            }
+        ]
+    )
+
+
+CLEAN = _repository(False)
+READ_INFO = (
+    "--stanza=main --output=json --log-level-console=off --log-level-stderr=warn info"
+)
 
 
 class Sandbox:
@@ -57,6 +87,7 @@ class Sandbox:
             "CURL_CALLS": str(self.curl_log),
             "STUB_FAIL_ON": "never-matches",
             "STUB_SIDE_EFFECT": "",
+            "STUB_INFO": CLEAN,
             "BACKUP_HEARTBEAT_URL": BACKUP_URL,
             "BACKUP_ARCHIVE_HEARTBEAT_URL": ARCHIVE_URL,
             "BACKUP_EXPIRE_HEARTBEAT_URL": EXPIRE_URL,
@@ -98,7 +129,8 @@ class Sandbox:
         )
 
     def pgbackrest_calls(self) -> list[str]:
-        return _lines(self.pgbackrest_log)
+        """Without the reads of `info`, which change nothing."""
+        return [line for line in _lines(self.pgbackrest_log) if line != READ_INFO]
 
     def pings(self) -> list[str]:
         return [line.split()[-1] for line in _lines(self.curl_log)]
@@ -132,11 +164,29 @@ def test_archive_wal_ships_nothing_while_disabled(
     assert sandbox.pgbackrest_calls() == []
 
 
-def test_archive_wal_ships_nothing_before_the_stanza_exists(sandbox: Sandbox) -> None:
-    """The init server of a fresh volume cannot stop while archiving fails."""
-    result = sandbox.run("pgbackrest-archive-push", SEGMENT, BACKUP_ENABLED="true")
+@pytest.mark.parametrize("enabled", ["true", "false"])
+def test_archive_wal_ships_nothing_before_the_stanza_exists(
+    sandbox: Sandbox, enabled: str
+) -> None:
+    """The init server of a fresh volume cannot stop while archiving fails. No backup
+    precedes that WAL, so it leaves no hole."""
+    result = sandbox.run("pgbackrest-archive-push", SEGMENT, BACKUP_ENABLED=enabled)
     assert result.returncode == 0
     assert sandbox.pgbackrest_calls() == []
+    assert not sandbox.gap_open()
+
+
+def test_backups_switched_off_and_on_again_leave_a_gap_to_close(
+    sandbox: Sandbox,
+) -> None:
+    """PostgreSQL recycles what the wrapper skipped, and `check` stays green over it."""
+    sandbox.mark_stanza_ready()
+    sandbox.run("pgbackrest-archive-push", SEGMENT, BACKUP_ENABLED="false")
+    assert sandbox.gap_open()
+
+    assert sandbox.run("check-archive").returncode == 0
+    assert "--stanza=main --type=diff backup" in sandbox.pgbackrest_calls()
+    assert not sandbox.gap_open()
 
 
 @pytest.mark.parametrize(
@@ -178,6 +228,39 @@ def test_run_backup_pings_fail_and_exits_nonzero(sandbox: Sandbox) -> None:
     assert sandbox.pings() == [f"{BACKUP_URL}/start", f"{BACKUP_URL}/fail"]
 
 
+@pytest.mark.parametrize(
+    "info, reason",
+    [
+        (_repository(False, True), "damaged pages"),
+        ("", "cannot tell"),
+        (_repository(), "cannot tell"),
+    ],
+)
+def test_a_backup_nobody_can_restore_is_a_failure(
+    sandbox: Sandbox, info: str, reason: str
+) -> None:
+    """pgBackRest exits 0 over a page with a wrong checksum, and refuses to restore it."""
+    sandbox.state.mkdir()
+    (sandbox.state / "gap-open").touch()
+    result = sandbox.run("run-backup", "diff", STUB_INFO=info)
+    assert result.returncode == 1
+    assert reason in result.stderr
+    assert sandbox.pings() == [f"{BACKUP_URL}/start", f"{BACKUP_URL}/fail"]
+    assert sandbox.gap_open()
+
+
+def test_a_clean_backup_after_a_damaged_one_is_a_success(sandbox: Sandbox) -> None:
+    result = sandbox.run("run-backup", "full", STUB_INFO=_repository(True, False))
+    assert result.returncode == 0
+    assert sandbox.pings()[-1] == BACKUP_URL
+
+
+def test_a_damaged_backup_is_not_taken_again(retrying: ExpireSandbox) -> None:
+    result = retrying.run("run-backup", "diff", STUB_INFO=_repository(True))
+    assert result.returncode == 1
+    assert len(retrying.pgbackrest_calls()) == 1
+
+
 def test_run_backup_rejects_an_unknown_type(sandbox: Sandbox) -> None:
     result = sandbox.run("run-backup", "incr")
     assert result.returncode == 2
@@ -214,6 +297,24 @@ def test_check_archive_with_no_log_and_no_state_is_green(sandbox: Sandbox) -> No
     assert result.returncode == 0
     assert sandbox.pgbackrest_calls() == ["--stanza=main check"]
     assert sandbox.pings() == [ARCHIVE_URL]
+
+
+@pytest.mark.parametrize(
+    "info", [_repository(), _repository(False, database=1, current=2)]
+)
+def test_an_archive_without_a_backup_is_red(sandbox: Sandbox, info: str) -> None:
+    """WAL alone restores nothing. Backups of the previous major version stay in the
+    list after a stanza-upgrade."""
+    result = sandbox.run("check-archive", STUB_INFO=info)
+    assert result.returncode == 1
+    assert "make backup-now type=full" in result.stderr
+    assert sandbox.pings() == [f"{ARCHIVE_URL}/fail"]
+
+
+def test_an_unreadable_repository_is_red(sandbox: Sandbox) -> None:
+    result = sandbox.run("check-archive", STUB_FAIL_ON="info")
+    assert result.returncode == 1
+    assert sandbox.pings() == [f"{ARCHIVE_URL}/fail"]
 
 
 def test_new_drops_open_a_gap_and_start_a_differential(sandbox: Sandbox) -> None:
@@ -694,14 +795,7 @@ case " $* " in
 esac
 exit 0
 """
-HEALTHY_INFO = json.dumps(
-    [
-        {
-            "status": {"code": 0, "message": "ok"},
-            "backup": [{"timestamp": {"stop": 1700000000}, "info": {"size": 1024}}],
-        }
-    ]
-)
+HEALTHY_INFO = CLEAN
 # Timeline 1 ends at segment 9.
 HOLE_INFO = json.dumps(
     [
@@ -764,7 +858,7 @@ def _restore(
     return Restore(result.returncode, _lines(calls), result.stderr, result.stdout)
 
 
-def test_make_backup_restore_hands_target_and_timeline_to_the_script(
+def test_make_backup_restore_hands_its_variables_to_the_script(
     tmp_path: Path,
 ) -> None:
     """The real recipe and the real script, with docker replaced by a recorder: `make -n`
@@ -785,6 +879,7 @@ def test_make_backup_restore_hands_target_and_timeline_to_the_script(
             "CONFIRM=1",
             "target=2026-10-30 14:03:00+00",
             "timeline=2",
+            "backup=backup-1",
         ],
         cwd=tmp_path,
         env={
@@ -802,6 +897,7 @@ def test_make_backup_restore_hands_target_and_timeline_to_the_script(
     restore = next(call for call in _lines(calls) if call.endswith(" restore"))
     assert "--target=2026-10-30 14:03:00+00" in restore
     assert "--target-timeline=2" in restore
+    assert "--set=backup-1" in restore
 
 
 def test_a_direct_restore_needs_confirmation_too(tmp_path: Path) -> None:
@@ -892,6 +988,77 @@ def test_a_restore_that_cannot_work_stops_nothing(
     assert restore.returncode == 1
     assert reason in restore.stderr
     assert not restore.has(" stop ")
+
+
+DAMAGED_NEWEST = _repository(False, True)
+
+
+def test_a_restore_from_a_damaged_backup_stops_nothing(tmp_path: Path) -> None:
+    """pgBackRest refuses the damaged file only after the services stop."""
+    restore = _restore(tmp_path, info=DAMAGED_NEWEST)
+    assert restore.returncode == 1
+    assert not restore.has(" stop ")
+    assert "backup=backup-1" in restore.stderr
+    assert "backup=backup-2" in restore.stderr
+
+
+def test_a_named_backup_is_the_one_restored(tmp_path: Path) -> None:
+    """Naming the damaged one accepts its damage, which pgBackRest must be told too."""
+    restore = _restore(tmp_path, info=DAMAGED_NEWEST, RESTORE_BACKUP="backup-2")
+    assert restore.returncode == 0, restore.stderr
+    assert restore.has("--set=backup-2 --no-checksum-page-error")
+
+
+def test_a_restore_without_a_named_backup_leaves_the_choice_to_pgbackrest(
+    tmp_path: Path,
+) -> None:
+    restore = _restore(tmp_path)
+    assert not restore.has("--set")
+    assert not restore.has("checksum-page-error")
+
+
+def _day(number: float) -> str:
+    return str(datetime.fromtimestamp(1700000000 + number * 86400, tz=UTC))
+
+
+@pytest.mark.parametrize(
+    "damaged, target, named, problem",
+    [
+        ((True, False), None, "", None),
+        ((False, True), _day(1.5), "", None),
+        ((False, True), _day(2.5), "", "backup=backup-1"),
+        # pgBackRest starts from a backup that ended before the target's second.
+        ((False, True), _day(2), "", None),
+        ((True, False), _day(1), "", "older than the oldest"),
+        ((True, True), None, "", "no clean backup"),
+        ((False, True), None, "backup-1", None),
+        ((False, True), None, "backup-9", "holds no backup backup-9"),
+        ((False, False), _day(1.5), "backup-2", "ended after the target"),
+    ],
+)
+def test_the_backup_a_restore_starts_from_decides(
+    damaged: tuple[bool, ...], target: str | None, named: str, problem: str | None
+) -> None:
+    [stanza] = json.loads(_repository(*damaged))
+    found = restore_problem(stanza, target, datetime.now(UTC), named)
+    assert (problem in found) if problem and found else found == problem
+
+
+def test_a_backup_of_the_previous_major_is_not_restored() -> None:
+    """The stanza stays healthy after its upgrade, and the new server would find the
+    old data only once the old server is stopped."""
+    [stanza] = json.loads(_repository(False, database=1, current=2))
+    now = datetime.now(UTC)
+    assert "major version" in (restore_problem(stanza, None, now) or "")
+    assert restore_problem(stanza, None, now, "backup-1") is None
+
+
+def test_the_size_is_that_of_the_backup_restored() -> None:
+    [stanza] = json.loads(_repository(False, False))
+    stanza["backup"][0]["info"]["size"] = 7
+    assert restore_size(stanza, None, "") == 1024**3
+    assert restore_size(stanza, _day(1.5), "") == 7
+    assert restore_size(stanza, None, "backup-1") == 7
 
 
 def test_a_restore_refuses_an_open_gap(tmp_path: Path) -> None:
@@ -1140,12 +1307,14 @@ case "$1 $2" in
     case "$*" in
       *repo-ls*) echo '{"00000002.history":{"time":4102444800}}' ;;
       *repo-get*) printf '1\\t0/1\\tbefore 2026-10-30 12:00:00+00\\n' ;;
-      *--output=json*) echo '[{"archive": [{"id": "18-1"}]}]' ;;
+      *--output=json*) echo "$DRILL_INFO" ;;
+      *" df "*) printf 'Filesystem 1024-blocks Used Available\\nx 1 1 %s\\n' "$FREE_KIB" ;;
     esac
     ;;
 esac
 exit 0
 """
+DRILL_INFO = json.dumps([{**json.loads(CLEAN)[0], "archive": [{"id": "18-1"}]}])
 EXPIRE_WARNING = "WARN: an expire is running in the sidecar"
 EXPIRE_IN_FAILURE = "an expire ran during this drill"
 
@@ -1158,6 +1327,8 @@ def _drill(
     drill_status: int = 0,
     live: str = "",
     gap_open: int = 1,
+    info: str = DRILL_INFO,
+    free_gib: int = 100,
 ) -> subprocess.CompletedProcess:
     """The real outer script, with docker answering for the sidecar and the drill."""
     stub = tmp_path / "docker"
@@ -1183,6 +1354,8 @@ def _drill(
             "EXPIRE_AT_END": str(expire_at_end),
             "DRILL_STATUS": str(drill_status),
             "GAP_OPEN": str(gap_open),
+            "DRILL_INFO": info,
+            "FREE_KIB": str(free_gib * 1024**2),
         },
         capture_output=True,
         text=True,
@@ -1312,6 +1485,37 @@ def test_a_drill_on_a_named_timeline_skips_the_fork_check(tmp_path: Path) -> Non
     assert not any("repo-ls" in call for call in runs)
     drill = next(call for call in runs if "--name" in call)
     assert "-e RESTORE_TIMELINE=1" in drill
+
+
+def _drill_container(tmp_path: Path) -> list[str]:
+    return [call for call in _lines(tmp_path / "drill.runs") if "--name" in call]
+
+
+# 1 GiB of data, a quarter more and 4 GiB.
+@pytest.mark.parametrize("free_gib, runs", [(5, False), (6, True)])
+def test_the_drill_leaves_the_live_server_its_disk(
+    tmp_path: Path, free_gib: int, runs: bool
+) -> None:
+    result = _drill(tmp_path, free_gib=free_gib)
+    assert (result.returncode == 0) is runs
+    assert ("not enough free disk" in result.stderr) is not runs
+    assert bool(_drill_container(tmp_path)) is runs
+
+
+def test_the_drill_refuses_a_damaged_backup(tmp_path: Path) -> None:
+    result = _drill(tmp_path, info=DAMAGED_NEWEST)
+    assert result.returncode == 1
+    assert "backup=backup-1" in result.stderr
+    assert not _drill_container(tmp_path)
+
+
+def test_the_drill_proves_the_backup_named(tmp_path: Path) -> None:
+    result = _drill(tmp_path, "--backup", "backup-1", info=DAMAGED_NEWEST)
+    assert result.returncode == 0, result.stderr
+    [drill] = _drill_container(tmp_path)
+    assert "-e RESTORE_BACKUP=backup-1 " in drill
+    inner = VERIFY_SCRIPTS[1].read_text()
+    assert '"--set=$RESTORE_BACKUP" --no-checksum-page-error' in inner
 
 
 def test_the_drill_checks_the_repository_by_the_text_of_verify() -> None:

@@ -7,9 +7,11 @@ from scripts.ops.check_env import (
     SECRET_KEY_PATTERN,
     collect_backup_problems,
     collect_problems,
+    collect_quoting_problems,
     main,
     parse_env,
     parse_raw_env,
+    parse_value,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -114,14 +116,50 @@ def test_a_blank_password_is_reported(key: str) -> None:
     ]
 
 
+@pytest.mark.parametrize("key", ["REDIS_PASSWORD", "SENTRY_DSN"])
+@pytest.mark.parametrize("raw", [" # note", "# note", "\t# note"])
+def test_a_comment_in_place_of_a_value_is_reported(key: str, raw: str) -> None:
+    """compose hands the container the comment, so a required password would pass
+    the blank check while being a published line of text."""
+    assert collect_quoting_problems({key: raw}) == [
+        f"{key} has a comment where its value goes, and compose reads it as the "
+        "value: move it to a line of its own, or quote a value that starts with #"
+    ]
+
+
+@pytest.mark.parametrize("escape", ["a", "b", "f", "n", "r", "t", "v", "0101"])
+def test_an_escape_compose_turns_into_another_character_is_reported(
+    escape: str,
+) -> None:
+    [problem] = collect_quoting_problems({"REDIS_PASSWORD": f'"s3cr\\{escape}t"'})
+
+    assert problem.startswith("REDIS_PASSWORD holds a backslash escape")
+    assert "s3cr" not in problem
+
+
+@pytest.mark.parametrize(
+    "raw", [r"'a\nb'", r"a\nb", r'"a\\nb"', r'"a\x41b"', '"a\\"b"', "'# x'"]
+)
+def test_a_backslash_compose_keeps_is_allowed(raw: str) -> None:
+    assert collect_quoting_problems({"KEY": raw}) == []
+
+
 @pytest.mark.parametrize(
     "value",
     [
+        "http://user@localhost",
+        "http://user:pw@127.0.0.1:3000",
+        "http://[::]:3000",
+        "http://app.localhost",
+        r'["http:\/\/localhost"]',
         '["http://localhost:3000"]',
         '["https://app.example.com", "http://127.0.0.1:3000"]',
         "https://app.example.com,http://localhost:3000",
         "https://app.example.com;http://LOCALHOST",
         r"[\"http://localhost:3000\"]",
+        "http://[::1]:3000",
+        '["http://[::1]:3000"]',
+        "http://localhost.",
     ],
 )
 def test_a_localhost_cors_origin_is_reported(value: str) -> None:
@@ -134,7 +172,16 @@ def test_a_localhost_cors_origin_is_reported(value: str) -> None:
     assert problem.startswith("CORS_ALLOWED_ORIGINS names localhost")
 
 
-@pytest.mark.parametrize("value", ["", "[]", '["https://localhost.example.com"]'])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "[]",
+        '["https://localhost.example.com"]',
+        "http://localhost.evil.com",
+        "http://localhost@evil.com",
+    ],
+)
 def test_other_cors_origins_are_allowed(value: str) -> None:
     actual = _deployable_env() | {"CORS_ALLOWED_ORIGINS": value}
 
@@ -170,6 +217,11 @@ def test_sentry_without_a_dsn_is_reported(
         ('"pa$word1"', True),
         ("pa${word}1", True),
         ("pa$$word", True),
+        ("pa$$1", True),
+        (r"pa\$word1", True),
+        (r'"pa\$word1"', False),
+        (r'"pa\\$word1"', True),
+        (r"'pa\'$word1'", False),
         ("x'pa$word1'", True),
         ("'pa$word1'", False),
         ("'pa$word1' # note", False),
@@ -200,6 +252,42 @@ def test_a_dollar_compose_expands_is_reported(
     output = capsys.readouterr().out
     assert ("REDIS_PASSWORD holds a $" in output) is expanded
     assert "word" not in output
+
+
+@pytest.mark.parametrize(
+    "raw", ["'hidden", '"hidden', '"hidden$', r"'hidden\'", "'hid' 'den'", '"hid" $den']
+)
+def test_a_value_compose_cannot_read_is_reported_without_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    raw: str,
+) -> None:
+    """compose refuses the file and prints the value, into the log of the deploy."""
+    (tmp_path / ".env.example").write_text("REDIS_PASSWORD=\n")
+    (tmp_path / ".env").write_text(f"REDIS_PASSWORD={raw}\n")
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(SystemExit):
+        main([])
+
+    output = capsys.readouterr().out
+    assert "REDIS_PASSWORD has an unclosed quote" in output
+    assert "hid" not in output
+
+
+@pytest.mark.parametrize(
+    ("raw", "value"),
+    [
+        (r"'it\'s$x'", "it's$x"),
+        (r"'a\$b\\'", r"a\$b\\"),
+        (r'"pa\$word"', "pa$word"),
+        (r'"q\"r\\"', 'q"r\\'),
+        ('"a"  # note', "a"),
+    ],
+)
+def test_a_quoted_value_is_read_as_compose_reads_it(raw: str, value: str) -> None:
+    assert parse_value(raw) == value
 
 
 def test_debug_enabled_is_reported() -> None:
@@ -457,8 +545,11 @@ def test_parse_env_reads_quotes_comments_and_embedded_equals(tmp_path: Path) -> 
         ("PASSWORD=abc#def", "abc#def"),
         ('QUOTED="a # b" # note', "a # b"),
         ("SINGLE='a # b' # note", "a # b"),
-        ('ESCAPED="say \\"hi\\"" # note', 'say \\"hi\\"'),
-        ("EMPTY= # nothing", ""),
+        ('ESCAPED="say \\"hi\\"" # note', 'say "hi"'),
+        ("COMMENT= # nothing", "# nothing"),
+        ("COMMENT=# nothing", "# nothing"),
+        ("COMMENT=  # nothing # more", "# nothing"),
+        ("EMPTY=   ", ""),
     ],
 )
 def test_parse_env_strips_inline_comments_the_way_compose_does(
@@ -697,9 +788,13 @@ def test_a_backup_secret_equal_to_an_edited_example_is_refused(key: str) -> None
         "PGBACKREST_REPO1_S3_BUCKET",
         "PGBACKREST_REPO1_S3_ENDPOINT",
         "PGBACKREST_REPO1_S3_REGION",
+        "BACKUP_HEARTBEAT_URL",
+        "BACKUP_ARCHIVE_HEARTBEAT_URL",
+        "BACKUP_EXPIRE_HEARTBEAT_URL",
     ],
 )
-def test_backup_on_requires_bucket_endpoint_and_region(key: str) -> None:
+def test_backup_on_requires_a_repository_and_someone_to_tell(key: str) -> None:
+    """Without a heartbeat a backup that stopped is found out on the day of the loss."""
     actual = {**_deployable_backup_env(), key: ""}
 
     assert collect_backup_problems(BACKUP_EXAMPLE, actual) == [
@@ -815,17 +910,6 @@ def test_backup_off_allows_an_empty_queue_limit() -> None:
     }
 
     assert collect_problems(example, actual) == []
-
-
-def test_backup_on_accepts_empty_heartbeat_urls() -> None:
-    actual = {
-        **_deployable_backup_env(),
-        "BACKUP_HEARTBEAT_URL": "",
-        "BACKUP_ARCHIVE_HEARTBEAT_URL": "",
-        "BACKUP_EXPIRE_HEARTBEAT_URL": "",
-    }
-
-    assert collect_backup_problems(BACKUP_EXAMPLE, actual) == []
 
 
 def test_backup_secrets_never_appear_in_the_shared_example() -> None:

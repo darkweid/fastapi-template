@@ -115,7 +115,8 @@ jobs:
     # after a skipped one.
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.gate.outputs.deploy == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The 15 minutes this may wait for a deploy started by hand, and 30 to work.
+    timeout-minutes: 45
     # Never cancelled and never parallel within one environment: two merges must
     # not run two migrations against the same database at once. Environments are
     # separate machines with separate databases, so they queue independently.

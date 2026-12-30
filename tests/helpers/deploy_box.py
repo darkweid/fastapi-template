@@ -35,6 +35,17 @@ while True:
             sys.exit(1)
         time.sleep(0.05)
 """
+# macOS has no /proc and another stat(1). This one asks the kernel the same question.
+STAT = """
+import os, sys
+path = sys.argv[-1]
+fd = path.removeprefix("/proc/self/fd/")
+try:
+    found = os.stat(path if fd == path else int(fd))
+except (OSError, ValueError):
+    sys.exit(1)
+print(f"{found.st_dev}:{found.st_ino}")
+"""
 
 
 def deployable_env() -> str:
@@ -70,15 +81,20 @@ class DeployBox:
         if shutil.which("flock") is None:
             (root / "flock.py").write_text(FLOCK)
             self.stub("flock", python=root / "flock.py")
+        if not Path("/proc/self/fd").exists():
+            (root / "stat.py").write_text(STAT)
+            self.stub("stat", python=root / "stat.py")
         self.write(
             {
                 "containers": [],
                 "tags": {},
                 "registry": {},
                 "next_build": "",
+                "builds": 0,
                 "old": [],
                 "health": {},
                 "starts": {},
+                "outdated": [],
                 "revision": "",
                 "head": "rev1",
                 "migration_ok": True,
@@ -104,10 +120,18 @@ class DeployBox:
 
     def continue_from(self, other: DeployBox) -> None:
         shutil.copy(other.state_file, self.state_file)
-        shutil.copytree(
-            other.state_file.parent / "nginx-upstream",
-            self.state_file.parent / "nginx-upstream",
-        )
+        for volume in ("nginx-upstream", "postgres-data"):
+            shutil.copytree(
+                other.state_file.parent / volume, self.state_file.parent / volume
+            )
+
+    def make_cluster(self) -> None:
+        """An initialised PGDATA, where this checkout's compose file puts it."""
+        compose = (self.root / "infra/docker-compose.yml").read_text()
+        [pgdata] = re.findall(r"PGDATA: /var/lib/postgresql/(\S+)", compose)
+        version = self.state_file.parent / "postgres-data" / pgdata / "PG_VERSION"
+        version.parent.mkdir(parents=True, exist_ok=True)
+        version.touch()
 
     def set_env(self, key: str, value: str) -> None:
         env = (self.root / ".env").read_text()

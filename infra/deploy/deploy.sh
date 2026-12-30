@@ -26,12 +26,20 @@ if [ -z "${DEPLOY_LOCK_FD:-}" ]; then
   exec 9<"$REPO_ROOT"
   DEPLOY_LOCK_FD=9
 fi
+file_identity() { stat -L -c '%d:%i' "$1"; }
+if [ "$(file_identity "/proc/self/fd/$DEPLOY_LOCK_FD" 2>/dev/null)" != "$(file_identity "$REPO_ROOT")" ]; then
+  echo "[deploy] DEPLOY_LOCK_FD=${DEPLOY_LOCK_FD} is not the lock of this checkout; unset it"
+  exit 1
+fi
 if ! flock -n "$DEPLOY_LOCK_FD"; then
   echo "[deploy] another deploy is running on this box; run this one again once it is done"
   exit 1
 fi
 
 BUILD="${BUILD:-1}"
+# An attestation records when the build ran. With one, a rebuild that changed nothing
+# has a new image id, while compose keeps the containers of the old one.
+export BUILDX_NO_DEFAULT_ATTESTATIONS=1
 APP_IMAGE_WAS_GIVEN="${APP_IMAGE:+yes}"
 LOCAL_IMAGE=template-app-image
 # Consumed by infra/docker-compose.yml for app, worker, scheduler and the builder.
@@ -49,6 +57,7 @@ fi
 # Completed with the box's resource profile once .env has passed check_env
 # (below); nothing runs compose before that.
 COMPOSE=(docker compose --env-file .env -f infra/docker-compose.yml)
+PROJECT="$(sed -n 's/^name: //p' infra/docker-compose.yml)"
 RESOURCE_PROFILE_PATTERN='^[a-z0-9][a-z0-9_-]*$'
 
 # A new app container gets this long to turn healthy before it is removed. The
@@ -102,16 +111,20 @@ route_app_to() {
 # The workers a reload retires keep the requests they already accepted, a body
 # still uploading among them, and forward those to the upstream they were
 # started with. The old app has to stay up until they are gone.
+#
+# Only an answer counts: a check that failed says nothing about them.
 wait_for_retired_nginx_workers() {
-  nginx_is_running || return 0
-  local deadline=$((SECONDS + NGINX_DRAIN_TIMEOUT_SECONDS))
+  local deadline=$((SECONDS + NGINX_DRAIN_TIMEOUT_SECONDS)) nginx
+  if nginx="$("${COMPOSE[@]}" ps -q nginx)" && [ -z "$nginx" ]; then
+    return 0
+  fi
   # `nginx -s reload` returns once the master is signalled, before it retires
   # anything.
   sleep 1
-  while "${COMPOSE[@]}" exec -T nginx sh -c \
-    'grep -qs "^nginx: worker process is shutting down" /proc/[0-9]*/cmdline'; do
+  until [ "$("${COMPOSE[@]}" exec -T nginx sh -c \
+    'grep -qs "^nginx: worker process is shutting down" /proc/[0-9]*/cmdline || echo drained')" = "drained" ]; do
     if [ "$SECONDS" -ge "$deadline" ]; then
-      echo "[deploy] nginx workers retired ${NGINX_DRAIN_TIMEOUT_SECONDS}s ago still hold connections; stopping the old app anyway"
+      echo "[deploy] nginx workers retired ${NGINX_DRAIN_TIMEOUT_SECONDS}s ago may still hold connections; stopping the old app anyway"
       return 0
     fi
     sleep 1
@@ -153,10 +166,11 @@ container_names() {
 # The containers of a service. `ps -a` also lists the one-off ones an operator started
 # with `compose run`, which are not part of the stack.
 service_ids() {
-  local ids id
+  local ids id one_off
   ids="$("${COMPOSE[@]}" ps -a -q "$1")" || return 1
   for id in $ids; do
-    if [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.oneoff"}}' "$id")" = "False" ]; then
+    one_off="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.oneoff"}}' "$id")" || return 1
+    if [ "$one_off" = "False" ]; then
       echo "$id"
     fi
   done
@@ -166,10 +180,11 @@ service_ids() {
 # only ones nginx may be pinned to. A deploy interrupted mid-roll can leave a
 # second container behind that is still starting, unhealthy or crash-looping.
 healthy_app_ids() {
-  local ids id
+  local ids id state
   ids="$(service_ids app)" || return 1
   for id in $ids; do
-    if [ "$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")" = "running healthy" ]; then
+    state="$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")" || return 1
+    if [ "$state" = "running healthy" ]; then
       echo "$id"
     fi
   done
@@ -189,12 +204,13 @@ pinned_app_names() {
 # the new container, and the old one it no longer routes to must not come back
 # - otherwise every healthy one.
 serving_app_ids() {
-  local healthy pinned id serving=""
+  local healthy pinned id name serving=""
   healthy="$(healthy_app_ids)" || return 1
   pinned="$(pinned_app_names)"
   if [ -n "$pinned" ]; then
     for id in $healthy; do
-      if printf '%s\n' "$pinned" | grep -qxF "$(container_names "$id")"; then
+      name="$(container_names "$id")" || return 1
+      if printf '%s\n' "$pinned" | grep -qxF "$name"; then
         serving="${serving}${id}"$'\n'
       fi
     done
@@ -269,8 +285,13 @@ roll_app() {
     return 1
   fi
 
+  if ! all_ids="$(service_ids app)"; then
+    echo "[deploy] the new app container could not be found"
+    discard_new_app "$old_ids"
+    return 1
+  fi
   new_id=""
-  for id in $(service_ids app); do
+  for id in $all_ids; do
     printf '%s\n' "$old_ids" | grep -qxF "$id" || new_id="$id"
   done
   if [ -z "$new_id" ]; then
@@ -307,20 +328,30 @@ roll_app() {
 # Removes every app container the roll started, the ones given excepted. nginx
 # goes back to those first, and the workers that reload retires finish, since a
 # failure after the cutover reload leaves nginx routing to the new container.
-# Best effort: it runs on a path that already failed.
+# It runs on a path that already failed: when it cannot finish, nginx stays on the
+# containers it names, and the next deploy removes the rest.
 discard_new_app() {
-  local keep="$1" id
+  local keep="$1" ids id left=""
   if [ -n "$keep" ]; then
     # shellcheck disable=SC2046,SC2086  # container ids and names, one word each
-    route_app_to $(container_names $keep) || true
-    wait_for_retired_nginx_workers || true
+    if ! route_app_to $(container_names $keep); then
+      echo "[deploy] nginx could not be moved back; the new app container stays until the next deploy"
+      return 0
+    fi
+    wait_for_retired_nginx_workers
   fi
-  for id in $(service_ids app); do
+  ids="$(service_ids app)" || left=yes
+  for id in $ids; do
     if ! printf '%s\n' "$keep" | grep -qxF "$id"; then
       docker stop "$id" >/dev/null 2>&1 || true
-      docker rm -f "$id" >/dev/null || true
+      docker rm -f "$id" >/dev/null || left=yes
     fi
   done
+  # The service name would reach the one that is left.
+  if [ -n "$keep" ] && [ -n "$left" ]; then
+    echo "[deploy] the new app container could not be removed; nginx stays on the previous one"
+    return 0
+  fi
   route_app_to app || true
 }
 
@@ -328,7 +359,7 @@ discard_new_app() {
 stack_runs() {
   local image="$1" service ids id
   for service in app worker scheduler; do
-    ids="$(service_ids "$service")"
+    ids="$(service_ids "$service")" || return 1
     [ -n "$ids" ] || return 1
     for id in $ids; do
       [ "$(docker inspect -f '{{.Image}}' "$id")" = "$image" ] || return 1
@@ -375,14 +406,56 @@ database_revision() {
   ' 2>/dev/null || true
 }
 
+# compose does not look into a mounted file, and `git checkout` replaced this one: a
+# running container still holds the previous one.
+redis_runs_shipped_conf() {
+  "${COMPOSE[@]}" exec -T redis cat /etc/redis/redis.conf | cmp -s - infra/redis.conf
+}
+
+# Starts a second Redis on the shipped file, with the command of the service but an
+# empty volume in place of its data. compose publishes no port for it and gives it no
+# service name, so nothing talks to it.
+redis_conf_starts() {
+  local result=0
+  REDIS_TRIAL="${PROJECT}-redis-trial"
+  if ! "${COMPOSE[@]}" run -d --no-deps --name "$REDIS_TRIAL" -v /data redis >/dev/null \
+    || ! wait_until_healthy "$REDIS_TRIAL" "$REDIS_TRIAL"; then
+    result=1
+    # Redis quotes the setting it refuses, and the password is one.
+    docker logs --tail 20 "$REDIS_TRIAL" 2>&1 | grep -v requirepass || true
+  fi
+  remove_redis_trial
+  return "$result"
+}
+
+remove_redis_trial() {
+  if [ -n "$REDIS_TRIAL" ]; then
+    remove_redis_container "$REDIS_TRIAL"
+    REDIS_TRIAL=""
+  fi
+}
+
+# No such container is not a failure.
+remove_redis_container() {
+  local output
+  if ! output="$(docker rm -f -v "$1" 2>&1)"; then
+    case "$output" in
+      *"No such container"*) ;;
+      *) echo "[deploy] could not remove the container $1: ${output}" ;;
+    esac
+  fi
+}
+
 # What a deploy leaves behind, printed on every exit, a failed step's included.
 report_state() {
   local service id images="" image revision
   echo "[deploy] state:"
-  for service in app worker scheduler; do
+  for service in app worker scheduler redis; do
     for id in $(service_ids "$service"); do
-      image="$(docker inspect -f '{{.Image}}' "$id")"
-      images="${images}${image}"$'\n'
+      if [ "$service" != "redis" ]; then
+        image="$(docker inspect -f '{{.Image}}' "$id")"
+        images="${images}${image}"$'\n'
+      fi
       echo "[deploy]   $(container_names "$id"): $(docker inspect -f '{{.Config.Image}} ({{.Image}}), {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
     done
   done
@@ -395,12 +468,15 @@ report_state() {
   else
     echo "[deploy]   database: revision ${revision:-unknown}, was ${REVISION_BEFORE} before this deploy; migrations are not rolled back"
   fi
+  if [ "$BACKUP_ENABLED" != "true" ]; then
+    echo "[deploy]   BACKUPS ARE OFF: losing this box loses the database (BACKUP_ENABLED in .env, docs/readme/backups.md)"
+  fi
 }
 
 # Every BUILD=0 deploy leaves a tagged sha- image behind, so the disk grows until a
 # pull fails. Only this application's images: the box may hold those of others.
 prune_images() {
-  local ref project
+  local ref
   for ref in $(docker image ls --filter "reference=${APP_IMAGE%:*}" --filter "until=168h" --format '{{.Repository}}:{{.Tag}}'); do
     case "$ref" in
       "$APP_IMAGE" | "$LAST_GOOD_IMAGE" | *:"<none>") ;;
@@ -409,8 +485,7 @@ prune_images() {
     esac
   done
   # What a rebuild on the box left without a tag.
-  project="$(sed -n 's/^name: //p' infra/docker-compose.yml)"
-  docker image prune -f --filter "until=168h" --filter "label=com.docker.compose.project=${project}" || return 1
+  docker image prune -f --filter "until=168h" --filter "label=com.docker.compose.project=${PROJECT}" || return 1
   docker builder prune -f --filter "until=168h"
 }
 
@@ -456,7 +531,8 @@ echo "[deploy] testing the nginx configuration"
 "${COMPOSE[@]}" run --rm --no-deps nginx nginx -t
 
 REVISION_BEFORE=""
-trap 'report_state || true' EXIT
+REDIS_TRIAL=""
+trap 'remove_redis_trial; report_state || true' EXIT
 
 # Until a deploy has succeeded, the version to go back to is the one serving now. It
 # is tagged before the build, which may take its only tag. Empty on a first deploy.
@@ -481,6 +557,18 @@ fi
 echo "[deploy] building the postgres image"
 "${COMPOSE[@]}" build --pull postgres
 
+# A new major version has a PGDATA of its own. Left empty, it would be initialised here
+# and the app would serve an empty database beside the real one.
+# shellcheck disable=SC2016  # expanded by the shell inside the postgres container
+OTHER_CLUSTERS="$("${COMPOSE[@]}" run --rm --no-deps -T -u postgres postgres sh -c '
+  [ -e "$PGDATA/PG_VERSION" ] || ls /var/lib/postgresql/*/PG_VERSION /var/lib/postgresql/*/*/PG_VERSION 2>/dev/null || true
+')"
+if [ -n "$OTHER_CLUSTERS" ]; then
+  echo "[deploy] this version of PostgreSQL has no data yet, and the volume holds another cluster: ${OTHER_CLUSTERS//$'\n'/ }"
+  echo "[deploy] move the data first: docs/readme/backups.md, A new major version of PostgreSQL"
+  exit 1
+fi
+
 if [ "$BUILD" = "1" ]; then
   echo "[deploy] building ${APP_IMAGE} on the box"
   "${COMPOSE[@]}" build app-builder
@@ -489,11 +577,22 @@ else
   "${COMPOSE[@]}" pull app
 fi
 
+# A killed deploy or a failed removal leaves the trial container behind, and a deploy
+# with an unchanged file tries nothing that would take it away.
+remove_redis_container "${PROJECT}-redis-trial"
+
+# Before `up`, which recreates Redis on the new file as well when its service changed.
+if ! redis_runs_shipped_conf; then
+  echo "[deploy] trying infra/redis.conf in a throwaway container"
+  if ! redis_conf_starts; then
+    echo "[deploy] Redis does not start on infra/redis.conf; the running one was not touched"
+    exit 1
+  fi
+fi
+
 echo "[deploy] starting data services"
 "${COMPOSE[@]}" up -d --wait postgres redis
-# compose does not look into a mounted file, and `git checkout` replaced this one: the
-# running container still holds the previous one.
-if ! "${COMPOSE[@]}" exec -T redis cat /etc/redis/redis.conf | cmp -s - infra/redis.conf; then
+if ! redis_runs_shipped_conf; then
   echo "[deploy] infra/redis.conf changed; recreating redis"
   "${COMPOSE[@]}" up -d --no-deps --force-recreate --wait redis
 fi

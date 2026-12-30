@@ -5,9 +5,11 @@
 # live data volume and never archives, so it is safe on the production box.
 #
 #   scripts/ops/backup_verify.sh [--target "2026-10-30 14:03:00+00"] [--timeline N]
+#                                [--backup LABEL]
 #
-# It first checks every object in the repository (pgbackrest verify). A target past a
-# fork on the newest timeline is refused, as for a live restore (backup_check_fork.sh),
+# It first checks every object in the repository (pgbackrest verify). What a live restore
+# refuses is refused here too: a backup with damaged pages, unless --backup names the one
+# to start from, and a target past a fork on the newest timeline (backup_check_fork.sh),
 # unless --timeline names the branch to follow.
 #
 # Without --target it fails when the last replayed transaction is older than
@@ -36,6 +38,7 @@ cd "$REPO_ROOT"
 
 TARGET=""
 TIMELINE=""
+BACKUP=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --target)
@@ -52,8 +55,13 @@ while [ "$#" -gt 0 ]; do
       [ -n "$TIMELINE" ] || { echo "[verify] --timeline needs a number" >&2; exit 2; }
       shift 2
       ;;
+    --backup)
+      BACKUP="${2:-}"
+      [ -n "$BACKUP" ] || { echo "[verify] --backup needs a label" >&2; exit 2; }
+      shift 2
+      ;;
     *)
-      echo "usage: $0 [--target \"2026-10-30 14:03:00+00\"] [--timeline N]" >&2
+      echo "usage: $0 [--target \"2026-10-30 14:03:00+00\"] [--timeline N] [--backup LABEL]" >&2
       exit 2
       ;;
   esac
@@ -115,15 +123,16 @@ fi
 # Before the container, with the throwaway volume not yet made. No log file: this
 # container has no log directory, and pgBackRest's warning about that would land in the
 # JSON. Errors arrive on stdout too.
+if ! info="$(docker run --rm -u postgres \
+  ${VERIFY_NETWORK:+--network "$VERIFY_NETWORK"} \
+  --env-file "$BACKUP_ENV_FILE" \
+  --entrypoint pgbackrest \
+  "$POSTGRES_IMAGE" --stanza=main --log-level-file=off --output=json info)"; then
+  echo "[verify] FAIL: cannot read the repository: $info" >&2
+  exit 1
+fi
+python3 scripts/ops/backup_info.py check-restore "$TARGET" "$BACKUP" <<< "$info"
 if [ -n "$TARGET" ] && [ -z "$TIMELINE" ]; then
-  if ! info="$(docker run --rm -u postgres \
-    ${VERIFY_NETWORK:+--network "$VERIFY_NETWORK"} \
-    --env-file "$BACKUP_ENV_FILE" \
-    --entrypoint pgbackrest \
-    "$POSTGRES_IMAGE" --stanza=main --log-level-file=off --output=json info)"; then
-    echo "[verify] FAIL: cannot read the repository: $info" >&2
-    exit 1
-  fi
   scripts/ops/backup_check_fork.sh "$TARGET" "$info" docker run --rm -u postgres \
     ${VERIFY_NETWORK:+--network "$VERIFY_NETWORK"} --env-file "$BACKUP_ENV_FILE" \
     --entrypoint pgbackrest "$POSTGRES_IMAGE" --log-level-file=off
@@ -150,6 +159,16 @@ docker volume create "$VOLUME" >/dev/null
 # A fresh volume belongs to root; the restore runs as postgres.
 docker run --rm -u root -v "$VOLUME:/restore" --entrypoint chown "$POSTGRES_IMAGE" postgres:postgres /restore
 
+# The volume shares its disk with the live server. A quarter more than the data for what
+# replay adds, and 4 GiB for the WAL files of both servers.
+size="$(python3 scripts/ops/backup_info.py restore-size "$TARGET" "$BACKUP" <<< "$info")"
+needed_kib=$((size * 5 / 4 / 1024 + 4 * 1024 * 1024))
+free_kib="$(docker run --rm -v "$VOLUME:/restore" --entrypoint df "$POSTGRES_IMAGE" -Pk /restore | awk 'NR == 2 {print $4}')"
+if [ "$free_kib" -lt "$needed_kib" ]; then
+  echo "[verify] FAIL: not enough free disk: the drill needs $((needed_kib / 1024)) MiB, $((free_kib / 1024)) MiB are free. Free some, or run the drill on another box" >&2
+  exit 1
+fi
+
 # Detached, with the script waiting through the `wait` builtin: a signal
 # interrupts that at once and the EXIT trap removes the container. Attached,
 # `docker run` would forward Ctrl-C to bash running as PID 1, which ignores it,
@@ -169,6 +188,7 @@ docker run -d --name "$CONTAINER" \
   -e PGDATABASE="$POSTGRES_DB" \
   -e RESTORE_TARGET="$TARGET" \
   -e RESTORE_TIMELINE="$TIMELINE" \
+  -e RESTORE_BACKUP="$BACKUP" \
   -e LIVE_ARCHIVED_WAL="$LIVE_ARCHIVED_WAL" \
   -e MAX_AGE="$MAX_AGE" \
   -e RECOVERY_TIMEOUT="$RECOVERY_TIMEOUT" \

@@ -8,10 +8,11 @@
 # between two rows, which must return only the first. Last, the live restore of
 # `make backup-restore` onto a fresh volume, as on a replacement box: it must
 # return every row and ship the new timeline's history file to the repository.
-# Before the rows, an S3 outage: the server must not restart, a long session must
+# Before the rows, backups switched off and on again, which the hourly check has to
+# notice, and an S3 outage: the server must not restart, a long session must
 # survive, and archiving must recover when the bucket returns. After the restore,
-# what must fail: a target past a fork, a hole in the WAL, an open gap, a hidden
-# manifest and a damaged object; and an expire under Object Lock, which leaves delete
+# what must fail: a target past a fork, a hole in the WAL, an open gap, a damaged page, a
+# hidden manifest and a damaged object; and an expire under Object Lock, which leaves delete
 # markers over locked versions and a repository the drill still restores.
 # Needs Docker and openssl, no secret and no network beyond the image registries.
 #
@@ -106,6 +107,11 @@ pgbackrest_smoke stanza-create
 "${COMPOSE[@]}" exec -T -u postgres postgres touch /var/lib/postgresql/pgbackrest/state/stanza-ready
 pgbackrest_smoke check
 
+echo "[smoke] an archive with no backup is not a success"
+if "${COMPOSE[@]}" run --rm --no-deps -T backup check-archive; then
+  fail "check-archive passed with no backup in the repository"
+fi
+
 echo "[smoke] full backup from the sidecar-shaped container"
 "${COMPOSE[@]}" run --rm --no-deps -T backup run-backup full
 "${COMPOSE[@]}" run --rm --no-deps -T backup check-archive
@@ -114,6 +120,24 @@ grep -q 'pgbackrest/backup/main/.*/bundle/' "$WORK_DIR/objects" \
   || fail "the full backup left no bundle/ object: bundling is off"
 "${COMPOSE[@]}" run --rm --no-deps -T backup pgrep -V >/dev/null \
   || fail "the image has no pgrep: a drill cannot see a running expire"
+
+echo "[smoke] backups off and on again: the hourly check closes the hole"
+gap_open() {
+  "${COMPOSE[@]}" exec -T -u postgres postgres test -e /var/lib/postgresql/pgbackrest/state/gap-open
+}
+SMOKE_BACKUP_ENABLED=false "${COMPOSE[@]}" up -d --wait postgres
+psql_smoke "CREATE TABLE smoke_off (id int PRIMARY KEY)"
+psql_smoke "SELECT pg_switch_wal()" >/dev/null
+for _ in $(seq 1 30); do
+  gap_open && break
+  sleep 1
+done
+"${COMPOSE[@]}" up -d --wait postgres
+gap_open || fail "the WAL skipped while backups were off left no gap marker"
+"${COMPOSE[@]}" run --rm --no-deps -T backup check-archive
+if gap_open; then
+  fail "check-archive passed with the gap still open"
+fi
 
 # A crash of the cluster, from the postmaster's log. Nothing else prints these; an
 # untracked child that exits 0 is harmless, so that line alone does not count.
@@ -357,6 +381,31 @@ RESTORE_TIMELINE="$(awk 'END {print $1}' <<< "$hole_history")" restore \
   || fail "the restore of the branch below the failed one did not finish"
 [ "$(psql_smoke "SELECT string_agg(id::text, ',' ORDER BY id) FROM smoke_hole")" = "1,2,3,4" ] \
   || fail "the restore of the branch below the failed one did not bring back the rows past the hole"
+
+echo "[smoke] a damaged page fails the backup, the drill and the restore; the clean backup before it brings the page back"
+psql_smoke "CREATE TABLE smoke_damaged AS SELECT repeat('x', 200) AS body FROM generate_series(1, 5000)"
+"${COMPOSE[@]}" run --rm --no-deps -T backup run-backup full
+clean_backup="$(pgbackrest_smoke --output=json info | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["backup"][-1]["label"])')"
+damaged_file="$(psql_smoke "SELECT pg_relation_filepath('smoke_damaged')")"
+"${COMPOSE[@]}" stop postgres
+# shellcheck disable=SC2016  # expanded by the shell inside the container
+"${COMPOSE[@]}" run --rm --no-deps -T -u postgres postgres sh -c \
+  'printf GARBAGE | dd of="$PGDATA/$0" bs=1 seek=$((8192 * 10 + 4000)) conv=notrunc' "$damaged_file"
+"${COMPOSE[@]}" up -d --wait postgres
+if "${COMPOSE[@]}" run --rm --no-deps -T backup run-backup diff 2>&1 | tee "$WORK_DIR/damaged"; then
+  fail "a backup with a damaged page succeeded"
+fi
+grep -q 'holds damaged pages' "$WORK_DIR/damaged" || fail "the backup failed for another reason than the page"
+if verify; then
+  fail "the drill passed over a backup with a damaged page"
+fi
+if restore 2> "$WORK_DIR/refused"; then
+  fail "a restore from a backup with a damaged page was not refused"
+fi
+grep -q "backup=$clean_backup" "$WORK_DIR/refused" || fail "the refusal does not name the clean backup"
+RESTORE_BACKUP="$clean_backup" restore || fail "the restore from the clean backup did not finish"
+[ "$(psql_smoke "SELECT count(*) FROM smoke_damaged")" = "5000" ] \
+  || fail "the restore from the clean backup did not repair the page"
 
 echo "[smoke] a hidden manifest fails the drill"
 "${COMPOSE[@]}" run --rm --no-deps -T backup run-backup full

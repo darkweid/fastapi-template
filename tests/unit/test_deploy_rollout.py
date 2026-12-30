@@ -17,6 +17,8 @@ from tests.helpers.deploy_box import PROJECT_ROOT, REGISTRY, DeployBox
 DEPLOY_SCRIPT = (PROJECT_ROOT / "infra/deploy/deploy.sh").read_text(encoding="utf-8")
 LAST_GOOD = re.findall(r"^LOCAL_IMAGE=(.+)$", DEPLOY_SCRIPT, re.M)[0] + ":last-good"
 WORKER_STEP = "--wait worker scheduler"
+IS_ONE_OFF = "com.docker.compose.oneoff"
+HEALTH = "inspect -f {{.State.Status}} {{if"
 
 
 @pytest.fixture
@@ -95,6 +97,23 @@ def test_a_broken_worker_takes_the_whole_stack_back(
     assert running.state["violations"] == []
 
 
+def test_a_rebuild_that_changes_nothing_is_the_same_version(
+    running: DeployBox,
+) -> None:
+    """compose keeps the worker and the scheduler then. Under a new image id they
+    looked outdated, and the next failed roll recreated a good stack."""
+    running.deploy("v2", build=True)
+    kept = running.ids("worker") + running.ids("scheduler")
+
+    result = running.deploy("v2", build=True)
+
+    assert running.ids("worker") + running.ids("scheduler") == kept
+    assert "do not run the same image" not in result.stdout
+    running.health("v3", "app", "unhealthy")
+    assert running.deploy("v3", build=True).returncode == 1
+    assert running.ids("worker") + running.ids("scheduler") == kept
+
+
 def test_the_first_build_over_an_untagged_version_can_go_back(
     running: DeployBox,
 ) -> None:
@@ -142,6 +161,22 @@ def test_a_failed_app_after_an_interrupted_deploy_goes_back_too(
     assert result.returncode == 1
     assert running.versions() == _all_on("v1")
     assert running.state["violations"] == []
+
+
+def test_a_worker_left_on_another_version_goes_back_with_a_failed_app(
+    running: DeployBox,
+) -> None:
+    """The rollback of v2 brought the app back and failed on the worker."""
+    running.health("v2", "worker", "unhealthy")
+    running.plan("fail", WORKER_STEP, nth=2)
+    running.deploy("v2")
+    assert running.versions()["app"] == ["v1"]
+    assert running.versions()["worker"] == ["v2"]
+    running.health("v3", "app", "unhealthy")
+
+    running.deploy("v3")
+
+    assert running.versions() == _all_on("v1")
 
 
 def test_the_app_goes_back_when_the_worker_cannot(running: DeployBox) -> None:
@@ -208,7 +243,15 @@ def test_a_broken_nginx_configuration_changes_nothing(running: DeployBox) -> Non
         # Read as no healthy container, it would leave nginx on the service name,
         # which reaches the new one before it is healthy.
         ("ps -a -q app", 2),
+        # After the scale-up.
         ("ps -a -q app", 3),
+        (IS_ONE_OFF, 1),
+        (IS_ONE_OFF, 2),
+        (IS_ONE_OFF, 3),
+        (IS_ONE_OFF, 4),
+        (HEALTH, 1),
+        ("inspect -f {{.Name}}", 1),
+        ("inspect -f {{.Name}}", 2),
         ("--scale app=2", 1),
         ("stop c", 1),
     ],
@@ -218,11 +261,41 @@ def test_a_failed_step_of_the_roll_refuses_no_request(
 ) -> None:
     """roll_app runs as a condition, where errexit is off: a step whose status
     nobody reads would go on to stop the serving container."""
+    running.health("v2", "app", "starting", "starting", "starting", "healthy")
     running.plan("fail", step, nth=nth)
 
     result = running.deploy("v2")
 
     assert result.returncode == 1
+    assert running.state["violations"] == []
+
+
+def test_a_new_container_that_cannot_be_removed_gets_no_request(
+    running: DeployBox,
+) -> None:
+    """The service name would reach it too."""
+    running.health("v2", "app", "starting", "unhealthy")
+    running.plan("fail", "stop c")
+    running.plan("fail", "rm -f c")
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 1
+    assert "nginx stays on the previous one" in result.stdout
+    assert running.versions() == _all_on("v1")
+    assert running.state["violations"] == []
+
+
+@pytest.mark.parametrize(("step", "nth"), [("/proc/", 1), ("ps -q nginx", 4)])
+def test_a_failed_look_at_the_old_nginx_workers_is_repeated(
+    running: DeployBox, step: str, nth: int
+) -> None:
+    """Read as no worker left, it stopped the old app under the requests they carry."""
+    running.plan("fail", step, nth=nth)
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 0, result.stdout
     assert running.state["violations"] == []
 
 
@@ -258,6 +331,22 @@ def test_a_retired_version_does_not_come_back_after_an_interruption(
     assert running.state["violations"] == []
 
 
+def test_a_name_that_cannot_be_read_does_not_bring_the_retired_version_back(
+    running: DeployBox,
+) -> None:
+    """Read as not pinned, every healthy container would count as serving."""
+    running.plan("kill", "/proc/")
+    running.deploy("v2")
+    assert len(running.ids("app")) == 2
+    # The second name read is the one of the container nginx is pinned to.
+    running.plan("fail", "inspect -f {{.Name}}", nth=2)
+
+    result = running.deploy("v3")
+
+    assert result.returncode == 1
+    assert running.state["violations"] == []
+
+
 def test_a_one_off_container_is_left_alone(running: DeployBox) -> None:
     """`compose run app ...` belongs to the service, so compose lists it: a script
     someone runs by hand was stopped as a leftover of an interrupted deploy."""
@@ -277,13 +366,79 @@ def test_redis_restarts_only_on_a_changed_configuration(running: DeployBox) -> N
     [redis] = running.ids("redis")
     assert running.deploy("v2").returncode == 0
     assert running.ids("redis") == [redis]
+    assert not [call for call in running.state["calls"] if "run -d" in call]
     with (running.root / "infra/redis.conf").open("a") as conf:
         conf.write("maxclients 500\n")
 
     result = running.deploy("v3")
 
     assert result.returncode == 0, result.stdout
-    assert running.ids("redis") != [redis]
+    [recreated] = running.ids("redis")
+    assert recreated != redis
+
+
+@pytest.mark.parametrize("service_changed", [False, True])
+def test_a_redis_configuration_that_does_not_start_leaves_redis_alone(
+    running: DeployBox, service_changed: bool
+) -> None:
+    """Every session, rate limit and queued task goes through the running one."""
+    [redis] = running.ids("redis")
+    running.set(outdated=["redis"] if service_changed else [])
+    with (running.root / "infra/redis.conf").open("a") as conf:
+        conf.write("no-such-directive yes\n")
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 1
+    assert running.ids("redis") == [redis]
+    assert running.versions() == _all_on("v1")
+    assert "FATAL CONFIG FILE ERROR" in result.stdout
+    assert "the-password" not in result.stdout
+    assert re.search(r"redis-1: redis \(redis\), running healthy", result.stdout)
+
+
+def test_an_interrupted_trial_of_redis_does_not_block_the_next_one(
+    running: DeployBox,
+) -> None:
+    with (running.root / "infra/redis.conf").open("a") as conf:
+        conf.write("maxclients 500\n")
+    running.plan("kill", "run -d")
+    running.deploy("v2")
+    assert len(running.ids("redis")) == 2
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 0, result.stdout
+    assert len(running.ids("redis")) == 1
+
+
+def test_a_leftover_trial_of_redis_goes_with_an_unchanged_configuration(
+    running: DeployBox,
+) -> None:
+    """The next deploy tries nothing then, so nothing else would remove it."""
+    conf = running.root / "infra/redis.conf"
+    shipped = conf.read_text()
+    conf.write_text(f"{shipped}maxclients 500\n")
+    running.plan("kill", "run -d")
+    running.deploy("v2")
+    assert len(running.ids("redis")) == 2
+    conf.write_text(shipped)
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 0, result.stdout
+    assert len(running.ids("redis")) == 1
+
+
+def test_a_leftover_trial_of_redis_that_stays_does_not_fail_the_deploy(
+    running: DeployBox,
+) -> None:
+    running.plan("fail", "redis-trial")
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 0, result.stdout
+    assert "could not remove the container" in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -331,15 +486,29 @@ def test_a_success_prunes_old_versions_of_this_application_only(
     old = f"{REGISTRY}:sha-v0"
     foreign = "ghcr.io/acme/other:sha-v0"
     tags = {**running.state["tags"], old: "v0", foreign: "other"}
-    running.set(tags=tags, old=[old, foreign, f"{REGISTRY}:sha-v2"])
+    running.set(tags=tags, old=[old, foreign, f"{REGISTRY}:sha-v2", LAST_GOOD])
 
     result = running.deploy("v2")
 
     assert result.returncode == 0, result.stdout
     left = running.state["tags"]
     assert old not in left
-    assert {foreign, f"{REGISTRY}:sha-v2", LAST_GOOD} <= left.keys()
+    recent = f"{REGISTRY}:sha-v1"
+    assert {foreign, recent, f"{REGISTRY}:sha-v2", LAST_GOOD} <= left.keys()
     assert running.state["violations"] == []
+
+
+def test_the_good_version_survives_the_prune_of_a_box_that_builds(
+    running: DeployBox,
+) -> None:
+    """There it shares a repository with the builds, and a build that comes from the
+    cache keeps the date of the first one."""
+    running.set(old=[LAST_GOOD])
+
+    result = running.deploy("v2", build=True)
+
+    assert result.returncode == 0, result.stdout
+    assert running.state["tags"][LAST_GOOD] == "v2"
 
 
 def test_a_failed_prune_does_not_fail_a_deploy_that_worked(running: DeployBox) -> None:
@@ -372,6 +541,7 @@ def test_a_stack_left_on_two_versions_is_named(running: DeployBox) -> None:
 
     assert result.returncode == 1
     assert "do not run the same image" in result.stdout
+    assert "THE ROLLBACK IS INCOMPLETE" in result.stdout
 
 
 def test_backups_are_checked_before_the_migrations(box: DeployBox) -> None:
@@ -380,9 +550,7 @@ def test_backups_are_checked_before_the_migrations(box: DeployBox) -> None:
     box.set_env("BACKUP_ENABLED", "on")
     backup_env = (box.root / ".env.backup.example").read_text()
     # One value every required key accepts, the passphrase included.
-    backup_env = re.sub(
-        r"^(PGBACKREST_\w+)=.*$", rf"\1={'a1' * 32}", backup_env, flags=re.M
-    )
+    backup_env = re.sub(r"^(\w+)=.*$", rf"\1={'a1' * 32}", backup_env, flags=re.M)
     (box.root / ".env.backup").write_text(backup_env)
 
     result = box.deploy("v1")
@@ -399,6 +567,33 @@ def test_backups_are_checked_before_the_migrations(box: DeployBox) -> None:
     box.set_env("BACKUP_ENABLED", "false")
     assert box.deploy("v2").returncode == 0
     assert box.ids("backup") == []
+
+
+def test_a_deploy_without_backups_says_so_at_its_end(running: DeployBox) -> None:
+    output = running.deploy("v2").stdout
+
+    assert "BACKUPS ARE OFF" in output[output.index("[deploy] state:") :]
+
+
+def test_a_new_postgres_major_does_not_start_empty(running: DeployBox) -> None:
+    """initdb would run in the new directory, and the app would serve an empty
+    database beside the real one."""
+    compose = running.root / "infra/docker-compose.yml"
+    current = re.findall(r"PGDATA: (/var/lib/postgresql/\d+)/main", compose.read_text())
+    compose.write_text(compose.read_text().replace(current[0], current[0] + "9"))
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 1
+    assert "docs/readme/backups.md" in result.stdout
+    assert current[0] in result.stdout
+    assert running.versions() == _all_on("v1")
+    assert running.state["revision"] == "rev1"
+    assert running.state["violations"] == []
+
+    # The upgrade has made the new cluster; the old one stays beside it.
+    running.make_cluster()
+    assert running.deploy("v2").returncode == 0
 
 
 # The lock
@@ -476,10 +671,14 @@ def test_a_second_manual_deploy_is_refused(running: DeployBox) -> None:
 
 def test_a_deploy_does_not_trust_a_lock_nobody_holds(running: DeployBox) -> None:
     """DEPLOY_LOCK_FD left in someone's shell must not switch the lock off."""
-    result = running.run(MANUAL_DEPLOY, DEPLOY_LOCK_FD="9")
+    # 0 is open and can be locked, 9 is closed.
+    for descriptor in ("0", "9", "none"):
+        result = running.run(MANUAL_DEPLOY, DEPLOY_LOCK_FD=descriptor)
 
-    assert result.returncode == 1
-    assert running.state["calls"] == []
+        assert result.returncode == 1
+        assert f"DEPLOY_LOCK_FD={descriptor} is not the lock" in result.stdout
+        assert REFUSAL not in result.stdout
+        assert running.state["calls"] == []
 
 
 def test_cd_waits_for_a_manual_deploy_before_it_moves_the_checkout(

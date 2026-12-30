@@ -6,11 +6,15 @@ way Docker and compose would.
 An image whose last tag moves away is gone at once, as in the containerd image store
 of Docker 29. A command it does not know, a request nobody could have answered and
 a container stopped under nginx land in `violations`.
+
+An image id is the version it holds. A build with attestations adds the number of the
+build, since those record its time; compose compares only what the image holds.
 """
 
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -18,9 +22,11 @@ from typing import Any
 
 STATE_FILE = Path(os.environ["FAKE_DOCKER_STATE"])
 UPSTREAM_DIR = STATE_FILE.parent / "nginx-upstream"
+POSTGRES_DIR = STATE_FILE.parent / "postgres-data"
 PROJECT = "shop"
 RUNS_APP_IMAGE = ("app", "worker", "scheduler")
 APP_PORT = "8001"
+REFUSED_BY_REDIS = "no-such-directive"
 STANZA_READY = "touch /var/lib/postgresql/pgbackrest/state/stanza-ready"
 
 state: dict[str, Any] = json.loads(STATE_FILE.read_text())
@@ -57,6 +63,10 @@ def image_id(ref: str) -> str:
     raise Failed(f"No such image: {ref}")
 
 
+def version(image: str) -> str:
+    return image.split("@")[0]
+
+
 def health(c: dict[str, Any], final: bool = False) -> str:
     """One healthcheck result per look, the last one forever."""
     script = c["health"]
@@ -65,7 +75,7 @@ def health(c: dict[str, Any], final: bool = False) -> str:
     return str(script.pop(0) if len(script) > 1 else script[0])
 
 
-def create(service: str) -> None:
+def create(service: str, name: str = "") -> None:
     ref = os.environ["APP_IMAGE"] if service in RUNS_APP_IMAGE else service
     image = image_id(ref) if service in RUNS_APP_IMAGE else service
     if service in RUNS_APP_IMAGE and state["revision"] != state["head"]:
@@ -73,23 +83,38 @@ def create(service: str) -> None:
     numbers = {c["name"].rsplit("-", 1)[1] for c in containers(service)}
     number = next(str(n) for n in range(1, 10) if str(n) not in numbers)
     state["created"] += 1
+    conf = Path("infra/redis.conf").read_text()
+    crashes = service == "redis" and REFUSED_BY_REDIS in conf
     state["containers"].append(
         {
             "id": f"c{state['created']}",
-            "name": f"{PROJECT}-{service}-{number}",
+            "name": name or f"{PROJECT}-{service}-{number}",
             "service": service,
             "ref": ref,
             "image": image,
-            "status": state["starts"].get(service, "running"),
-            "health": list(state["health"].get(f"{image}/{service}", ["healthy"])),
-            "one_off": False,
-            "redis_conf": Path("infra/redis.conf").read_text(),
+            "status": (
+                "exited" if crashes else state["starts"].get(service, "running")
+            ),
+            "health": list(
+                state["health"].get(f"{version(image)}/{service}", ["healthy"])
+            ),
+            "one_off": bool(name),
+            "redis_conf": conf,
         }
     )
     if service == "nginx":
         start_nginx()
+    elif service == "postgres":
+        (pgdata() / "PG_VERSION").parent.mkdir(parents=True, exist_ok=True)
+        (pgdata() / "PG_VERSION").touch()
     elif service == "backup":
         state["backup"].append("sidecar")
+
+
+def pgdata() -> Path:
+    compose_file = Path("infra/docker-compose.yml").read_text()
+    [path] = re.findall(r"PGDATA: /var/lib/postgresql/(\S+)", compose_file)
+    return POSTGRES_DIR / path
 
 
 def start_nginx() -> None:
@@ -152,7 +177,11 @@ def compose(argv: list[str]) -> None:
                     remove(c)
     elif command == "build":
         if names == ["app-builder"]:
-            state["tags"][os.environ["APP_IMAGE"]] = state["next_build"]
+            built = state["next_build"]
+            if os.environ.get("BUILDX_NO_DEFAULT_ATTESTATIONS") != "1":
+                state["builds"] += 1
+                built = f"{built}@{state['builds']}"
+            state["tags"][os.environ["APP_IMAGE"]] = built
     elif command == "pull":
         ref = os.environ["APP_IMAGE"]
         if ref not in state["registry"]:
@@ -178,6 +207,19 @@ def run_one_off(args: list[str]) -> None:
             raise Failed("alembic: migration failed")
         state["revision"] = state["head"]
         state["backup"].append("migrations")
+    elif args[:2] == ["-d", "--name"] and args[3:] == ["-v", "/data", "redis"]:
+        create("redis", name=args[2])
+    elif args[:-1] == ["-T", "-u", "postgres", "postgres", "sh", "-c"]:
+        POSTGRES_DIR.mkdir(exist_ok=True)
+        script = args[-1].replace("/var/lib/postgresql", str(POSTGRES_DIR))
+        found = subprocess.run(
+            ["/bin/sh", "-c", script],
+            check=True,
+            env={**os.environ, "PGDATA": str(pgdata())},
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        print(found.stdout.replace(str(POSTGRES_DIR), "/var/lib/postgresql"), end="")
     else:
         raise NotImplementedError
 
@@ -194,8 +236,13 @@ def up(args: list[str]) -> None:
             services.append(arg)
     for service in services:
         for c in containers(service):
-            outdated = service in RUNS_APP_IMAGE and (
-                c["ref"] != os.environ["APP_IMAGE"] or c["image"] != image_id(c["ref"])
+            outdated = (
+                service in state["outdated"]
+                or service in RUNS_APP_IMAGE
+                and (
+                    c["ref"] != os.environ["APP_IMAGE"]
+                    or version(c["image"]) != version(image_id(c["ref"]))
+                )
             )
             if "--force-recreate" in args or (outdated and "--no-recreate" not in args):
                 remove(c)
@@ -206,7 +253,7 @@ def up(args: list[str]) -> None:
             c["name"]
             for service in services
             for c in containers(service)
-            if health(c, final=True) != "healthy"
+            if c["status"] != "running" or health(c, final=True) != "healthy"
         ]
         if bad:
             raise Failed(f"container {bad[0]} is unhealthy")
@@ -223,6 +270,8 @@ def execute(args: list[str]) -> None:
     if service == "redis" and line == "cat /etc/redis/redis.conf":
         sys.stdout.write(running[0]["redis_conf"])
     elif line == "nginx -s reload":
+        if not all(routed_names() or [""]):
+            raise Failed("nginx: [emerg] no servers are inside upstream")
         state["retired"].append({"names": resolve(state["routing"]), "looks": 2})
         state["routing"] = routed_names()
     elif service == "nginx" and "/proc/" in line:
@@ -230,7 +279,7 @@ def execute(args: list[str]) -> None:
             retired["looks"] -= 1
         state["retired"] = [r for r in state["retired"] if r["looks"] > 0]
         if not state["retired"]:
-            raise Failed("")
+            print("drained")
     elif service == "nginx" and args[:2] == ["sh", "-c"]:
         recorded = routed_names("applied")
         in_nginx(*args[2:])
@@ -303,14 +352,18 @@ def image(args: list[str]) -> None:
     elif command == "ls":
         filters = [args[i + 1] for i, a in enumerate(args) if a == "--filter"]
         [reference] = [f[10:] for f in filters if f.startswith("reference=")]
+        by_age = "until=168h" in filters
         for tag in state["tags"]:
-            if tag.rsplit(":", 1)[0] == reference and tag in state["old"]:
+            matches = tag.rsplit(":", 1)[0] == reference
+            if matches and (tag in state["old"] or not by_age):
                 print(tag)
     elif command == "rm":
         for tag in args:
             del state["tags"][tag]
     elif command == "prune":
-        if not any(a.startswith("label=com.docker.compose.project=") for a in args):
+        compose_file = Path("infra/docker-compose.yml").read_text()
+        [project] = re.findall(r"^name: (\S+)$", compose_file, re.M)
+        if f"label=com.docker.compose.project={project}" not in args:
             violation("pruned the images of other projects")
     else:
         raise NotImplementedError
@@ -334,7 +387,10 @@ def docker(argv: list[str]) -> None:
     elif command == "image":
         image(args)
     elif command == "logs":
-        print("app log line")
+        if by_id(args[-1])["service"] == "redis":
+            print("*** FATAL CONFIG FILE ERROR ***\n>>> 'requirepass the-password'")
+        else:
+            print("app log line")
     elif command in ("builder", "login", "logout"):
         pass
     else:
