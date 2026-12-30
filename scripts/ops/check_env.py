@@ -122,11 +122,10 @@ BACKUP_CIPHER_PASS_PATTERN = re.compile(r"^[A-Za-z0-9]{32,}$")
 
 
 # As compose reads .env: a quoted value ends at its quote, an unquoted one at the first "#"
-# after whitespace. Otherwise `DEBUG=true # temp` would pass as a value that is no boolean.
+# after a space. Otherwise `DEBUG=true # temp` would pass as a value that is no boolean.
 DOUBLE_QUOTED_VALUE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 SINGLE_QUOTED_VALUE = re.compile(r"'((?:[^'\\]|\\.)*)'")
 ESCAPED_CHARACTER = re.compile(r"\\(.)")
-INLINE_COMMENT = re.compile(r"\s#")
 # `$name` and `${name}` become that variable, usually nothing, and `$$` becomes `$`.
 COMPOSE_EXPANSION = re.compile(r"\$[A-Za-z_{$]")
 # What follows a backslash that compose rewrites in double quotes: the control
@@ -150,7 +149,7 @@ def parse_value(raw: str) -> str:
             lambda escape: escape[1] if escape[1] in escapable else escape[0], match[1]
         )
     # Stripped before the split: in `KEY= # note` compose reads `# note` as the value.
-    return INLINE_COMMENT.split(raw.strip(), maxsplit=1)[0].strip()
+    return raw.strip().split(" #", maxsplit=1)[0].strip()
 
 
 def parse_raw_text(text: str) -> dict[str, str]:
@@ -196,6 +195,11 @@ def collect_quoting_problems(raw_env: dict[str, str]) -> list[str]:
                 f"{key} has a comment where its value goes, and compose reads it as "
                 "the value: move it to a line of its own, or quote a value that "
                 "starts with #"
+            )
+        elif not match and "\t#" in parse_value(raw):
+            problems.append(
+                f"{key} has a tab before its comment, and compose reads the comment as "
+                "part of the value: put a space there"
             )
         elif match and COMPOSE_REWRITTEN_ESCAPES.intersection(
             ESCAPED_CHARACTER.findall(match[1])

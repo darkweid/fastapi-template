@@ -228,6 +228,19 @@ def test_a_comment_in_place_of_a_value_is_reported(key: str, raw: str) -> None:
     ]
 
 
+@pytest.mark.parametrize("raw", ["host\t# note", "host \t# note"])
+def test_a_comment_after_a_tab_is_reported(raw: str) -> None:
+    """compose keeps it in the value, and a host with a comment passes every other check."""
+    assert collect_quoting_problems({"POSTGRES_HOST": raw}) == [
+        "POSTGRES_HOST has a tab before its comment, and compose reads the comment as "
+        "part of the value: put a space there"
+    ]
+
+
+def test_a_comment_after_a_tab_and_a_space_is_no_problem() -> None:
+    assert collect_quoting_problems({"POSTGRES_HOST": "host\t # a\t# b"}) == []
+
+
 @pytest.mark.parametrize("escape", ["a", "b", "f", "n", "r", "t", "v", "0101"])
 def test_an_escape_compose_turns_into_another_character_is_reported(
     escape: str,
@@ -686,7 +699,8 @@ def test_parse_env_reads_quotes_comments_and_embedded_equals(tmp_path: Path) -> 
     ("line", "value"),
     [
         ("DEBUG=true # temp", "true"),
-        ("DEBUG=true\t# temp", "true"),
+        ("DEBUG=true\t# temp", "true\t# temp"),
+        ("DEBUG=true\t # temp", "true"),
         ("PASSWORD=abc#def", "abc#def"),
         ('QUOTED="a # b" # note', "a # b"),
         ("SINGLE='a # b' # note", "a # b"),
