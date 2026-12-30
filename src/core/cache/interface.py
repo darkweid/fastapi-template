@@ -64,8 +64,8 @@ class Cache(Protocol):
     """
     A value computed on a miss is stored through `get_or_set`, or through
     `read_or_reserve` before the value is computed and `set_reserved` after: an
-    invalidation in between then discards it. `set` and `set_raw` reserve at the write, so they are only
-    for a value that cannot have gone stale before the call.
+    invalidation in between then discards it. `set` and `set_raw` reserve at the
+    write, so they are only for a value that cannot have gone stale before the call.
     """
 
     async def get(self, key: CacheKey, *, model: type[T] | None = None) -> Any: ...

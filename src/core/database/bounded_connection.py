@@ -31,8 +31,7 @@ logger = get_logger(__name__)
 CONNECTION_CHECK_SECONDS = 5
 # What the client waits past the server's own limit, so that the server ends a
 # single slow statement itself, with SQLSTATE 57014. In an `executemany` the
-# server limits each execution and the client the whole batch, so a long batch
-# asks for more time with `set_local_statement_timeout`.
+# server limits each execution and the client the whole batch.
 STATEMENT_GRACE_SECONDS = 5
 # The server's kernel answers a probe whatever PostgreSQL is busy with, so only a
 # lost host or network ends the connection. No TCP_USER_TIMEOUT beside them: it
@@ -43,7 +42,10 @@ KEEPALIVE_PROBES = 3
 
 
 def probe_a_silent_server(driver_connection: Any) -> None:
-    """Have the kernel end a wait for a server that is gone, in about 90 seconds."""
+    """
+    Have the kernel end a wait for a server that is gone: in about 90 seconds, or
+    in about 15 minutes on Linux when what was sent never arrived.
+    """
     # asyncpg offers no public way to its socket.
     connected: socket.socket = driver_connection._transport.get_extra_info("socket")
     if connected.family == socket.AF_UNIX:
@@ -93,8 +95,7 @@ class BoundedConnection(AsyncAdapt_asyncpg_connection):
     The pre-ping is always bounded. Statements, COMMIT and ROLLBACK are bounded
     only where the server limits statements too: on an engine without
     `statement_timeout` (the tasks pool) and in a server-side cursor (`stream()`)
-    only the kernel notices a dead connection: about 90 seconds into a wait for
-    an answer, about 15 minutes on Linux when what was sent never arrived.
+    only the kernel notices a dead connection (`probe_a_silent_server`).
     """
 
     __slots__ = ("_default_bound", "statement_bound")

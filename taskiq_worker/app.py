@@ -46,9 +46,9 @@ register_event_subscribers()
 @broker.on_event(TaskiqEvents.WORKER_STARTUP)
 async def on_worker_startup(_: TaskiqState) -> None:
     # Mirror of the API's `on_cache_startup` (src/core/cache/lifecycle.py) so
-    # tasks can read and invalidate the same cache the API writes. The
-    # same prefix makes the keys shared; the client is the worker's own, on the
-    # cache instance when CACHE_REDIS_URL is set.
+    # tasks can read and invalidate the same cache the API writes. The same prefix
+    # makes the keys shared; the client is the worker's own, on the cache instance
+    # when CACHE_REDIS_URL is set.
     cache_client = get_cache_redis_singleton()
     # Pinged like the API's, so a wrong URL fails the worker at startup rather
     # than turning every task-side invalidation into a silent no-op.

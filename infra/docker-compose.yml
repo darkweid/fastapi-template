@@ -175,11 +175,9 @@ services:
     logging: *journald
     stop_grace_period: 35s
     healthcheck:
-      # taskiq restarts a crashed process for ever, so the container stays up
-      # whatever happens in it: the check asserts a heartbeat of every process
-      # (taskiq_worker/worker_heartbeat.py). A process beats 15s after it starts
-      # to listen; a slow start and that wait fit into start_period. A Redis
-      # outage does not turn it unhealthy: the processes wait it out.
+      # Asserts a heartbeat of every process; why, and why not a Redis ping, is in
+      # taskiq_worker/worker_heartbeat.py. The first beat comes 15s after a process
+      # starts to listen: a slow start and that wait fit into start_period.
       test: ["CMD", "python", "-m", "taskiq_worker.worker_heartbeat"]
       interval: 30s
       timeout: 10s

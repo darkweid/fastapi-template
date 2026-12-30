@@ -234,8 +234,7 @@ class IdempotencyReceiver(Receiver):
         """Renew the claim for as long as the run lasts; cancelled when it ends.
 
         A renewal that fails is logged and the next one tried: the claim lapses
-        only if renewals keep failing for a whole TTL, and the next one that
-        succeeds takes it back unless another delivery holds it by then.
+        only if renewals keep failing for a whole TTL.
         """
         while True:
             await asyncio.sleep(CLAIM_RENEW_INTERVAL_SECONDS)
