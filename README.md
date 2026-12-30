@@ -84,7 +84,8 @@ that a stranger registered.
 pointing at localhost, so the example value cannot reach a deploy unnoticed. It also
 rejects `TESTING=true`, `EMAIL_USE_TLS` and `EMAIL_STARTTLS` with the same value, a mail
 sender (`EMAIL_FROM_ADDRESS`, or `EMAIL_USER` when it is blank) that is not an address,
-`S3_VERIFY_SSL=false` while S3 is enabled, and an `ACCESS_TOKEN_EXPIRE_MINUTES` above
+`S3_VERIFY_SSL=false` while S3 is enabled, a `*_TOKEN_EXPIRE_MINUTES` that is not a
+positive whole number, and an `ACCESS_TOKEN_EXPIRE_MINUTES` above
 `REFRESH_TOKEN_EXPIRE_MINUTES`.
 
 ## Delayed Email Attachments

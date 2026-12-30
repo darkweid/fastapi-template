@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from pydantic import PositiveInt, TypeAdapter, ValidationError
 import pytest
 
 from scripts.ops.check_env import (
@@ -11,6 +12,7 @@ from scripts.ops.check_env import (
     parse_env,
     parse_raw_env,
 )
+from src.main.config import JWTConfig
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -82,6 +84,36 @@ def test_an_access_token_outliving_the_refresh_token_is_reported(
         if refused
         else []
     )
+
+
+@pytest.mark.parametrize(
+    "key", [name for name in JWTConfig.model_fields if name.endswith("_EXPIRE_MINUTES")]
+)
+def test_a_token_lifetime_that_is_not_positive_is_reported(key: str) -> None:
+    """The app refuses it only when it starts, after the deploy has migrated the
+    database."""
+    problems = collect_problems(EXAMPLE, _deployable_env() | {key: "0"})
+
+    assert problems == [f"{key} must be a positive whole number"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        *("15", "+15", "0015", "43_200", "15.0", "1_000.00", " 15 "),
+        *("", "0", "-0", "0.0", "-1", "abc", "15.5", "15.", "1e3", "inf", "nan"),
+        *("1__0", "_1", "1_", "0x10", "15m", "\u0663", "15\n16"),
+    ],
+)
+def test_a_token_lifetime_is_read_as_pydantic_reads_it(value: str) -> None:
+    try:
+        TypeAdapter(PositiveInt).validate_python(value)
+        accepted = True
+    except ValidationError:
+        accepted = False
+    actual = _deployable_env() | {"ACCESS_TOKEN_EXPIRE_MINUTES": value}
+
+    assert (collect_problems(EXAMPLE, actual) == []) is accepted
 
 
 def test_secret_copied_from_example_is_reported() -> None:
