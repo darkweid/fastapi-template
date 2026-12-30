@@ -153,8 +153,8 @@ the backup running at that moment, and the heartbeat goes red.
 
 | Heartbeat | Red means | Do |
 | --- | --- | --- |
-| archive | `pgbackrest check` failed: WAL is not reaching the bucket; or a segment was dropped from the queue, or skipped while backups were off, and a gap is open; or the repository holds no backup of this cluster | `make logs s=backup` and `make logs s=postgres`; test the bucket and keys with `make backup-info`; fix the cause, then `make backup-now type=diff` if the gap is still open, `type=full` if there is no backup |
-| backup | the last scheduled backup failed, did not start, or holds damaged pages | `make logs s=backup`; on `damaged pages` go to *Damaged pages*; otherwise fix the cause, run `make backup-now type=full` |
+| archive | `pgbackrest check` failed: WAL is not reaching the bucket; or a segment was dropped from the queue, or skipped while backups were off, and a gap is open; or the repository holds no backup of this cluster, or a restore to latest cannot start from its newest backup, or follows another server | `make logs s=backup` and `make logs s=postgres`; test the bucket and keys with `make backup-info`; fix the cause, then `make backup-now type=diff` if the gap is still open, `type=full` if there is no backup. On `holds damaged pages` go to *Damaged pages*, on `a restore to latest` or `another server` to *A backup past a fork* |
+| backup | the last scheduled backup failed, did not start, or holds damaged pages | `make logs s=backup`; on `damaged pages` go to *Damaged pages*, on `a restore to latest` to *A backup past a fork*; otherwise fix the cause, run `make backup-now type=full` |
 | expire | no expire finished for days. Backups are safe; the repository only grows | `make logs s=backup`; run one between 06:00 and 20:00 UTC, not alongside a drill: `docker compose --env-file .env -f infra/docker-compose.yml --profile backup exec backup run-expire` |
 
 The archive heartbeat also goes red when the async queue hit `archive-push-queue-max`
@@ -162,11 +162,13 @@ The archive heartbeat also goes red when the async queue hit `archive-push-queue
 leaves a hole recovery cannot cross. The hourly check notices the drop in the pgBackRest
 log, pings archive `/fail` and starts a differential backup that closes the gap, and
 retries it every hour until one succeeds. When a scheduled backup is running at that moment,
-the differential steps aside without paging the backup heartbeat, and the running backup
-closes the gap when it succeeds. The differential makes one attempt, with no retries, and
-when the scheduled backup is waiting to retry, the differential runs and reports to the
-backup heartbeat itself. The heartbeat turns green again after a backup succeeds.
-Until then a restore reaches only the moment before the hole.
+the differential steps aside without paging the backup heartbeat. A backup closes only a gap
+marked before it started, since a later hole can lie past its end; the next check closes that one.
+When the newest backup holds damaged pages the check takes no differential, which would copy the
+same pages and fail, and the heartbeat stays red until a clean full. The differential makes one
+attempt, with no retries, and when the scheduled backup is waiting to retry, the differential
+runs and reports to the backup heartbeat itself. The heartbeat turns green again after a backup
+succeeds. Until then a restore reaches only the moment before the hole.
 
 The causes seen most often: the bucket or endpoint is unreachable, a key was revoked, the
 disk is full, or `.env.backup` lost a value after an edit.
@@ -179,8 +181,16 @@ the backup and turns the heartbeat red: the live database has a damaged file, us
 failing disk. Every new backup copies the damage until it is repaired, and the last clean backup
 expires after 14 days.
 
-1. Find the file: `make logs s=backup` shows
-   `invalid page checksum found in file .../base/<database>/<number> at page <n>`.
+1. Find the file. `make logs s=backup` shows
+   `invalid page checksum found in file .../base/<database>/<number> at page <n>` for a page this
+   backup copied. A differential that only refers to a damaged file of its full prints no such line,
+   so ask for the list; the label is in the message of `run-backup`:
+
+   ```bash
+   docker compose --env-file .env -f infra/docker-compose.yml --profile backup run --rm --no-deps \
+     backup pgbackrest --stanza=main --set=<label> info     # "error list: base/<database>/<number>"
+   ```
+
 2. Find what it is, in `make psql` (`<number>` without a suffix such as `.1`):
    `SELECT relname, relkind FROM pg_class WHERE oid = pg_filenode_relation(0, <number>);`
 3. An index (`relkind` `i`) is rebuilt from its table: `REINDEX INDEX <name>;`. Go to step 6.
@@ -194,7 +204,13 @@ expires after 14 days.
    ```
 
    With no clean backup left, `backup=<label of the damaged one>` restores it as it is: the server
-   starts, and reading the damaged page fails as it does now.
+   starts, and reading the damaged page fails as it does now. The drill and the restore end with a
+   warning then.
+
+   When a gap is open as well, no backup closes it, and the clean one stops at the hole. Compare what
+   each way loses. A damaged backup taken after the hole keeps every later write, the damage
+   included: take one with `make backup-now type=diff` (it reports a failure, and the backup is
+   there), then `RESTORE_ACCEPT_GAP=1 make backup-restore backup=<its label> CONFIRM=1`.
 5. Deploy to start the rest of the stack.
 6. Check the disk (`dmesg`, `smartctl`, the provider's status page) before you trust the box again.
 7. `make backup-now type=full` must finish without `damaged pages`.
@@ -285,6 +301,7 @@ The drill also fails on what would stop a real restore:
   closes it for the future, and the moments inside the hole are lost.
 - **A target past a fork**: see *Restore on the same box*.
 - **A backup with damaged pages**: see *Damaged pages*.
+- **A backup past a fork**: see the section of that name.
 
 With no live server running (a replacement box) the two live checks are skipped, and the drill
 says so.
@@ -325,7 +342,8 @@ Stop the deploys first (*In an emergency*). `make backup-restore` refuses withou
 it replaces the live database. It first checks the repository, and while anything can still
 refuse it stops nothing: the repository must answer and hold a backup, the target must be a real
 moment between the oldest backup and now, and not lie past a fork, and the backup it starts from
-must hold no damaged page (*Damaged pages*) and be of this major version. Then it stops
+must hold no damaged page (*Damaged pages*), be of this major version, named or not, and not lie
+past a fork itself (*A backup past a fork*). Then it stops
 app, worker, scheduler, the sidecar and postgres, restores over the data directory
 (`--delta`, only the changed files), starts postgres, and waits until PostgreSQL leaves
 recovery (bounded by `RESTORE_RECOVERY_TIMEOUT_SECONDS`, default 21600, six hours). Without
@@ -366,6 +384,34 @@ The app, worker, scheduler and sidecar stay stopped. Then:
 Run the drill with the same `target` first when time allows: it proves the moment is
 recoverable without touching the live database.
 
+## A backup past a fork
+
+A restore opens a new timeline, and a later restore follows the newest one. The timeline's
+`.history` file in the repository says where each earlier timeline was left. A backup that ended
+past that point holds data the followed branch never had, and pgBackRest fails on it with
+`[058]` once the services are stopped. Two things leave such a backup as the newest one: this
+database was restored to an earlier moment and has no full backup since, or an old box still
+writes into the repository (*Full loss*).
+
+The drill and the restore refuse it before anything stops, and the archive check is red from the
+next hour until a backup of the followed branch exists. The refusal names two ways on:
+
+- `backup=<label>`: the newest clean backup of the followed branch, with all the WAL after it.
+- `backup=<label> timeline=N`: the data of the timeline that was left.
+
+pgBackRest does not choose the older backup itself, so the label has to be named. To turn the
+check green, stop the old box if there is one, then `make backup-now type=full`.
+
+`another server was restored from this repository` in the archive check means that this server is
+the old box. If the other one replaced it, stop this one. To go on with this one instead, stop the
+other and run the `make backup-restore` command the check prints: a full backup alone does not help,
+because a restore would still follow the other server.
+
+If the refusal says that it cannot read the history or cannot tell, `timeline=current` restores
+without it: the recovery stays on the timeline of the backup it starts from. The backup is the
+newest one unless `backup=<label>` names another. What later timelines hold is left out, so look
+at `make backup-info` first.
+
 ## Restore after a bad migration
 
 A deploy runs `alembic upgrade head`, so restoring and deploying the same code applies the same
@@ -399,9 +445,10 @@ Stop the deploys first (*In an emergency*): one that lands on the new box would 
 database.
 
 Then make sure the old box cannot come back. Two boxes with one `.env.backup` write into one
-repository, and nothing reports it: both heartbeats stay green while a backup of the old box
-becomes the newest, and a restore to latest then fails with
-`target timeline N forked from backup timeline M`.
+repository, and a backup the old box takes after the restore is useless to the new one (*A backup
+past a fork*). The new server ships the `.history` file of its timeline at its first start, before it
+has a backup of its own, and from then on the archive check of the old box is red, that of the new
+box turns red once the old one has backed up, and the drill and the restore refuse such a backup.
 
 - The provider's console opens: power the old server off and delete it. Keep a snapshot if you
   want to look at its disk.
@@ -409,8 +456,8 @@ becomes the newest, and a restore to latest then fails with
   and `BACKUP_ENABLED=false` in its `.env`.
 - Neither works: create a new bucket key, delete the old one, and use the new one on the new box.
 
-If it did come back, stop it and take `make backup-now type=full` on the new box; until that is
-done, restore with `backup=<label of the new box's last backup>`.
+If it did come back, stop it and take `make backup-now type=full` on the new box. Until that is
+done, restore with the `backup=<label>` the refusal names.
 
 1. Provision the server (`make server-bootstrap`, `make server-provision`; see
    `infra/ansible/README.md`) and clone the repository.
@@ -448,9 +495,10 @@ to step 8: practise on a copy first and time it.
 
 The change itself is a pull request with the new major in every place
 `tests/unit/test_postgres_image_pins.py` checks. Disable the deploy workflow before you merge it
-(*In an emergency*). On the box, in the checkout, still at the old version:
+(*In an emergency*). With `BACKUP_ENABLED=false` skip every `make backup-now`, the marker in step 5
+and step 7. On the box, in the checkout, still at the old version:
 
-1. Define the compose command with the box's profile, and take a backup:
+1. Define the compose command with the box's profile, and, with backups on, take a backup:
 
    ```bash
    dc() { docker compose --env-file .env -f infra/docker-compose.yml \
@@ -460,11 +508,15 @@ The change itself is a pull request with the new major in every place
 
 2. Check the free disk: `df -h /var/lib/docker .` must have room for a second copy of the database
    and for the dump.
-3. Stop what writes, then dump and stop the old server:
+3. Stop what writes, then dump and stop the old server. The dump of the database holds no roles, so
+   they get a file of their own; it carries password hashes:
 
    ```bash
    dc stop app worker scheduler backup
    make backup
+   (umask 077; dc exec -T postgres sh -c 'pg_dumpall --roles-only -U "$POSTGRES_USER"' > backups/roles.part) \
+     && mv backups/roles.part backups/roles.sql
+   ls -l backups            # both files, neither of them empty
    dc stop postgres
    ```
 
@@ -475,32 +527,50 @@ The change itself is a pull request with the new major in every place
    make backup-image
    ```
 
-5. Remove the marker that lets the server archive, or the new cluster cannot finish its first
-   start, and start it:
+5. With backups on, remove the marker that lets the server archive, or the new cluster cannot finish
+   its first start. WAL is skipped until the next deploy, so mark the hole:
 
    ```bash
-   dc run --rm --no-deps -T -u postgres postgres rm -f /var/lib/postgresql/pgbackrest/state/stanza-ready
+   dc run --rm --no-deps -T -u postgres postgres sh -c \
+     'cd /var/lib/postgresql/pgbackrest/state && rm -f stanza-ready && touch gap-open'
+   ```
+
+   Start the new cluster. From here to the end of step 6 do not deploy: the new directory is no
+   longer empty, so the deploy would not refuse, and the app would serve an empty database.
+
+   ```bash
    dc up -d --no-deps --wait postgres
    ```
 
-6. Load the dump: `make restore f=backups/<file>.dump`. In `make psql` compare the row counts of
-   the main tables with what you expect, and run `ANALYZE;`.
-7. Tell the repository about the new cluster:
+6. Load the roles, then the dump. `role "<POSTGRES_USER>" already exists` is expected:
+
+   ```bash
+   dc exec -T postgres sh -c 'psql -X -q -U "$POSTGRES_USER" -d postgres' < backups/roles.sql
+   make restore f=backups/<file>.dump
+   ```
+
+   In `make psql` compare the row counts of the main tables with what you expect, and run `ANALYZE;`.
+7. With backups on, tell the repository about the new cluster:
 
    ```bash
    dc exec -T -u postgres postgres pgbackrest --stanza=main stanza-upgrade
    ```
 
-8. Deploy (`make deploy-prod`, or enable the workflow and rerun it), then
-   `make backup-now type=full`. Until that backup is done the archive heartbeat is red.
-9. After a week without trouble remove the old cluster:
-   `dc exec -T postgres rm -rf /var/lib/postgresql/<old major>`.
+8. Deploy (`make deploy-prod`, or enable the workflow and rerun it). With backups on, then
+   `make backup-now type=full`; until that backup is done the archive heartbeat is red.
+9. After a week without trouble remove `backups/roles.sql` and the old cluster. Its files belong to
+   `postgres`, the directory above them to root:
 
-To go back before step 7: `dc stop postgres`, check out the old commit, deploy it, and take a full
-backup. The old cluster is untouched; what was written to the new one stays there.
+   ```bash
+   dc exec -T -u postgres postgres find /var/lib/postgresql/<old major>/main -mindepth 1 -delete
+   dc exec -T postgres rmdir /var/lib/postgresql/<old major>/main /var/lib/postgresql/<old major>
+   ```
+
+To go back before step 7: `dc stop postgres`, check out the old commit, deploy it, and, with backups
+on, take a full backup. The old cluster is untouched; what was written to the new one stays there.
 
 To restore a moment from before the upgrade, from the backups of the old version, use the old
-version: check out the old commit, and
+version; the new one refuses them. Check out the old commit, and
 
 ```bash
 make backup-restore target="..." backup=<label from make backup-info> CONFIRM=1

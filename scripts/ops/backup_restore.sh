@@ -14,9 +14,11 @@
 #   RESTORE_ACCEPT_GAP=1   restore to latest although the WAL has a hole: latest stops
 #                          before it and older data replaces newer
 #   RESTORE_TIMELINE=N     follow timeline N instead of the newest, which skips the
-#                          refusal of a target past a fork
+#                          refusal of a target past a fork; `current` follows that of the
+#                          backup and reads no timeline history
 #   RESTORE_BACKUP=LABEL   start from this backup instead of the newest before the
-#                          target, which skips the refusal of one with damaged pages
+#                          target, which skips the refusal of one with damaged pages.
+#                          One past a fork also needs RESTORE_TIMELINE
 #   RESTORE_STOP_SERVICES  what writes to the database (the smoke has none of them)
 set -euo pipefail
 
@@ -56,17 +58,15 @@ if ! info="$("${RUN[@]}" pgbackrest --stanza=main --output=json info)"; then
   echo "[restore] cannot read the repository: $info" >&2
   exit 1
 fi
-python3 "$SCRIPTS/backup_info.py" check-restore "$TARGET" "$BACKUP" <<< "$info"
-if [ -n "$TARGET" ] && [ -z "$TIMELINE" ]; then
-  "$SCRIPTS/backup_check_fork.sh" "$TARGET" "$info" "${RUN[@]}" pgbackrest
-fi
+major="$("${RUN[@]}" printenv PG_MAJOR)"
+warning="$(python3 "$SCRIPTS/backup_info.py" check-restore "$TARGET" "$BACKUP" "$TIMELINE" "$major" "${RUN[@]}" pgbackrest <<< "$info")"
 # A target with a commit after it ahead of the hole is not affected; any later one stops
 # the server in recovery.
 if [ -z "$TARGET" ] && [ "${RESTORE_ACCEPT_GAP:-}" != 1 ] && "${RUN[@]}" test -e "$PGBACKREST_DIR/state/gap-open"; then
-  echo "[restore] the WAL has a hole no backup has closed: a restore to latest stops before it and older data replaces newer. Close it with make backup-now type=diff, or accept that with RESTORE_ACCEPT_GAP=1" >&2
+  echo "[restore] the WAL has a hole no backup has closed: a restore to latest stops before it and older data replaces newer. Close it with make backup-now type=diff, or accept that with RESTORE_ACCEPT_GAP=1. On a database with damaged pages that backup fails and the hole stays open, but it lies after the hole: RESTORE_ACCEPT_GAP=1 with backup=<its label> keeps the later data, the damage included (docs/readme/backups.md, Damaged pages)" >&2
   exit 1
 fi
-newest_wal="$(python3 "$SCRIPTS/backup_info.py" newest-wal <<< "$info")"
+newest_wal="$(python3 "$SCRIPTS/backup_info.py" newest-wal "$TARGET" "$BACKUP" <<< "$info")"
 
 echo "[restore] stopping the app, the sidecar and PostgreSQL"
 phase=restoring
@@ -111,6 +111,7 @@ if [ -z "$TARGET" ] && [ -z "$TIMELINE" ] && [ -n "$newest_wal" ]; then
   fi
 fi
 
+[ -z "$warning" ] || echo "[restore] WARN: $warning"
 echo "PostgreSQL runs on the restored data; with BACKUP_ENABLED=true it archives the new timeline."
 echo "App, worker, scheduler and the backup sidecar stay stopped."
 echo "Next: check the data (make psql). After a bad migration read docs/readme/backups.md before deploying:"

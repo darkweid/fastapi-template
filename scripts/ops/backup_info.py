@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
 """Reads `pgbackrest --output=json info` from stdin, for the restore scripts.
 
-check-restore <target> <backup>  exits 1 with the reason unless a restore can succeed: a
-                        healthy stanza with a backup, a target that is neither in the
-                        future nor older than the oldest backup, and a starting
-                        backup of this major version with no damaged page. pgBackRest
-                        and PostgreSQL find these out only after the services stop.
-                        Either argument may be empty; a backup given by its label is
-                        taken as it is.
+check-restore <target> <backup> <timeline> <major> <command that runs pgbackrest>
+                        exits 1 with the reason unless a restore can succeed: a healthy
+                        stanza with a backup, a target that is neither in the future nor
+                        older than the oldest backup nor past a fork, and a starting
+                        backup of this major version, on the branch the recovery
+                        follows and with no damaged page. pgBackRest and PostgreSQL find
+                        these out only after the services stop. All but the major and the
+                        command may be empty. A backup given by its label may hold
+                        damaged pages: then it prints the warning to repeat at the end.
 restore-size <target> <backup>  prints the bytes the data of that backup takes.
-archive-id              prints the id of the newest archive, for reading its .history files.
-newest-wal              prints the newest segment the repository holds, if any.
-newest-history <listing>  prints the newest .history in a JSON repo-ls listing; no stdin.
-check-fork <target> <listing>  reads a timeline .history file from stdin instead (not
-                        info) and exits 1 when the target lies only on a parent of it.
+newest-wal <target> <backup>  prints the newest segment of that backup's cluster, if any.
 
 Runs on the host next to check_env.py, so it stays on the standard library.
 """
@@ -21,18 +19,24 @@ Runs on the host next to check_env.py, so it stays on the standard library.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import partial
 import json
 import re
+import subprocess  # nosec B404
 import sys
-from typing import Any
+from typing import Any, Callable, NamedTuple
 
 SHORT_OFFSET = re.compile(r"([+-]\d{2})$")
 # PostgreSQL trims trailing zeros; Python before 3.11 reads three or six digits only.
 FRACTION = re.compile(r"\.(\d{1,6})(?=[+-]|$)")
 # parent timeline, switch position, reason (src/backend/access/transam/xlog.c).
-HISTORY_LINE = re.compile(r"^(\d+)\s+[0-9A-Fa-f]+/[0-9A-Fa-f]+\s+(.*)$")
+HISTORY_LINE = re.compile(r"^(\d+)\s+([0-9A-Fa-f]+/[0-9A-Fa-f]+)\s+(.*)$")
 STOP_REASON = re.compile(r"^(before|after) (.+)$")
 NO_TARGET_REASON = "no recovery target specified"
+OWN_TIMELINE = "current"
+
+# Runs pgbackrest with these arguments and returns its output; ValueError when it fails.
+PgBackRest = Callable[..., str]
 
 
 def parse_target(target: str) -> datetime:
@@ -65,8 +69,32 @@ def restore_size(stanza: dict[str, Any], target: str | None, label: str) -> int:
     return int(backup["info"]["size"]) if backup else 0
 
 
+def cluster_archive(
+    stanza: dict[str, Any], backup: dict[str, Any]
+) -> dict[str, Any] | None:
+    """After a major upgrade the last archive is of another cluster than an old backup."""
+    archives: list[dict[str, Any]] = stanza.get("archive", [])
+    for archive in archives:
+        if archive["database"]["id"] == backup["database"]["id"]:
+            return archive
+    return None
+
+
+def newest_wal(stanza: dict[str, Any], target: str | None, label: str) -> str:
+    backup = starting_backup(stanza, target, label)
+    archive = cluster_archive(stanza, backup) if backup else None
+    return (archive or {}).get("max") or ""
+
+
 def restore_problem(
-    stanza: dict[str, Any], target: str | None, now: datetime, label: str = ""
+    stanza: dict[str, Any],
+    target: str | None,
+    now: datetime,
+    pgbackrest: PgBackRest,
+    *,
+    major: str,
+    label: str = "",
+    timeline: str = "",
 ) -> str | None:
     status = stanza["status"]
     if status["code"] != 0:
@@ -74,68 +102,233 @@ def restore_problem(
     backups = stanza["backup"]
     if not backups:
         return "the repository holds no backup"
-    backup = starting_backup(stanza, None, label)
-    if backup is None:
+    if starting_backup(stanza, None, label) is None:
         return f"the repository holds no backup {label}"
-    if not target:
-        return None if label else backup_problem(stanza, target)
-    try:
-        moment = parse_target(target)
-    except ValueError:
-        return f"cannot read target '{target}'; use '2026-10-30 14:03:00+00'"
-    if moment > now:
-        return f"target '{target}' is in the future; omit it to restore to the latest point"
-    oldest_stop = min(backup["timestamp"]["stop"] for backup in backups)
-    oldest = datetime.fromtimestamp(oldest_stop, tz=timezone.utc)
-    if moment <= oldest:
-        return f"target '{target}' is older than the oldest backup, which ended at {oldest}"
-    if not label:
-        return backup_problem(stanza, target)
-    if backup["timestamp"]["stop"] >= moment.timestamp():
+    if target:
+        try:
+            moment = parse_target(target)
+        except ValueError:
+            return f"cannot read target '{target}'; use '2026-10-30 14:03:00+00'"
+        if moment > now:
+            return f"target '{target}' is in the future; omit it to restore to the latest point"
+        oldest_stop = min(backup["timestamp"]["stop"] for backup in backups)
+        oldest = datetime.fromtimestamp(oldest_stop, tz=timezone.utc)
+        if moment <= oldest:
+            return (
+                f"target '{target}' is older than the oldest backup, which ended at "
+                f"{oldest}"
+            )
+    backup = starting_backup(stanza, target, label)
+    if backup is None:
+        return None
+    if target and backup["timestamp"]["stop"] >= moment.timestamp():
         return f"backup {label} ended after the target '{target}'"
+    return cluster_problem(stanza, backup, major, label) or start_problem(
+        stanza, backup, target, pgbackrest, label, timeline
+    )
+
+
+def cluster_problem(
+    stanza: dict[str, Any], backup: dict[str, Any], major: str, named: str
+) -> str | None:
+    """Naming a backup accepts, on the old version, a cluster from before the upgrade."""
+    label = backup["label"]
+    versions = {database["id"]: database["version"] for database in stanza["db"]}
+    version = versions[backup["database"]["id"]]
+    if version != major:
+        return (
+            f"backup {label} is of PostgreSQL {version}, and this checkout runs {major}, "
+            "which cannot start on it (docs/readme/backups.md, A new major version of "
+            "PostgreSQL)"
+        )
+    if not named and backup["database"]["id"] != stanza["db"][-1]["id"]:
+        return (
+            f"backup {label} is of the cluster before the last stanza-upgrade: the current "
+            f"one has none. Restore it on purpose with backup={label}"
+        )
     return None
 
 
-def backup_problem(stanza: dict[str, Any], target: str | None) -> str | None:
-    """What rules out the backup pgBackRest would pick. A page damaged on the disk is
-    whole in an older clean backup with the WAL after it, so that way loses nothing."""
-    backup = starting_backup(stanza, target, "")
-    if backup is None:
-        return None
-    label = backup["label"]
-    if backup["database"]["id"] != stanza["db"][-1]["id"]:
-        return (
-            f"backup {label} is of the PostgreSQL major version before the upgrade, and "
-            "this one cannot start on it (docs/readme/backups.md, A new major version "
-            "of PostgreSQL)"
-        )
-    if not backup.get("error"):
-        return None
-    older = stanza["backup"][: stanza["backup"].index(backup)]
-    clean = [
-        candidate["label"]
-        for candidate in older
-        if not candidate.get("error") and candidate["database"] == backup["database"]
-    ]
-    way_out = (
-        f"Start from the clean backup before it and replay more WAL with backup={clean[-1]}"
-        if clean
-        else "The repository holds no clean backup before it"
-    )
-    return (
-        f"backup {label} holds damaged pages. {way_out}, or take the damage along with "
-        f"backup={label} (docs/readme/backups.md, Damaged pages)"
-    )
+def parse_position(position: str) -> int:
+    """Not comparable as text: the halves are hexadecimal without leading zeros."""
+    high, low = position.split("/")
+    return (int(high, 16) << 32) + int(low, 16)
 
 
-def history_times(listing: str) -> dict[int, int]:
-    """Timeline number to the time its .history reached the repository, from
-    `pgbackrest --output=json repo-ls`. The file's name is the number in hexadecimal."""
+def wal_end(backup: dict[str, Any]) -> tuple[int, int] | None:
+    """The timeline and the position a backup ends at; None for one of a stopped server."""
+    segment = backup["archive"]["stop"]
+    if not segment:
+        return None
+    return int(segment[:8], 16), parse_position(backup["lsn"]["stop"])
+
+
+class Branch(NamedTuple):
+    """The timeline a recovery follows and where each of its parents was left. The number
+    of a timeline says nothing: its backups are on the branch up to the fork only, and a
+    lower timeline can be an abandoned sibling."""
+
+    timeline: int
+    left: dict[int, int]
+
+    def holds(self, backup: dict[str, Any]) -> bool:
+        end = wal_end(backup)
+        if end is None:
+            return False
+        timeline, position = end
+        return timeline == self.timeline or position <= self.left.get(timeline, -1)
+
+
+def read_histories(pgbackrest: PgBackRest, archive_id: str) -> dict[int, int]:
+    """Timeline number to the time its .history reached the repository. The file's name
+    is the number in hexadecimal."""
+    listing = pgbackrest(
+        "--output=json",
+        r"--filter=\.history$",
+        "repo-ls",
+        f"archive/main/{archive_id}",
+    )
     return {
         int(name.split(".")[0], 16): entry["time"]
         for name, entry in json.loads(listing).items()
         if name.endswith(".history")
     }
+
+
+def history_lines(history: str) -> list[str]:
+    return [
+        line.strip()
+        for line in history.splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+
+
+def parents_left(history: str) -> dict[int, int]:
+    left = {}
+    for line in history_lines(history):
+        match = HISTORY_LINE.match(line)
+        if not match:
+            raise ValueError(f"cannot read the line '{line}'")
+        left[int(match.group(1))] = parse_position(match.group(2))
+    return left
+
+
+def start_problem(
+    stanza: dict[str, Any],
+    backup: dict[str, Any],
+    target: str | None,
+    pgbackrest: PgBackRest,
+    named: str,
+    timeline: str,
+) -> str | None:
+    label = backup["label"]
+    end = wal_end(backup)
+    if timeline == OWN_TIMELINE:
+        return damage_problem(
+            stanza, backup, Branch(end[0] if end else 0, {}), named, timeline
+        )
+    if timeline and not timeline.isdecimal():
+        return f"cannot read timeline '{timeline}': it is a number, or '{OWN_TIMELINE}'"
+    own_way = (
+        f"timeline={OWN_TIMELINE} needs no history: it follows the timeline of backup "
+        f"{label} alone, without what any later one holds (docs/readme/backups.md, A "
+        "backup past a fork)"
+    )
+    archive = cluster_archive(stanza, backup)
+    try:
+        created = read_histories(pgbackrest, archive["id"]) if archive else {}
+        ends = [
+            wal_end(other)
+            for other in stanza["backup"]
+            if other["database"] == backup["database"]
+        ]
+        followed = (
+            int(timeline)
+            if timeline
+            else max([1, *created, *(other[0] for other in ends if other)])
+        )
+        history = ""
+        if archive and followed in created:
+            history = pgbackrest(
+                "repo-get", f"archive/main/{archive['id']}/{followed:08X}.history"
+            )
+        branch = Branch(followed, parents_left(history))
+    except ValueError as error:
+        return f"cannot read the timeline history: {error}. {own_way}"
+    if timeline and followed != 1 and followed not in created:
+        return f"the repository holds no history of timeline {followed}. {own_way}"
+    if target and history and not timeline:
+        problem = fork_problem(history, target, created)
+        if problem:
+            return problem
+    if branch.holds(backup):
+        return damage_problem(stanza, backup, branch, named, timeline)
+    if end is None or (followed != 1 and followed not in created):
+        return (
+            f"cannot tell whether timeline {followed} goes on from backup {label}: the "
+            f"repository lacks the timeline's history or the backup's position. {own_way}"
+        )
+    clean = clean_backup(stanza, backup, branch, timeline)
+    way_out = f"start from {clean}" if clean else "there is no clean one before it"
+    return (
+        f"backup {label} is past a fork: a restore follows timeline {followed}, which does "
+        f"not hold the end of this backup on timeline {end[0]}. Either this database was "
+        "restored to an earlier moment after it, or an old box still writes into this "
+        f"repository (then stop it). For timeline {followed}, {way_out}, or take the data "
+        f"of timeline {end[0]} with backup={label} timeline={end[0]} "
+        "(docs/readme/backups.md, A backup past a fork)"
+    )
+
+
+def clean_backup(
+    stanza: dict[str, Any], backup: dict[str, Any], branch: Branch, timeline: str
+) -> str:
+    """The way to name the newest clean backup of the branch before this one."""
+    backups: list[dict[str, Any]] = stanza["backup"]
+    for candidate in backups[: backups.index(backup)][::-1]:
+        if (
+            candidate["database"] == backup["database"]
+            and not candidate.get("error")
+            and branch.holds(candidate)
+        ):
+            suffix = f" timeline={timeline}" if timeline else ""
+            return f"the newest clean backup before it with backup={candidate['label']}{suffix}"
+    return ""
+
+
+def damage_problem(
+    stanza: dict[str, Any],
+    backup: dict[str, Any],
+    branch: Branch,
+    named: str,
+    timeline: str,
+) -> str | None:
+    """A page damaged on the disk is whole in an older clean backup with the WAL after it,
+    so that way loses nothing. Naming a backup accepts its damage."""
+    if named or not backup.get("error"):
+        return None
+    label = backup["label"]
+    clean = clean_backup(stanza, backup, branch, timeline)
+    way_out = (
+        f"Start from {clean}, which replays more WAL"
+        if clean
+        else "The repository holds no clean backup before it"
+    )
+    suffix = f" timeline={timeline}" if timeline else ""
+    return (
+        f"backup {label} holds damaged pages. {way_out}, or take the damage along with "
+        f"backup={label}{suffix} (docs/readme/backups.md, Damaged pages)"
+    )
+
+
+def damage_warning(stanza: dict[str, Any], target: str | None, label: str) -> str:
+    backup = starting_backup(stanza, target, label)
+    if not backup or not backup.get("error"):
+        return ""
+    return (
+        f"backup {backup['label']} holds damaged pages, and so does the data restored "
+        "from it: reading one fails (docs/readme/backups.md, Damaged pages)"
+    )
 
 
 def fork_problem(history: str, target: str, created: dict[int, int]) -> str | None:
@@ -147,16 +340,12 @@ def fork_problem(history: str, target: str, created: dict[int, int]) -> str | No
     Expire removes old .history files; timeline numbers only grow with time, so the next
     one still in the repository bounds the time of a removed one."""
     moment = parse_target(target)
-    lines = [
-        line.strip()
-        for line in history.splitlines()
-        if line.strip() and not line.startswith("#")
-    ]
+    lines = history_lines(history)
     parsed = [HISTORY_LINE.match(line) for line in lines]
     parents = [int(match.group(1)) if match else None for match in parsed]
     children = [*parents[1:], max(created, default=None)]
     for line, match, child in zip(lines, parsed, children, strict=True):
-        reason = match.group(2).strip() if match else ""
+        reason = match.group(3).strip() if match else ""
         if reason == NO_TARGET_REASON:
             continue
         stop = STOP_REASON.match(reason)
@@ -179,24 +368,22 @@ def fork_problem(history: str, target: str, created: dict[int, int]) -> str | No
     return None
 
 
+def run_pgbackrest(command: list[str], *arguments: str) -> str:
+    """Its errors arrive on stdout."""
+    result = subprocess.run(  # nosec B603
+        [*command, "--stanza=main", *arguments],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise ValueError(f"pgbackrest failed: {result.stdout.strip()}")
+    return result.stdout
+
+
 def main() -> int:
     command = sys.argv[1] if len(sys.argv) > 1 else ""
-    if command == "newest-history" and len(sys.argv) == 3:
-        times = history_times(sys.argv[2])
-        if times:
-            print(f"{max(times):08X}.history")
-        return 0
-    if command == "check-fork" and len(sys.argv) == 4:
-        try:
-            problem = fork_problem(
-                sys.stdin.read(), sys.argv[2], history_times(sys.argv[3])
-            )
-        except ValueError as error:
-            problem = f"cannot read a time in the timeline check: {error}"
-        if problem:
-            print(problem, file=sys.stderr)
-            return 1
-        return 0
     info = sys.stdin.read()
     try:
         stanza = json.loads(info)[0]
@@ -211,26 +398,31 @@ def main() -> int:
     if command == "restore-size" and len(sys.argv) == 4:
         print(restore_size(stanza, sys.argv[2], sys.argv[3]))
         return 0
-    if command == "check-restore" and len(sys.argv) == 4:
+    if command == "check-restore" and len(sys.argv) > 6:
+        target, label, timeline, major = sys.argv[2:6]
         problem = restore_problem(
-            stanza, sys.argv[2], datetime.now(timezone.utc), sys.argv[3]
+            stanza,
+            target,
+            datetime.now(timezone.utc),
+            partial(run_pgbackrest, sys.argv[6:]),
+            major=major,
+            label=label,
+            timeline=timeline,
         )
         if problem:
             print(problem, file=sys.stderr)
             return 1
+        warning = damage_warning(stanza, target, label)
+        if warning:
+            print(warning)
         return 0
-    if command == "archive-id":
-        archives = stanza.get("archive") or [{"id": ""}]
-        print(archives[-1]["id"])
-        return 0
-    if command == "newest-wal":
-        archives = stanza.get("archive") or [{}]
-        print(archives[-1].get("max") or "")
+    if command == "newest-wal" and len(sys.argv) == 4:
+        print(newest_wal(stanza, sys.argv[2], sys.argv[3]))
         return 0
     print(
-        "usage: backup_info.py check-restore <target> <backup>"
-        " | restore-size <target> <backup> | archive-id | newest-wal"
-        " | newest-history <listing> | check-fork <target> <listing>",
+        "usage: backup_info.py check-restore <target> <backup> <timeline> <major>"
+        " <command that runs pgbackrest> | restore-size <target> <backup>"
+        " | newest-wal <target> <backup>",
         file=sys.stderr,
     )
     return 2
