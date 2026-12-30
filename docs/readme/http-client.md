@@ -60,6 +60,7 @@ finally:
 - Each address is checked right before the connection to it: every DNS answer, an IP literal in any spelling, an IPv4 address inside an IPv6 one. The connection goes to the address that was checked, with the name kept in `Host` and in the TLS handshake, so a later DNS answer changes nothing. A name with public and internal answers is reached on the public ones only.
 - A refusal is an `HttpTransportError` whose `reason` is `NonPublicAddress host=<host>`, with `transient=False`. It names the host and never the address.
 - A redirect is not followed. To follow one, build a client for the new address the same way and send it no secret header.
+- The server's own public address counts as public, so such a URL reaches whatever this server publishes, from its own address. A published service must not trust a caller for coming from there.
 - `ValueError` means the URL has no `http(s)` scheme or host, a host name DNS cannot carry (an empty label, or one over 63 characters), or a `..` segment: check the URL when it is saved.
 - Leave it off for the integrations you configure: a service on a private address is legitimate there.
 
