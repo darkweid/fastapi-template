@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import suppress
 from datetime import datetime
 from typing import Annotated, Any
@@ -70,8 +71,12 @@ class EmailNotifier:
 
         The claim outlives a rolled-back transaction (Redis is not part of it),
         so a failed flow must take it back or the user waits out the interval
-        without any email queued.
+        without any email queued. A cancelled request must not cancel the release
+        too, so it runs on in a task of its own.
         """
+        await asyncio.shield(self._release(slot))
+
+    async def _release(self, slot: ThrottleSlot) -> None:
         with suppress(Exception):
             await release_send_slot(slot, self.redis_client)
 
@@ -104,9 +109,9 @@ class EmailNotifier:
                 throttle_owner=slot.owner if slot else None,
                 **request_time,
             )
-        except Exception as error:
-            # The outbox insert failed with the transaction still open: release
-            # the throttle so the user can retry immediately.
+        except BaseException as error:
+            # The outbox insert failed or was cancelled with the transaction still
+            # open: release the throttle so the user can retry immediately.
             if slot:
                 await self.release_throttle(slot)
             logger.error(

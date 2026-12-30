@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
@@ -1013,3 +1014,28 @@ async def test_register_logs_the_id_and_no_personal_data(
     assert f"User {user.id} registered" in caplog.text
     for value in ("john_doe", "john@example.com", "+1234567890"):
         assert value not in caplog.text
+
+
+@pytest.mark.parametrize("flow", ["register", "resend", "reset"])
+async def test_a_request_cancelled_at_its_commit_releases_the_throttle(
+    flow: str, fake_session: FakeAsyncSession
+) -> None:
+    """A dropped request rolls the mail back, so its claim must go too."""
+    user = build_user(is_verified=False)
+    uow = build_uow(fake_session, FakeUsersRepository(user=user))
+    uow.commit = AsyncMock(side_effect=asyncio.CancelledError)
+    notifier = FakeEmailNotifier()
+
+    with pytest.raises(asyncio.CancelledError):
+        if flow == "register":
+            await RegisterUseCase(uow, notifier).execute(registration())
+        elif flow == "resend":
+            await SendVerificationUseCase(uow, notifier).execute(
+                ResendVerificationModel(email=user.email)
+            )
+        else:
+            await ResetPasswordRequestUseCase(uow, notifier).execute(
+                SendResetPasswordRequestModel(email=user.email)
+            )
+
+    notifier.release_throttle.assert_awaited_once_with(SLOT)

@@ -75,7 +75,7 @@ class RegisterUseCase:
                     Actor.anonymous(ip=ip), UserRegistered(object_id=user.id)
                 )
                 await uow.commit()
-            except Exception:
+            except BaseException:
                 if slot:
                     await self.notifier.release_throttle(slot)
                 raise

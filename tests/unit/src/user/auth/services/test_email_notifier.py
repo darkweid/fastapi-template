@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -261,3 +262,46 @@ async def test_a_failed_queueing_logs_no_row(
 
     assert "IntegrityError driver=Exception" in caplog.text
     assert "user@example.com" not in caplog.text
+
+
+async def test_a_request_cancelled_while_queueing_releases_the_slot(
+    fake_redis: InMemoryRedis,
+    fake_uow: FakeUnitOfWork,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancellation may be delivered again while the release waits for Redis, and
+    a lost release keeps the address waiting for a mail nobody queued."""
+    queueing, releasing, redis_answers = (asyncio.Event() for _ in range(3))
+    remove = fake_redis.zrem
+
+    async def hang(*_: object, **__: object) -> None:
+        queueing.set()
+        await asyncio.Event().wait()
+
+    async def slow_remove(*args: str) -> int:
+        releasing.set()
+        await redis_answers.wait()
+        return await remove(*args)
+
+    dispatcher = AsyncMock()
+    dispatcher.enqueue_transactional.side_effect = hang
+    monkeypatch.setattr(fake_redis, "zrem", slow_remove)
+    notifier = build_notifier(
+        dispatcher, fake_redis, send_verification_email_task, "throttled", "log"
+    )
+
+    sending = asyncio.create_task(
+        notifier.send(uow=fake_uow, user=build_user(), throttle_key="slot")
+    )
+    await queueing.wait()
+    sending.cancel()
+    await asyncio.wait_for(releasing.wait(), 5)
+    sending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await sending
+    assert await fake_redis.exists("slot") == 1
+    redis_answers.set()
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    assert await fake_redis.exists("slot") == 0

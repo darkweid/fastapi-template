@@ -78,7 +78,7 @@ class SendVerificationUseCase:
 
             try:
                 await uow.commit()
-            except Exception:
+            except BaseException:
                 # The rollback discards the outbox row, but the throttle slot in
                 # Redis survives it: release it so a retry does not wait out the
                 # interval with no email queued.
