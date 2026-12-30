@@ -11,6 +11,7 @@ a container stopped under nginx land in `violations`.
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from typing import Any
 
 STATE_FILE = Path(os.environ["FAKE_DOCKER_STATE"])
 UPSTREAM_DIR = STATE_FILE.parent / "nginx-upstream"
+POSTGRES_DIR = STATE_FILE.parent / "postgres-data"
 PROJECT = "shop"
 RUNS_APP_IMAGE = ("app", "worker", "scheduler")
 APP_PORT = "8001"
@@ -88,8 +90,17 @@ def create(service: str) -> None:
     )
     if service == "nginx":
         start_nginx()
+    elif service == "postgres":
+        (pgdata() / "PG_VERSION").parent.mkdir(parents=True, exist_ok=True)
+        (pgdata() / "PG_VERSION").touch()
     elif service == "backup":
         state["backup"].append("sidecar")
+
+
+def pgdata() -> Path:
+    compose_file = Path("infra/docker-compose.yml").read_text()
+    [path] = re.findall(r"PGDATA: /var/lib/postgresql/(\S+)", compose_file)
+    return POSTGRES_DIR / path
 
 
 def start_nginx() -> None:
@@ -178,6 +189,17 @@ def run_one_off(args: list[str]) -> None:
             raise Failed("alembic: migration failed")
         state["revision"] = state["head"]
         state["backup"].append("migrations")
+    elif args[:-1] == ["-T", "-u", "postgres", "postgres", "sh", "-c"]:
+        POSTGRES_DIR.mkdir(exist_ok=True)
+        script = args[-1].replace("/var/lib/postgresql", str(POSTGRES_DIR))
+        found = subprocess.run(
+            ["/bin/sh", "-c", script],
+            check=True,
+            env={**os.environ, "PGDATA": str(pgdata())},
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        print(found.stdout.replace(str(POSTGRES_DIR), "/var/lib/postgresql"), end="")
     else:
         raise NotImplementedError
 

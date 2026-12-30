@@ -399,6 +399,33 @@ def test_backups_are_checked_before_the_migrations(box: DeployBox) -> None:
     assert box.ids("backup") == []
 
 
+def test_a_deploy_without_backups_says_so_at_its_end(running: DeployBox) -> None:
+    output = running.deploy("v2").stdout
+
+    assert "BACKUPS ARE OFF" in output[output.index("[deploy] state:") :]
+
+
+def test_a_new_postgres_major_does_not_start_empty(running: DeployBox) -> None:
+    """initdb would run in the new directory, and the app would serve an empty
+    database beside the real one."""
+    compose = running.root / "infra/docker-compose.yml"
+    current = re.findall(r"PGDATA: (/var/lib/postgresql/\d+)/main", compose.read_text())
+    compose.write_text(compose.read_text().replace(current[0], current[0] + "9"))
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 1
+    assert "docs/readme/backups.md" in result.stdout
+    assert current[0] in result.stdout
+    assert running.versions() == _all_on("v1")
+    assert running.state["revision"] == "rev1"
+    assert running.state["violations"] == []
+
+    # The upgrade has made the new cluster; the old one stays beside it.
+    running.make_cluster()
+    assert running.deploy("v2").returncode == 0
+
+
 # The lock
 
 

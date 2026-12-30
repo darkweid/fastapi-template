@@ -395,6 +395,9 @@ report_state() {
   else
     echo "[deploy]   database: revision ${revision:-unknown}, was ${REVISION_BEFORE} before this deploy; migrations are not rolled back"
   fi
+  if [ "$BACKUP_ENABLED" != "true" ]; then
+    echo "[deploy]   BACKUPS ARE OFF: losing this box loses the database (BACKUP_ENABLED in .env, docs/readme/backups.md)"
+  fi
 }
 
 # Every BUILD=0 deploy leaves a tagged sha- image behind, so the disk grows until a
@@ -480,6 +483,18 @@ fi
 # through pool_pre_ping.
 echo "[deploy] building the postgres image"
 "${COMPOSE[@]}" build --pull postgres
+
+# A new major version has a PGDATA of its own. Left empty, it would be initialised here
+# and the app would serve an empty database beside the real one.
+# shellcheck disable=SC2016  # expanded by the shell inside the postgres container
+OTHER_CLUSTERS="$("${COMPOSE[@]}" run --rm --no-deps -T -u postgres postgres sh -c '
+  [ -e "$PGDATA/PG_VERSION" ] || ls /var/lib/postgresql/*/PG_VERSION /var/lib/postgresql/*/*/PG_VERSION 2>/dev/null || true
+')"
+if [ -n "$OTHER_CLUSTERS" ]; then
+  echo "[deploy] this version of PostgreSQL has no data yet, and the volume holds another cluster: ${OTHER_CLUSTERS//$'\n'/ }"
+  echo "[deploy] move the data first: docs/readme/backups.md, A new major version of PostgreSQL"
+  exit 1
+fi
 
 if [ "$BUILD" = "1" ]; then
   echo "[deploy] building ${APP_IMAGE} on the box"

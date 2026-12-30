@@ -104,10 +104,18 @@ class DeployBox:
 
     def continue_from(self, other: DeployBox) -> None:
         shutil.copy(other.state_file, self.state_file)
-        shutil.copytree(
-            other.state_file.parent / "nginx-upstream",
-            self.state_file.parent / "nginx-upstream",
-        )
+        for volume in ("nginx-upstream", "postgres-data"):
+            shutil.copytree(
+                other.state_file.parent / volume, self.state_file.parent / volume
+            )
+
+    def make_cluster(self) -> None:
+        """An initialised PGDATA, where this checkout's compose file puts it."""
+        compose = (self.root / "infra/docker-compose.yml").read_text()
+        [pgdata] = re.findall(r"PGDATA: /var/lib/postgresql/(\S+)", compose)
+        version = self.state_file.parent / "postgres-data" / pgdata / "PG_VERSION"
+        version.parent.mkdir(parents=True, exist_ok=True)
+        version.touch()
 
     def set_env(self, key: str, value: str) -> None:
         env = (self.root / ".env").read_text()
