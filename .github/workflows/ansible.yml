@@ -1,6 +1,4 @@
-# Lints infra/ansible and converges it on a real GitHub-hosted VM. Path-filtered,
-# so application changes never start it, and therefore not a required check: a
-# required check that never starts blocks the merge.
+# Path-filtered, and therefore not a required check: one that never starts blocks the merge.
 name: Ansible
 
 on:
@@ -56,10 +54,9 @@ jobs:
   converge:
     name: Converge (${{ matrix.os }})
     needs: lint
-    # The playbooks harden the machine they run on, so only a disposable
-    # GitHub-hosted VM may run them (tests/unit/test_ansible_workflow.py).
-    # A new release joins the matrix in its own commit, once GitHub publishes it:
-    # an unknown label queues until the timeout.
+    # The playbooks harden the machine they run on: a disposable GitHub-hosted VM only
+    # (tests/unit/test_ansible_workflow.py). Add a release once GitHub publishes its label; an
+    # unknown one queues until the timeout.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:

@@ -80,10 +80,8 @@ updates:
     commit-message:
       prefix: "Chore:"
       include: "scope"
-    # The Python minor line is a deliberate choice shared with the CI matrix
-    # (.github/workflows/*.yml pin python-version) and the wheels available for
-    # the locked dependencies, so it moves by hand in one commit, never by a bot.
-    # Base-image rebuilds inside the line (security patches) still come through.
+    # The minor version is shared with the CI jobs and the wheels of the locked
+    # dependencies, so it moves by hand in one commit.
     ignore:
       - dependency-name: "python"
         update-types:
@@ -107,8 +105,7 @@ updates:
     commit-message:
       prefix: "Chore:"
       include: "scope"
-    # Built from this repository: no registry has them, and looking them up fails
-    # the whole run.
+    # Built from this repository: looking them up in a registry fails the whole run.
     ignore:
       - dependency-name: "template-*"
     groups:

@@ -1,6 +1,5 @@
-# Reusable CD. Deploys the image CI already built and pushed to GHCR - the box
-# never builds on this path. The caller picks the environment, the branch its
-# workflow_run trigger accepts, and optionally an existing image tag to redeploy.
+# Reusable CD: deploys the image CI built and pushed to GHCR. The callers pick the
+# environment, the branch and, for a redeploy, the image tag.
 name: CD
 
 on:
@@ -20,12 +19,9 @@ on:
         required: false
         default: ""
 
-# The job reaches the box over SSH from secrets. The workflow token checks the
-# code out, reads the triggering CI run's jobs and pulls the image: the package
-# belongs to this repository, and the token dies with the job, so the box never
-# holds a long-lived registry credential and there is no PAT to rotate. Without
-# this block the job would inherit whatever the repository grants by default,
-# which on a job holding deploy credentials is more than it needs.
+# The box pulls the image with the workflow token, which dies with the job, so it holds no
+# registry credential. Without this block the job would inherit the repository's default
+# permissions next to the deploy secrets.
 permissions:
   contents: read
   actions: read
@@ -41,15 +37,12 @@ env:
   BRANCH: ${{ inputs.branch }}
 
 jobs:
-  # Whether this run has anything to deploy: CI built an image, and no later push
-  # built a newer one. Outside the deploy's concurrency group, where a new run
-  # replaces the pending one: a documentation commit would drop a code deploy
-  # that waits for its turn, then find that it has nothing to deploy itself.
+  # Outside the deploy's concurrency group, where a new run replaces the pending one: a
+  # documentation commit would drop the code deploy waiting there and have nothing to deploy
+  # itself.
   gate:
     name: Find the image to deploy
-    # A manual dispatch always carries intent, so it skips the workflow_run
-    # conclusion/event/branch checks that exist only to filter the automatic
-    # trigger down to "CI passed on this environment's branch".
+    # A manual dispatch skips this job.
     if: >-
       ${{ github.event_name == 'workflow_run' &&
           github.event.workflow_run.conclusion == 'success' &&
@@ -61,8 +54,7 @@ jobs:
       deploy: ${{ steps.gate.outputs.deploy }}
 
     steps:
-      # The default branch, where this file comes from too, so the commit being
-      # judged does not have to carry the script.
+      # The default branch: the commit being judged does not have to carry the script.
       - name: Checkout the scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,8 +69,7 @@ jobs:
           deploy="$(.github/scripts/deploy_gate.sh)"
           echo "deploy=${deploy}" >> "$GITHUB_OUTPUT"
 
-  # The deploy job announces its own failures; a gate that could not decide never
-  # reaches it.
+  # The deploy job announces its own failures, but never starts when the gate failed.
   gate-alert:
     name: Report an undecided deploy
     needs: gate
@@ -106,20 +97,15 @@ jobs:
   deploy:
     name: Deploy
     needs: gate
-    # The DEPLOY_ENABLED gate lives in the caller: environment variables are not
-    # readable in a job-level `if`, because the environment is only resolved once
-    # the job starts. Here the environment is simply where the server secrets and
-    # APP_DIR come from.
+    # Holds the server secrets and APP_DIR.
     environment: ${{ inputs.environment }}
-    # A dispatch skips the gate, and `!cancelled()` is what lets this job run
-    # after a skipped one.
+    # `!cancelled()` lets this job run on a dispatch, whose gate was skipped.
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.gate.outputs.deploy == 'true') }}
     runs-on: ubuntu-latest
-    # The 15 minutes this may wait for a deploy started by hand, and 30 to work.
+    # 15 minutes to wait for a deploy started by hand, and 30 to work.
     timeout-minutes: 45
-    # Never cancelled and never parallel within one environment: two merges must
-    # not run two migrations against the same database at once. Environments are
-    # separate machines with separate databases, so they queue independently.
+    # Two migrations must never run against one database at once, and a deploy cut off in the
+    # middle leaves the box between two versions.
     concurrency:
       group: deploy-${{ inputs.environment }}
       cancel-in-progress: false
@@ -128,24 +114,15 @@ jobs:
       - name: Capture job start time
         run: echo "JOB_START_TS=$(date +%s)" >> "$GITHUB_ENV"
 
-      # workflow_run carries the exact commit CI validated; workflow_dispatch has no
-      # such context, so it provisionally checks out github.sha (the tip of the
-      # dispatched ref, main by default). fetch-depth: 0 gives the next step full
-      # history to resolve an older, explicitly pinned commit against, should the
-      # dispatch ask for one.
+      # The full history lets the next step resolve an older commit a dispatch names.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.workflow_run.head_sha }}
           fetch-depth: 0
 
-      # image_tag is dispatcher-controlled input, so it is read from `env:` here -
-      # never interpolated into the script - and only a bare sha-<12 lowercase hex>
-      # shape is accepted, since that is the only shape CI ever produces, on either
-      # contour. A matching tag is resolved against the full history fetched above and
-      # checked out locally, so the runner's checkout, the image tag pushed to GHCR
-      # and the remote box all agree on the exact same commit; a workflow_run keeps
-      # deploying the commit CI itself validated, unchanged.
+      # The dispatcher controls image_tag, so it arrives through `env:`, never inside the script,
+      # and has to match the one shape CI produces.
       - name: Resolve the commit to deploy
         id: ref
         env:
@@ -176,8 +153,7 @@ jobs:
           fi
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
-      # The queue and an environment's reviewers can hold this job for hours after
-      # the gate answered. The script comes from the default branch, as in `gate`.
+      # The queue and an environment's reviewers can hold this job for hours after the gate.
       - name: Check that no newer image was built meanwhile
         id: newer
         if: github.event_name != 'workflow_dispatch'
@@ -201,10 +177,8 @@ jobs:
           echo "image=${image_lower}" >> "$GITHUB_OUTPUT"
           echo "tag=sha-${short_sha}" >> "$GITHUB_OUTPUT"
 
-      # known_hosts comes from a secret: the SSH_KNOWN_HOSTS lines `make
-      # server-provision` prints, read from the box over a verified connection.
-      # Keyscanning inside the job would trust whatever answers, which is the
-      # same hole as StrictHostKeyChecking=no.
+      # SSH_KNOWN_HOSTS holds the lines `make server-provision` prints, read over a verified
+      # connection. ssh-keyscan here would trust whatever answers.
       - name: Set up SSH
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
@@ -213,8 +187,7 @@ jobs:
           SERVER_IP: ${{ secrets.SERVER_IP }}
           ENVIRONMENT: ${{ inputs.environment }}
         run: |
-          # An unset value here would otherwise surface as an opaque ssh failure
-          # further down; check emptiness only, never print the value itself.
+          # An unset value would surface further down as an opaque ssh failure.
           missing=""
           [ -z "$SSH_PRIVATE_KEY" ] && missing="${missing}SSH_PRIVATE_KEY "
           [ -z "$SSH_KNOWN_HOSTS" ] && missing="${missing}SSH_KNOWN_HOSTS "
@@ -225,9 +198,7 @@ jobs:
             exit 1
           fi
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          # Read from the env copies above rather than interpolated again: a key
-          # whose first line began with a backslash would otherwise reach echo as
-          # an escape sequence on the shells that honour them.
+          # printf, since echo may read a leading backslash as an escape.
           printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_deploy_key
           chmod 600 ~/.ssh/id_deploy_key
           printf '%s\n' "$SSH_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
@@ -238,14 +209,9 @@ jobs:
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
           TAG: ${{ steps.meta.outputs.tag }}
-          # An environment variable, so an operator sets it per environment. It is
-          # read through env rather than interpolated into the heredoc below: the
-          # heredoc is unquoted, so an interpolated `$(...)` in the value would be
-          # executed on the runner, while an expanded variable's contents are not
-          # re-evaluated.
+          # Through env: the heredoc below is unquoted, and a `$(...)` pasted into it would run on
+          # the runner. The same goes for SSH_PORT, which some providers set to 22022.
           APP_DIR: ${{ vars.APP_DIR }}
-          # Some providers hand a box over on another port (22022 at Spaceship).
-          # Read through env and validated below, like APP_DIR.
           SSH_PORT: ${{ vars.SSH_PORT }}
           ENVIRONMENT: ${{ inputs.environment }}
         run: |
@@ -264,14 +230,13 @@ jobs:
             echo "::error::SSH_PORT must be between 1 and 65535, got '$ssh_port'."
             exit 1
           fi
-          # shellcheck disable=SC2087  # the heredoc expands here on purpose: the
-          # image tag and the secrets come from this runner, not from the server.
+          # shellcheck disable=SC2087  # expands on the runner, which holds the tag and the token
           ssh -p "$ssh_port" -i ~/.ssh/id_deploy_key -o UserKnownHostsFile=~/.ssh/known_hosts \
             "${{ secrets.SSH_USER }}@${{ secrets.SERVER_IP }}" bash -s <<EOF
           set -euo pipefail
           cd "$APP_DIR"
-          # The lock of infra/deploy/deploy.sh, taken before the checkout moves: a
-          # deploy started by hand must not find files of another version under it.
+          # The lock of infra/deploy/deploy.sh, taken before the checkout moves: a deploy started
+          # by hand must not find files of another version under it.
           exec 9<.
           if ! flock -n 9; then
             echo "[deploy] another deploy or a restore is running on this box; waiting up to 15 minutes"
@@ -280,8 +245,7 @@ jobs:
           git fetch --quiet origin
           git checkout --quiet ${{ steps.ref.outputs.sha }}
           echo "${{ github.token }}" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          # The token would otherwise sit base64-encoded in ~/.docker/config.json
-          # on the box until the next deploy overwrites it.
+          # docker login keeps the token in ~/.docker/config.json.
           trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
           DEPLOY_LOCK_FD=9 BUILD=0 APP_IMAGE="${IMAGE}:${TAG}" bash infra/deploy/deploy.sh
           EOF
@@ -294,9 +258,6 @@ jobs:
           ENVIRONMENT: ${{ inputs.environment }}
           SUPERSEDED: ${{ steps.newer.outputs.superseded }}
         run: |
-          # `if: always()` above is what keeps this step alive after a failed
-          # deploy - the case the alert exists for. The step's own shell is still
-          # `bash -e`, GitHub's default for a `run:` with no `shell:` key.
           sanitize_html() {
             echo "$1" \
               | sed 's/&/\&amp;/g' \
@@ -306,8 +267,7 @@ jobs:
               | sed "s/'/\&#39;/g"
           }
 
-          # The chat is shared by every environment, so the environment has to be
-          # visible in the first line - not only in the body.
+          # Every environment writes to the same chat.
           ENVIRONMENT_LABEL=$(echo "$ENVIRONMENT" | tr '[:lower:]' '[:upper:]')
           if [ "${{ steps.deploy.outcome }}" = "success" ]; then
             STATUS="✅ <b>SUCCESS</b> · ${ENVIRONMENT_LABEL}"
@@ -326,11 +286,7 @@ jobs:
             DURATION_HUMAN="${DURATION} sec"
           fi
 
-          # Commit message and author are free-form user input and can legally contain
-          # <, > or &; unescaped, either breaks the HTML payload and Telegram rejects
-          # the whole message with 400 - losing exactly the FAILED alert this step
-          # exists for. PROJECT can never contain HTML but is sanitized too, for
-          # consistency with everything else that reaches the message.
+          # Telegram refuses the whole message over an unescaped <, > or & in a commit subject.
           COMMIT_MSG=$(sanitize_html "$(git log -1 --pretty=format:'%s' 2>/dev/null || echo 'unknown')")
           AUTHOR=$(sanitize_html "$(git log -1 --pretty=format:'%an' 2>/dev/null || echo 'unknown')")
           PROJECT=$(sanitize_html "${{ github.repository }}")
@@ -345,8 +301,7 @@ jobs:
           🔗 <b>Pipeline</b>: <a href=\"${PIPELINE_URL}\">Open</a>
           📝 <b>Commit</b>: ${COMMIT_MSG}"
 
-          # --fail-with-body prints Telegram's reason for refusing a message. Only
-          # a warning: the run's colour says whether the deploy worked.
+          # Only a warning: the run's colour says whether the deploy worked.
           curl -s --fail-with-body -X POST "https://api.telegram.org/bot${ALERT_BOT_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${ALERT_CHAT_ID}" \
             --data-urlencode "parse_mode=HTML" \

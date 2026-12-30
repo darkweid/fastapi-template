@@ -1,6 +1,4 @@
-# Production CI: the branch that gets deployed to the production environment.
-# All logic lives in _ci.yml; this file exists to bind it to a branch and to a
-# workflow name that CD (prod) can subscribe to.
+# CD (prod) subscribes to this workflow's name.
 name: CI (prod)
 
 on:
@@ -22,16 +20,10 @@ jobs:
   ci:
     uses: ./.github/workflows/_ci.yml
     with:
-      # A pull request validates code; it must not publish an image.
       push_image: ${{ github.event_name == 'push' }}
       moving_tag: latest
-    # No `secrets:` here: CI runs third-party actions on every push and pull
-    # request, and needs nothing beyond the automatic GITHUB_TOKEN.
-    # The ceiling for _ci.yml: a called workflow can never hold more than the
-    # job that calls it, and this block - not the workflow-level one above -
-    # is what that job holds. Coveralls comments on the pull request with the
-    # token CI hands it, and only _ci.yml's unit-tests job takes that write; only
-    # build-and-push, which never runs on a pull request, takes `packages`.
+    # No `secrets:`: CI runs third-party actions and needs only the automatic GITHUB_TOKEN.
+    # The permissions are the ceiling for the jobs of _ci.yml, which narrow them.
     permissions:
       contents: read
       packages: write
