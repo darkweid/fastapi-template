@@ -1,12 +1,14 @@
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
+from pathlib import Path
 import re
+import traceback
 from typing import Any
 
 from aiohttp import ClientError as HttpClientError
 from aiosmtplib import SMTPException, SMTPResponseException
 from asyncpg import InterfaceError, PostgresError
 from botocore.exceptions import ClientError as AwsClientError
-from fastapi.exceptions import ResponseValidationError
+from fastapi.exceptions import ValidationException
 from pydantic import AliasChoices, AliasPath, BaseModel, ValidationError
 from redis.exceptions import RedisError
 from sqlalchemy.exc import (
@@ -21,6 +23,8 @@ from sqlalchemy.exc import (
 from src.core.errors.exceptions import CoreException
 from src.core.errors.scrubbed import ScrubbedError, scrubbed
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
 _DIAGNOSTICS = ("constraint_name", "table_name", "column_name")
 
 # Their text can carry a row, a bound value, an address, a URL or a Redis command;
@@ -29,7 +33,7 @@ _ECHOING_ERRORS = (
     StatementError,
     PendingRollbackError,
     ValidationError,
-    ResponseValidationError,
+    ValidationException,
     SMTPException,
     RedisError,
     HttpClientError,
@@ -45,6 +49,12 @@ _OUTAGE_SQLSTATE_PREFIXES = ("08", "57P0", "53300")
 _DATABASE_DROPPED = "57P04"
 
 _SAFE_CODE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+# Where FastAPI says a value came from: the first part of its locations.
+_FASTAPI_SOURCES = frozenset({"response", "body", "query", "path", "header", "cookie"})
+
+# One bad row fails a list a thousand times, and a retry loop chains every attempt.
+_MAX_DESCRIBED = 10
 
 
 def _diagnostic(error: StatementError, name: str) -> str | None:
@@ -159,6 +169,30 @@ def _declared_names() -> set[str]:
     return names
 
 
+def _shortened(parts: Iterator[str]) -> list[str]:
+    """Each part once, and of many only the first and the last ones."""
+    unique = list(dict.fromkeys(parts))
+    if len(unique) <= _MAX_DESCRIBED:
+        return unique
+    half = _MAX_DESCRIBED // 2
+    return [*unique[:half], f"{len(unique) - 2 * half} more", *unique[-half:]]
+
+
+def _describe_locations(errors: Sequence[Mapping[str, Any]]) -> str:
+    declared = _declared_names()
+
+    def describe(error: Mapping[str, Any]) -> str:
+        source, *rest = map(str, error.get("loc") or ("<root>",))
+        known = source in declared or source in _FASTAPI_SOURCES | {"<root>"}
+        names = [
+            source if known else "*",
+            *(part if part in declared else "*" for part in rest),
+        ]
+        return f"{'.'.join(names)}: {error.get('type')}"
+
+    return "; ".join(_shortened(map(describe, errors)))
+
+
 def describe_validation_error(exc: ValidationError) -> str:
     """
     Summarize a backend ValidationError by model, location and error type.
@@ -169,14 +203,8 @@ def describe_validation_error(exc: ValidationError) -> str:
     (a dict key, a forbidden extra field), so every part of it that is not a
     declared field name is printed as `*`.
     """
-    declared = _declared_names()
-    locations = "; ".join(
-        f"{'.'.join(part if part in declared else '*' for part in map(str, error['loc'])) or '<root>'}: {error['type']}"
-        for error in exc.errors(
-            include_url=False, include_context=False, include_input=False
-        )
-    )
-    return f"{exc.title}: {locations}"
+    errors = exc.errors(include_url=False, include_context=False, include_input=False)
+    return f"{exc.title}: {_describe_locations(errors)}"
 
 
 def describe_error(error: BaseException) -> str:
@@ -186,6 +214,11 @@ def describe_error(error: BaseException) -> str:
         return describe_database_error(error)
     if isinstance(error, ValidationError):
         return describe_validation_error(error)
+    if isinstance(error, ValidationException):
+        where = f" in {error.endpoint_function}" if error.endpoint_function else ""
+        return f"{type(error).__name__}{where}: {_describe_locations(error.errors())}"
+    if isinstance(error, ScrubbedError):
+        return f"{type(error).__name__}: {error}"
     if isinstance(error, SMTPResponseException) and isinstance(error.code, int):
         return f"{type(error).__name__} code={int(error.code)}"
     if isinstance(error, AwsClientError):
@@ -195,11 +228,6 @@ def describe_error(error: BaseException) -> str:
     if isinstance(error, CoreException) and error.message:
         return f"{type(error).__name__}: {error.message}"
     return type(error).__name__
-
-
-def scrub(error: BaseException) -> ScrubbedError:
-    """Stand-in to log, report, or raise `from None` in place of `error`."""
-    return scrubbed(describe_error(error), error)
 
 
 def _printed_with(error: BaseException) -> Iterator[BaseException]:
@@ -223,6 +251,49 @@ def _printed_with(error: BaseException) -> Iterator[BaseException]:
         pending.append(link.__cause__)
 
 
+def _raised_at(error: BaseException) -> str:
+    """` at file:line function`: the innermost frame of our own code, or of a
+    library when there is none. Empty for an error that was never raised."""
+    place = ""
+    ours = False
+    for frame, line in traceback.walk_tb(error.__traceback__):
+        path = Path(frame.f_code.co_filename)
+        in_project = (
+            path.is_relative_to(_PROJECT_ROOT) and "site-packages" not in path.parts
+        )
+        if in_project or not ours:
+            name = path.relative_to(_PROJECT_ROOT) if in_project else path.name
+            place = f" at {name}:{line} {frame.f_code.co_name}"
+            ours = in_project
+    return place
+
+
+def _describe_with_chain(error: BaseException) -> str:
+    """
+    `error` and, by class and place, what a traceback of it would print below it.
+
+    A stand-in has the traceback of `error` alone, which for a wrapper or a task
+    group ends where the fault was collected, not where it happened.
+    """
+    # The driver's own errors are named in the description of the statement's.
+    drivers: set[int] = set()
+    below: list[str] = []
+    for link in _printed_with(error):
+        if isinstance(link, StatementError):
+            drivers |= {id(link.orig), id(getattr(link.orig, "__cause__", None))}
+        if link is not error and id(link) not in drivers:
+            below.append(describe_error(link) + _raised_at(link))
+    summary = describe_error(error)
+    return (
+        f"{summary} (from {', '.join(_shortened(iter(below)))})" if below else summary
+    )
+
+
+def scrub(error: BaseException) -> ScrubbedError:
+    """Stand-in to log, report, or raise `from None` in place of `error`."""
+    return scrubbed(_describe_with_chain(error), error)
+
+
 def reportable(
     error: BaseException, also_echoing: tuple[type[BaseException], ...] = ()
 ) -> BaseException:
@@ -232,10 +303,7 @@ def reportable(
     For code that meets any exception and must keep the text of an ordinary one.
     `also_echoing` names classes whose text quotes input in the caller's own work.
     """
-    for link in _printed_with(error):
-        if isinstance(link, (*_ECHOING_ERRORS, *also_echoing)):
-            summary = describe_error(error)
-            if link is not error:
-                summary += f" (from {describe_error(link)})"
-            return scrubbed(summary, error)
+    echoing = (*_ECHOING_ERRORS, *also_echoing)
+    if any(isinstance(link, echoing) for link in _printed_with(error)):
+        return scrub(error)
     return error
