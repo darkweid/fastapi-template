@@ -1,4 +1,3 @@
-# --- Build stage ---
 FROM python:3.14-slim-trixie AS builder
 
 WORKDIR /app
@@ -18,7 +17,6 @@ COPY infra/requirements/prod.txt infra/requirements/base.txt ./requirements/
 RUN pip install --upgrade pip \
     && pip install --no-cache-dir --user -r requirements/prod.txt
 
-# --- Final stage ---
 FROM python:3.14-slim-trixie
 
 WORKDIR /app
@@ -41,9 +39,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder --chown=appuser:appuser /install /install
 COPY --chown=appuser:appuser . .
 
-# The base image ships the standard library without bytecode, `.dockerignore`
-# keeps the project's out of the context and PYTHONDONTWRITEBYTECODE stops the
-# runtime from caching any, so every process would compile both on each start.
+# The base image has no bytecode and PYTHONDONTWRITEBYTECODE keeps the runtime from writing
+# any, so every process would compile everything on each start.
 RUN python -m compileall -q -j 0 /app /usr/local/lib/python3.14
 
 USER appuser

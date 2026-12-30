@@ -1,19 +1,13 @@
-# Resource profile for an 8 CPU / 16 GB box (RESOURCE_PROFILE=production),
-# loaded by infra/deploy/deploy.sh (and the Makefile's compose targets) on top
-# of infra/docker-compose.yml.
+# RESOURCE_PROFILE=production: 8 CPU / 16 GB, on top of infra/docker-compose.yml.
 #
-# Memory limits during a roll, two app containers: 5G postgres + 2 x 3G app +
-# 1.5G worker + 512M scheduler + 256M nginx + 1.5G redis = 14.75G, plus 512M for
-# the backup sidecar (profile `backup`) = 15.25G, leaving ~0.75G for the host.
-# CPU limits are ceilings, not reservations, and may add up past the box.
+# Memory limits during a roll: 5G postgres + 2 x 3G app + 1.5G worker + 512M scheduler +
+# 256M nginx + 1.5G redis + 512M backup = 15.25G. CPU limits are ceilings, not reservations.
 
 services:
   postgres:
     shm_size: 1g
-    # Bakes postgres/*.conf of this profile into the image (infra/postgres/
-    # Dockerfile), where postgresql.conf includes it last. Baked, not mounted: a
-    # changed file then changes the image the deploy rebuilds, and `up`
-    # recreates the server on it.
+    # Bakes this profile's postgres/*.conf into the image, so a changed file is a new image and
+    # `up` recreates the server.
     build:
       args:
         RESOURCE_PROFILE: production
@@ -25,7 +19,7 @@ services:
 
   app:
     environment:
-      # Workers per app container; postgres/sizing.conf max_connections counts them.
+      # Counted in max_connections of postgres/sizing.conf.
       WEB_CONCURRENCY: "6"
     deploy:
       resources:
@@ -55,8 +49,7 @@ services:
           memory: 256M
 
   redis:
-    # The base command plus maxmemory, half the container limit: an RDB/AOF
-    # rewrite fork needs the other half.
+    # Half the container limit: the fork of a rewrite needs the rest.
     command: redis-server /etc/redis/redis.conf --requirepass ${REDIS_PASSWORD} --maxmemory 768mb
     deploy:
       resources:

@@ -1,4 +1,3 @@
-# --- Build stage ---
 FROM python:3.14-slim-trixie AS builder
 
 WORKDIR /app
@@ -14,12 +13,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     make \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# Copy development requirements which include uvicorn for auto-reload
 COPY infra/requirements/dev.txt infra/requirements/base.txt ./requirements/
 RUN pip install --upgrade pip \
     && pip install --no-cache-dir --user -r requirements/dev.txt
 
-# --- Final stage ---
 FROM python:3.14-slim-trixie
 
 WORKDIR /app

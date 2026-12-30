@@ -53,7 +53,7 @@ NAME_PREFIX = "template-"
 NAME_PREFIX_COUNTS = {
     COMPOSE_FILE: 17,
     "infra/docker-compose.override.yml": 4,
-    "infra/docker-compose.test.yml": 3,
+    "infra/docker-compose.test.yml": 1,
     "infra/deploy/deploy.sh": 1,
     "Makefile": 1,
     ".github/dependabot.yml": 1,
