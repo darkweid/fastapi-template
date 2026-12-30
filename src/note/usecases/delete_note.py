@@ -29,9 +29,7 @@ class DeleteNoteUseCase:
                 raise InstanceNotFoundException("Note not found.")
             ensure_note_manage_access(note.owner_id, current_user.id, current_user.role)
 
-            deleted_note = await uow.notes.delete(uow.session, id=note_id)
-            if deleted_note is None:
-                raise InstanceNotFoundException("Note not found.")
+            await uow.notes.delete(uow.session, id=note_id)
             await uow.flush()
             await uow.publish(actor, NoteDeleted(object_id=note_id))
             await uow.commit()

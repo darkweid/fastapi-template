@@ -28,7 +28,6 @@ from src.main.presentation import (
     include_exceptions_handlers,
     include_routers,
 )
-from src.main.route_logging import log_routes_summary
 from src.main.sentry import init_sentry
 
 # uvicorn logs here whatever escapes the application, such as an error raised
@@ -105,7 +104,6 @@ def get_application() -> FastAPI:
     include_exceptions_handlers(application)
 
     include_routers(application)
-    log_routes_summary(application, include_debug_list=config.app.DEBUG)
 
     return application
 

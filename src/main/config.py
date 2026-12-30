@@ -148,26 +148,18 @@ class RedisConfig(Section):
     # Per client and process. A command above it waits for a free connection.
     REDIS_MAX_CONNECTIONS: int = Field(50, gt=0)
 
+    def _dsn(self, database: str) -> str:
+        # A generated password may contain @ / % : and break the URL.
+        password = quote(self.REDIS_PASSWORD, safe="")
+        return f"redis://:{password}@{self.REDIS_HOST}:{self.REDIS_PORT}/{database}"
+
     @property
     def dsn(self) -> str:
-        # A generated password may contain @ / % : and break the URL.
-        return (
-            f"redis://:"
-            f"{quote(self.REDIS_PASSWORD, safe='')}@"
-            f"{self.REDIS_HOST}:"
-            f"{self.REDIS_PORT}/"
-            f"{self.REDIS_DATABASE}"
-        )
+        return self._dsn(self.REDIS_DATABASE)
 
     @property
     def tasks_dsn(self) -> str:
-        return (
-            f"redis://:"
-            f"{quote(self.REDIS_PASSWORD, safe='')}@"
-            f"{self.REDIS_HOST}:"
-            f"{self.REDIS_PORT}/"
-            f"{self.REDIS_TASKS_DATABASE}"
-        )
+        return self._dsn(self.REDIS_TASKS_DATABASE)
 
 
 _INVALID_CACHE_REDIS_URL = (
@@ -341,25 +333,19 @@ class PostgresConfig(Section):
             )
         return value
 
+    def _dsn(self, scheme: str) -> str:
+        user = quote(self.POSTGRES_USER, safe="")
+        password = quote(self.POSTGRES_PASSWORD, safe="")
+        address = f"{self.POSTGRES_HOST}:{self.POSTGRES_PORT}"
+        return f"{scheme}://{user}:{password}@{address}/{self.POSTGRES_DB}"
+
     @property
     def dsn_async(self) -> str:
-        return (
-            f"postgresql+asyncpg://"
-            f"{quote(self.POSTGRES_USER, safe='')}:"
-            f"{quote(self.POSTGRES_PASSWORD, safe='')}@"
-            f"{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/"
-            f"{self.POSTGRES_DB}"
-        )
+        return self._dsn("postgresql+asyncpg")
 
     @property
     def dsn_sync(self) -> str:
-        return (
-            f"postgresql://"
-            f"{quote(self.POSTGRES_USER, safe='')}:"
-            f"{quote(self.POSTGRES_PASSWORD, safe='')}@"
-            f"{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/"
-            f"{self.POSTGRES_DB}"
-        )
+        return self._dsn("postgresql")
 
 
 class AppConfig(Section):

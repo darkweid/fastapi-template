@@ -21,64 +21,49 @@ def is_retry(context: Annotated[Context, TaskiqDepends()]) -> bool:
     return int(context.message.labels.get("_retries", 0)) > 0
 
 
-_tasks_redis_client: Redis | None = None
+class _ProcessRedis:
+    """One Redis client per worker process, opened on first use; the broker shutdown
+    hook closes it."""
+
+    def __init__(self) -> None:
+        self.client: Redis | None = None
+
+    def get(self, url: str) -> Redis:
+        if self.client is None:
+            self.client = create_redis_client(url)
+        return self.client
+
+    async def close(self) -> None:
+        if self.client is not None:
+            await self.client.aclose()
+            self.client = None
+
+
+_tasks_redis = _ProcessRedis()
+_marker_redis = _ProcessRedis()
+_cache_redis = _ProcessRedis()
+
+close_tasks_redis_client = _tasks_redis.close
+close_marker_redis_client = _marker_redis.close
+# A borrowed tasks client is left alone.
+close_cache_redis_client = _cache_redis.close
 
 
 def get_tasks_redis_singleton() -> Redis:
-    """One Redis client per worker process; closed by the broker shutdown hook."""
-    global _tasks_redis_client
-    if _tasks_redis_client is None:
-        _tasks_redis_client = create_redis_client(config.redis.dsn)
-    return _tasks_redis_client
+    return _tasks_redis.get(config.redis.dsn)
 
 
 async def get_tasks_redis_client() -> AsyncGenerator[Redis]:
     yield get_tasks_redis_singleton()
 
 
-async def close_tasks_redis_client() -> None:
-    global _tasks_redis_client
-    if _tasks_redis_client is not None:
-        await _tasks_redis_client.aclose()
-        _tasks_redis_client = None
-
-
-_marker_redis_client: Redis | None = None
-
-
 def get_marker_redis_singleton() -> Redis:
     """The receiver's client, on the broker's database."""
-    global _marker_redis_client
-    if _marker_redis_client is None:
-        _marker_redis_client = create_redis_client(config.redis.tasks_dsn)
-    return _marker_redis_client
-
-
-async def close_marker_redis_client() -> None:
-    global _marker_redis_client
-    if _marker_redis_client is not None:
-        await _marker_redis_client.aclose()
-        _marker_redis_client = None
-
-
-_cache_redis_client: Redis | None = None
+    return _marker_redis.get(config.redis.tasks_dsn)
 
 
 def get_cache_redis_singleton() -> Redis:
     """The tasks client, or one of its own when CACHE_REDIS_URL moves the cache, so
     task-side invalidations reach the instance the API caches on."""
-    global _cache_redis_client
     url = config.cache.dedicated_redis_url
-    if url is None:
-        return get_tasks_redis_singleton()
-    if _cache_redis_client is None:
-        _cache_redis_client = create_redis_client(connection_url=url)
-    return _cache_redis_client
-
-
-async def close_cache_redis_client() -> None:
-    """A borrowed tasks client is left alone."""
-    global _cache_redis_client
-    if _cache_redis_client is not None:
-        await _cache_redis_client.aclose()
-        _cache_redis_client = None
+    return get_tasks_redis_singleton() if url is None else _cache_redis.get(url)

@@ -13,7 +13,7 @@ from src.user.models import User
 router = APIRouter()
 
 
-@router.get("/", response_model=PaginatedResponse[EventLogViewModel])
+@router.get("/")
 async def list_event_logs(
     params: Annotated[EventLogListParams, Query()],
     current_user: Annotated[User, Depends(require_permission(Permission.VIEW_LOGS))],

@@ -60,7 +60,6 @@ router = APIRouter()
 @router.post(
     "/register",
     status_code=201,
-    response_model=UserProfileViewModel,
     dependencies=[Depends(RateLimiter(times=10, minutes=10))],
 )
 async def signup_user(
@@ -121,7 +120,6 @@ async def verify_email(
 
 @router.post(
     "/login",
-    response_model=TokenModel,
     # Shared by everyone behind one address; the per-email throttle of the use
     # case catches stuffing spread over many.
     dependencies=[Depends(RateLimiter(times=5, seconds=60))],
@@ -147,7 +145,6 @@ async def login_user(
 
 @router.post(
     "/login/refresh",
-    response_model=TokenModel,
     dependencies=[
         Depends(  # Bounds an unauthenticated flood
             RateLimiter(
@@ -199,7 +196,6 @@ async def get_access_by_refresh(
 
 @router.post(
     "/logout",
-    response_model=SuccessResponse,
     # No verify_csrf: it needs the refresh cookie, which is scoped to the refresh
     # route, and a forged logout only expires two cookies. The limiter bounds the
     # Redis writes of an unauthenticated flood: expired credentials are accepted.
@@ -238,7 +234,6 @@ async def logout_user(
 
 @router.post(
     "/password/reset",
-    response_model=SuccessResponse,
     dependencies=[
         Depends(
             RateLimiter(
@@ -263,7 +258,6 @@ async def send_reset_password_request(
 
 @router.put(
     "/password/reset/confirm",
-    response_model=SuccessResponse,
     dependencies=[
         Depends(
             RateLimiter(

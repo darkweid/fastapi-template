@@ -6,9 +6,8 @@ from contextlib import AsyncExitStack
 from taskiq import TaskiqEvents, TaskiqState
 
 from loggers import configure_unconfigured_root
-from src.core.cache.redis_cache import RedisCache
-from src.core.cache.runtime import reset_cache, set_cache
-from src.core.cache.serializer import JsonSerializer
+from src.core.cache.lifecycle import on_cache_startup
+from src.core.cache.runtime import reset_cache
 import src.core.email_service.tasks  # noqa: F401
 from src.core.errors.log_scrubbing import ScrubbedTracebacks, install_log_scrubbing
 from src.core.http.client import close_http_clients
@@ -42,21 +41,12 @@ register_event_subscribers()
 
 @broker.on_event(TaskiqEvents.WORKER_STARTUP)
 async def on_worker_startup(_: TaskiqState) -> None:
-    # Like the API's `on_cache_startup`, on a client of the worker's own.
     cache_client = get_cache_redis_singleton()
     # A wrong URL fails the worker at startup, or every invalidation is a silent
     # no-op.
     if config.cache.dedicated_redis_url is not None:
         await verify_redis_client(cache_client)
-    set_cache(
-        RedisCache(
-            redis_client=cache_client,
-            serializer=JsonSerializer(),
-            prefix=config.cache.CACHE_KEY_PREFIX,
-            default_ttl=config.cache.CACHE_DEFAULT_TTL,
-            enabled=config.cache.CACHE_ENABLED,
-        )
-    )
+    await on_cache_startup(cache_client)
 
 
 @broker.on_event(TaskiqEvents.WORKER_SHUTDOWN)

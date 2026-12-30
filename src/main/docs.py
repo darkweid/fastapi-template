@@ -66,18 +66,12 @@ async def verify_docs_access(
         )
 
 
-async def openapi_schema(
-    request: Request,
-    _: Annotated[None, Depends(verify_docs_access)],
-) -> JSONResponse:
+async def openapi_schema(request: Request) -> JSONResponse:
     schema: dict[str, Any] = request.app.openapi()
     return JSONResponse(schema)
 
 
-async def swagger_ui(
-    request: Request,
-    _: Annotated[None, Depends(verify_docs_access)],
-) -> HTMLResponse:
+async def swagger_ui(request: Request) -> HTMLResponse:
     return get_swagger_ui_html(
         openapi_url=OPENAPI_URL,
         title=f"{request.app.title} - Swagger UI",
@@ -85,10 +79,7 @@ async def swagger_ui(
     )
 
 
-async def redoc_ui(
-    request: Request,
-    _: Annotated[None, Depends(verify_docs_access)],
-) -> HTMLResponse:
+async def redoc_ui(request: Request) -> HTMLResponse:
     return get_redoc_html(
         openapi_url=OPENAPI_URL,
         title=f"{request.app.title} - ReDoc",
@@ -98,25 +89,15 @@ async def redoc_ui(
 def include_protected_docs(application: FastAPI) -> None:
     """FastAPI must have been built with all three URLs set to None, or the open copies
     stay."""
-    guarded = [Depends(docs_rate_limiter)]
-    application.add_api_route(
-        OPENAPI_URL,
-        openapi_schema,
-        include_in_schema=False,
-        methods=["GET"],
-        dependencies=guarded,
-    )
-    application.add_api_route(
-        DOCS_URL,
-        swagger_ui,
-        include_in_schema=False,
-        methods=["GET"],
-        dependencies=guarded,
-    )
-    application.add_api_route(
-        REDOC_URL,
-        redoc_ui,
-        include_in_schema=False,
-        methods=["GET"],
-        dependencies=guarded,
-    )
+    for path, endpoint in (
+        (OPENAPI_URL, openapi_schema),
+        (DOCS_URL, swagger_ui),
+        (REDOC_URL, redoc_ui),
+    ):
+        application.add_api_route(
+            path,
+            endpoint,
+            include_in_schema=False,
+            methods=["GET"],
+            dependencies=[Depends(docs_rate_limiter), Depends(verify_docs_access)],
+        )

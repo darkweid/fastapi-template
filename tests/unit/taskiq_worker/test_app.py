@@ -172,9 +172,9 @@ def dedicated_cache_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[InMemory
     monkeypatch.setattr(
         tasks_dependencies, "create_redis_client", lambda connection_url: dedicated
     )
-    tasks_dependencies._cache_redis_client = None
+    tasks_dependencies._cache_redis.client = None
     yield dedicated
-    tasks_dependencies._cache_redis_client = None
+    tasks_dependencies._cache_redis.client = None
 
 
 async def test_worker_cache_runs_on_the_pinged_dedicated_client(

@@ -66,16 +66,10 @@ class ResetPasswordConfirmUseCase:
                 redis_client=self.redis_client,
                 expected_mode="reset_password_token",
             )
-        except UnauthorizedException:
-            logger.info("[ResetPasswordConfirm] Token JTI is inactive or invalid.")
-            return SuccessResponse(success=False)
-
-        except jwt.ExpiredSignatureError:
-            logger.info("[ResetPasswordConfirm] Token has expired.")
-            return SuccessResponse(success=False)
-
-        except jwt.InvalidTokenError:
-            logger.info("[ResetPasswordConfirm] Token is invalid.")
+        except (UnauthorizedException, jwt.InvalidTokenError) as error:
+            logger.info(
+                "[ResetPasswordConfirm] Token refused: %s.", type(error).__name__
+            )
             return SuccessResponse(success=False)
 
         new_password_hash = await hash_password(data.password)

@@ -74,16 +74,8 @@ class VerifyEmailUseCase:
                 redis_client=self.redis_client,
                 expected_mode="verification_token",
             )
-        except UnauthorizedException:
-            logger.info("[VerifyEmail] Token JTI is inactive or invalid.")
-            return SuccessResponse(success=False)
-
-        except jwt.ExpiredSignatureError:
-            logger.info("[VerifyEmail] Token has expired.")
-            return SuccessResponse(success=False)
-
-        except jwt.InvalidTokenError:
-            logger.info("[VerifyEmail] Token is invalid.")
+        except (UnauthorizedException, jwt.InvalidTokenError) as error:
+            logger.info("[VerifyEmail] Token refused: %s.", type(error).__name__)
             return SuccessResponse(success=False)
 
         async with detached_read(self.uow.session) as read:

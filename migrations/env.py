@@ -1,6 +1,5 @@
 import alembic_postgresql_enum  # noqa
 import asyncio
-import logging
 
 from alembic import context
 from alembic.config import Config
@@ -10,30 +9,19 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 import models  # noqa
 
 from src.core.database.base import Base
-from src.core.errors.describe import describe_error
 from src.main.config import config as app_config
 
 config: Config = context.config
 target_metadata: MetaData = Base.metadata
-logger = logging.getLogger(__name__)
 
 # A migration waiting for its table lock makes every later query on the table
 # wait behind it.
 LOCK_TIMEOUT = "5s"
 
 
-def _get_postgres_dsn() -> str:
-    try:
-        dsn = app_config.postgres.dsn_async
-        return dsn
-    except Exception as e:
-        logger.error(f"An error occurred while getting DSN: {describe_error(e)}")
-        raise
-
-
 def run_migrations_offline() -> None:
     context.configure(
-        url=_get_postgres_dsn(),
+        url=app_config.postgres.dsn_async,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -61,7 +49,7 @@ def do_run_migrations(connection: Connection) -> None:
 
 async def run_async_migrations() -> None:
     connectable: AsyncEngine = create_async_engine(
-        url=_get_postgres_dsn(),
+        url=app_config.postgres.dsn_async,
         hide_parameters=True,
         connect_args={"server_settings": {"lock_timeout": LOCK_TIMEOUT}},
     )

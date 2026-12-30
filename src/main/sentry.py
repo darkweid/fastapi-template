@@ -1,14 +1,12 @@
-from collections.abc import Callable, Sequence
 import logging
 from typing import TYPE_CHECKING, Any
 
 import sentry_sdk
-from sentry_sdk.integrations import Integration
 from sentry_sdk.integrations.aiohttp import AioHttpIntegration
 from sentry_sdk.integrations.fastapi import FastApiIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.integrations.starlette import StarletteIntegration
-from sentry_sdk.types import Breadcrumb, BreadcrumbHint, Event, Hint, SpanJSON
+from sentry_sdk.types import Breadcrumb, BreadcrumbHint, Event, Hint
 
 from loggers import get_logger
 from src.core.errors.describe import reportable
@@ -22,10 +20,6 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 _sentry_initialized = False
-
-
-BeforeSend = Callable[[Event, Hint], Event | None]
-BeforeSendSpan = Callable[[SpanJSON, Hint], SpanJSON | None]
 
 # The SDK collects all of this by default, and it carries phone numbers, OTP
 # codes, passwords, tokens, email and IP addresses; its scrubber matches key
@@ -101,27 +95,15 @@ def _scrub_breadcrumb(crumb: Breadcrumb, hint: BreadcrumbHint) -> Breadcrumb:
     return crumb
 
 
-def _scrubbing(before_send: BeforeSend | None) -> BeforeSend:
-    """The caller's `before_send` runs first, so what it returns is scrubbed too."""
-
-    def scrub_and_send(event: Event, hint: Hint) -> Event | None:
-        edited = before_send(event, hint) if before_send else event
-        if edited is not None:
-            _scrub_event(edited, hint)
-            # The task id in a worker, as in the log lines.
-            if request_id := get_request_id():
-                edited.setdefault("tags", {})["request_id"] = request_id
-        return edited
-
-    return scrub_and_send
+def _before_send(event: Event, hint: Hint) -> Event:
+    _scrub_event(event, hint)
+    # The task id in a worker, as in the log lines.
+    if request_id := get_request_id():
+        event.setdefault("tags", {})["request_id"] = request_id
+    return event
 
 
-def init_sentry(
-    *,
-    disabled_integrations: Sequence[Integration] = (),
-    before_send: BeforeSend | None = None,
-    before_send_span: BeforeSendSpan | None = None,
-) -> None:
+def init_sentry() -> None:
     """Call it before the application is built: the integrations patch classes the
     middleware stack and the routes are made of."""
     global _sentry_initialized
@@ -129,7 +111,7 @@ def init_sentry(
     if _sentry_initialized:
         return
 
-    if config.app.DEBUG or getattr(config.app, "TESTING", False):
+    if config.app.DEBUG or config.app.TESTING:
         logger.info("DEBUG/TESTING enabled. Skipping Sentry initialization.")
         return
 
@@ -159,13 +141,12 @@ def init_sentry(
         ],
         # aiohttp breadcrumbs carry the full URL, and a third-party API may take
         # its token there.
-        disabled_integrations=[AioHttpIntegration(), *disabled_integrations],
+        disabled_integrations=[AioHttpIntegration()],
         # The other HTTP integrations send trace headers to every host by
         # default.
         trace_propagation_targets=[],
-        before_send=_scrubbing(before_send),
+        before_send=_before_send,
         before_breadcrumb=_scrub_breadcrumb,
-        before_send_span=before_send_span,
     )
     _sentry_initialized = True
     logger.info("Sentry initialized.")

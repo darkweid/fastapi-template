@@ -51,14 +51,13 @@ class EventLogListParams(SortableListQueryParams):
 
     def to_filters(self) -> dict[str, Any]:
         """The exact-match filters that were set: a None would read as "column is null"."""
-        return {
-            field: value
-            for field, value in (
-                ("actor_type", self.actor_type),
-                ("actor_id", self.actor_id),
-                ("object_type", self.object_type),
-                ("object_id", self.object_id),
-                ("event_type", self.event_type),
-            )
-            if value is not None
-        }
+        return self.model_dump(
+            include={
+                "actor_type",
+                "actor_id",
+                "object_type",
+                "object_id",
+                "event_type",
+            },
+            exclude_none=True,
+        )
