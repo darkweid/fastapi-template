@@ -22,7 +22,7 @@ EXAMPLE = {
     "PUBLIC_BASE_URL": "http://localhost:3000",
     "JWT_USER_SECRET_KEY": "example-jwt-user-secret-key-not-real",
     "ACCESS_TOKEN_EXPIRE_MINUTES": "30",
-    "EMAIL_USER": "user@example.com",
+    "EMAIL_USER": "user@gmail.com",
     "RESOURCE_PROFILE": "",
     "JWT_ISSUER": "fastapi-template",
 }
@@ -87,10 +87,119 @@ def test_expiry_setting_named_after_a_token_is_not_a_secret() -> None:
 
 
 def test_non_secret_value_matching_example_is_allowed() -> None:
-    actual = _deployable_env()
-    actual["EMAIL_USER"] = EXAMPLE["EMAIL_USER"]
+    """Most of the example is a good default."""
+    actual = _deployable_env() | {"EMAIL_SERVER": "smtp.gmail.com"}
+
+    assert collect_problems(EXAMPLE | {"EMAIL_SERVER": "smtp.gmail.com"}, actual) == []
+
+
+@pytest.mark.parametrize("key", ["EMAIL_USER", "EMAIL_FROM_NAME"])
+def test_an_example_mail_value_is_reported(key: str) -> None:
+    """Mail signed "string", or a login nobody owns, fails only at the first send."""
+    example = parse_env(REPO_ROOT / ".env.example")
+    actual = _deployable_env() | {key: example[key]}
+
+    assert collect_problems(EXAMPLE, actual) == [
+        f"{key} still holds the example value from .env.example"
+    ]
+
+
+@pytest.mark.parametrize("key", ["POSTGRES_PASSWORD", "REDIS_PASSWORD"])
+def test_a_blank_password_is_reported(key: str) -> None:
+    """Redis does not start on `--requirepass` with nothing after it."""
+    actual = _deployable_env() | {key: ""}
+
+    assert collect_problems(EXAMPLE, actual) == [
+        f"{key} is empty: a deploy needs it set"
+    ]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        '["http://localhost:3000"]',
+        '["https://app.example.com", "http://127.0.0.1:3000"]',
+        "https://app.example.com,http://localhost:3000",
+        "https://app.example.com;http://LOCALHOST",
+        r"[\"http://localhost:3000\"]",
+    ],
+)
+def test_a_localhost_cors_origin_is_reported(value: str) -> None:
+    """Any page served on a visitor's own machine could call the API with their
+    cookies, and the real front-end is usually the one missing."""
+    actual = _deployable_env() | {"CORS_ALLOWED_ORIGINS": value}
+
+    [problem] = collect_problems(EXAMPLE, actual)
+
+    assert problem.startswith("CORS_ALLOWED_ORIGINS names localhost")
+
+
+@pytest.mark.parametrize("value", ["", "[]", '["https://localhost.example.com"]'])
+def test_other_cors_origins_are_allowed(value: str) -> None:
+    actual = _deployable_env() | {"CORS_ALLOWED_ORIGINS": value}
 
     assert collect_problems(EXAMPLE, actual) == []
+
+
+@pytest.mark.parametrize(
+    ("enabled", "dsn", "reported"),
+    [
+        ("true", "", True),
+        ("on", " ", True),
+        ("true", "https://key@org.ingest.sentry.io/1", False),
+        ("false", "", False),
+    ],
+)
+def test_sentry_without_a_dsn_is_reported(
+    enabled: str, dsn: str, reported: bool
+) -> None:
+    """The app skips Sentry with an info line: errors would go nowhere, unnoticed."""
+    actual = _deployable_env() | {"SENTRY_ENABLED": enabled, "SENTRY_DSN": dsn}
+
+    problems = collect_problems(EXAMPLE, actual)
+
+    assert problems == (
+        ["SENTRY_DSN is empty: SENTRY_ENABLED=true needs it set"] if reported else []
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "expanded"),
+    [
+        ("pa$word1", True),
+        ('"pa$word1"', True),
+        ("pa${word}1", True),
+        ("pa$$word", True),
+        ("x'pa$word1'", True),
+        ("'pa$word1'", False),
+        ("'pa$word1' # note", False),
+        ("pa$", False),
+        ("pa$1", False),
+        ("plain # costs $five", False),
+    ],
+)
+def test_a_dollar_compose_expands_is_reported(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    raw: str,
+    expanded: bool,
+) -> None:
+    """`pa$word1` reaches the containers as `pa`: a password nobody chose, and a
+    short one."""
+    (tmp_path / ".env.example").write_text("REDIS_PASSWORD=\n")
+    (tmp_path / ".env").write_text(f"REDIS_PASSWORD={raw}\n")
+    monkeypatch.chdir(tmp_path)
+
+    if expanded:
+        with pytest.raises(SystemExit):
+            main([])
+    else:
+        main([])
+
+    output = capsys.readouterr().out
+    assert ("REDIS_PASSWORD holds a $" in output) is expanded
+    assert "word" not in output
 
 
 def test_debug_enabled_is_reported() -> None:
@@ -225,6 +334,9 @@ def test_shipped_env_example_is_rejected_as_a_deploy_config() -> None:
         "SENTRY_DSN",
         "PUBLIC_BASE_URL",
         "RESOURCE_PROFILE",
+        "CORS_ALLOWED_ORIGINS",
+        "EMAIL_USER",
+        "EMAIL_FROM_NAME",
     } <= flagged
     assert "S3_ACCESS_KEY_ID" not in flagged
     assert "S3_SECRET_ACCESS_KEY" not in flagged

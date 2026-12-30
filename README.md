@@ -71,8 +71,9 @@ caches and the `Referer` header.
 
 `scripts/ops/check_env.py` (run by the deploy workflow) rejects a `PUBLIC_BASE_URL`
 pointing at localhost, so the example value cannot reach a deploy unnoticed. It also
-rejects `TESTING=true`, `EMAIL_USE_TLS` and `EMAIL_STARTTLS` with the same value, and
-`S3_VERIFY_SSL=false` while S3 is enabled.
+rejects `TESTING=true`, `EMAIL_USE_TLS` and `EMAIL_STARTTLS` with the same value,
+`S3_VERIFY_SSL=false` while S3 is enabled, a localhost CORS origin, a blank Postgres or
+Redis password, Sentry enabled without a DSN, and a `$` that compose would expand.
 
 ## Delayed Email Attachments
 `EmailService.send_file_to_email_with_delay` queues `send_email_with_s3_attachments_task`
@@ -336,7 +337,7 @@ for `app.conf` once the certificate is in place.
 - `make test-integration` — integration suite against a throwaway PostgreSQL and Redis; `make test-all` — both suites
 - `make deploy-prod` — deploy on the server, building the image there
 - `make deploy-image APP_IMAGE=ghcr.io/<owner>/<repo>:sha-<12>` — deploy an image built by CI (the same `BUILD=0` path CD runs through `infra/deploy/deploy.sh`)
-- Both run `infra/deploy/deploy.sh`, which rolls the app without downtime: the new container starts beside the serving one, nginx moves to it once it is healthy, and the old one drains its requests before it stops. One that never turns healthy is removed and the old one keeps serving (`docs/readme/infra.md`).
+- Both run `infra/deploy/deploy.sh`, which rolls the app without downtime: the new container starts beside the serving one, nginx moves to it once it is healthy, and the old one drains its requests before it stops. One that never turns healthy is removed and the old one keeps serving; an unhealthy worker or scheduler takes the whole stack back to the last version that deployed successfully (`docs/readme/infra.md`).
 - `make ansible-deps` / `make ansible-lint` — install / lint the server provisioning in `infra/ansible`
 - `make server-bootstrap ENV=<env>`, `make server-provision ENV=<env>`, `make server-reboot ENV=<env>` — prepare a fresh server, converge it again, reboot it and wait for the stack (`infra/ansible/README.md`)
 - `make backup` — dump the database to `backups/<UTC timestamp>.dump`

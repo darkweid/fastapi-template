@@ -304,8 +304,8 @@ def test_a_new_secret_key_in_the_example_is_generated(tmp_path: Path) -> None:
 
 def test_pending_list_matches_the_deploy_gate(tmp_path: Path) -> None:
     """The summary must name exactly what check_env.py will refuse at the first
-    deploy: placeholders outside dormant S3 keys, a localhost
-    PUBLIC_BASE_URL, an empty RESOURCE_PROFILE and a token name left at the
+    deploy: placeholders outside dormant S3 keys, example mail values, a localhost
+    PUBLIC_BASE_URL or CORS origin, an empty RESOURCE_PROFILE and a token name left at the
     template's."""
     text = build_env(EXAMPLE_TEXT)
     gate = collect_problems(_parsed(EXAMPLE_TEXT, tmp_path), _parsed(text, tmp_path))

@@ -179,7 +179,10 @@ changing either later signs every session out and voids every emailed link.
 ### Other credentials
 
 `make init-project` fills `POSTGRES_PASSWORD`, `REDIS_PASSWORD` and
-`DOCS_PASSWORD`; the rest are yours.
+`DOCS_PASSWORD`; the rest are yours. Compose expands `$name` in `.env`, so
+`pa$word1` would arrive as `pa`: put a value with a `$` in single quotes.
+`check_env.py` refuses it otherwise, as it does a blank Postgres or Redis password
+and the example `EMAIL_USER` and `EMAIL_FROM_NAME`.
 
 - `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`
 - `REDIS_PASSWORD`
@@ -196,7 +199,7 @@ changing either later signs every session out and voids every emailed link.
   refuses a localhost value in a deploy.
 - `EMAIL_VERIFY_PATH`, `PASSWORD_RESET_PATH` — the frontend routes those links
   point at.
-- `CORS_ALLOWED_ORIGINS` — JSON list.
+- `CORS_ALLOWED_ORIGINS` — JSON list; a localhost origin is refused in a deploy.
 - `COOKIE_DOMAIN`, `COOKIE_SAMESITE`, `COOKIE_SECURE` — see the README
   *Auth Cookie & CSRF Configuration* section for the cross-origin SPA case.
 - `TRUST_PROXY_HOSTS` — the real proxy hops. `*` is rejected at startup, as is
@@ -217,7 +220,7 @@ changing either later signs every session out and voids every emailed link.
   project stores files; while it is off those credentials stay dormant and the
   deploy gate ignores them.
 - `SENTRY_ENABLED`, `SENTRY_DSN`, `SENTRY_ENV` — Sentry is a no-op under
-  `DEBUG` / `TESTING` regardless.
+  `DEBUG` / `TESTING` regardless. `check_env.py` refuses it enabled without a DSN.
 
 `.env.test` ships filled and is picked up whenever `TESTING=true`. Leave it
 alone unless you change the test stack itself.
