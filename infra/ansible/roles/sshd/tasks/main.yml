@@ -117,18 +117,14 @@
   # A preview (--check) does not write the drop-in, so sshd still reports the old one.
   when: not (ansible_check_mode and (sshd_dropin is changed or sshd_main_port is changed))
 
-# Asks the files, not whether this run wrote them: a run stopped before its restart
-# leaves the next one nothing to change and a daemon on the old settings.
 # Last in the role: force_handlers runs a notified restart even after a failed task,
 # and sshd does not come back on a configuration the checks above refused.
-- name: Look for sshd settings newer than the running sshd
-  ansible.builtin.shell: >-
-    find /etc/ssh/sshd_config /etc/ssh/sshd_config.d
-    -newermt "$(systemctl show --timestamp=us+utc --property=InactiveExitTimestamp --value {{ item }})"
-  register: sshd_newer_files
-  changed_when: sshd_newer_files.stdout | length > 0
-  check_mode: false
-  notify:
-    - Reload systemd units for sshd
-    - Restart sshd
-  loop: "{{ ['ssh.service'] + (['ssh.socket'] if sshd_socket.stdout == 'enabled' else []) }}"
+- name: Restart sshd if its settings are newer
+  ansible.builtin.import_role:
+    name: base
+    tasks_from: restart_outdated
+  vars:
+    base_outdated_units: "{{ ['ssh.service'] + (['ssh.socket'] if sshd_socket.stdout == 'enabled' else []) }}"
+    base_outdated_paths: [/etc/ssh/sshd_config, /etc/ssh/sshd_config.d]
+    base_outdated_handler: Restart sshd
+    base_outdated_written: "{{ sshd_dropin is changed or sshd_main_port is changed }}"
