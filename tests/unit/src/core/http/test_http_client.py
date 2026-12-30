@@ -298,6 +298,48 @@ def test_a_client_without_a_user_agent_cannot_be_built() -> None:
         HttpClient(name="test", base_url="http://x", user_agent=" ")
 
 
+async def test_a_cookie_of_one_answer_is_not_sent_with_the_next_request() -> None:
+    """Two users of one process share the client, and must not share a session."""
+    cookies: list[str | None] = []
+
+    async def handler(request: web.Request) -> web.Response:
+        cookies.append(request.headers.get("Cookie"))
+        response = web.Response()
+        response.set_cookie("sid", "first-user", domain="localhost")
+        return response
+
+    async with serve(handler) as server:
+        url = f"http://localhost:{server.port}"
+        client = HttpClient(name="test", base_url=url, user_agent=USER_AGENT)
+        for _ in range(2):
+            await client.request("GET", "/", operation="test.get")
+
+    assert cookies == [None, None]
+
+
+async def test_an_ordinary_path_with_dots_is_sent() -> None:
+    received: list[str] = []
+
+    async def handler(request: web.Request) -> web.Response:
+        received.append(request.raw_path)
+        return web.Response()
+
+    paths = [
+        "/v1.2/files/a..b.txt",
+        "/.well-known/x",
+        "/a/...",
+        "/a/b.",
+        "/a/100%25",
+        "/a?next=../b",
+    ]
+    async with serve(handler) as server:
+        client = client_for(server)
+        for path in paths:
+            await client.request("GET", path, operation="test.get")
+
+    assert received == paths
+
+
 async def test_a_path_must_be_absolute() -> None:
     with pytest.raises(ValueError):
         await refused_client().request("GET", "items", operation="test.get")

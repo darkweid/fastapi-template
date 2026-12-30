@@ -2,6 +2,7 @@ import traceback
 
 import pytest
 
+from src.core.http.client import HttpClient
 from src.core.http.errors import HttpTransportError
 from src.core.http.options import HttpTimeout
 from src.core.http.retry import RETRY_IDEMPOTENT
@@ -39,6 +40,33 @@ async def test_the_fake_refuses_a_relative_path_like_the_client() -> None:
     client refuses must fail there too, not first in production."""
     with pytest.raises(ValueError):
         await FakeHttpClient().request("POST", "sendMessage", operation="x")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/users/../admin",
+        "/users/..",
+        "/users/./1",
+        "/users/%2e%2E/admin",
+        "/users/.%2e/admin",
+        "/users/..%2fadmin",
+        "/users/%252e%252e/admin",
+        "/users/..%252fadmin",
+        "/users/..\\admin",
+        "/users/%2e%2e%5cadmin",
+        "/users/.\t./admin",
+        "/users/..?a=1",
+        "/users/..#a",
+    ],
+)
+async def test_a_path_that_leaves_the_base_url_is_refused(path: str) -> None:
+    """An id from a request must not reach another endpoint of the provider."""
+    client = HttpClient(name="x", base_url="http://localhost:1/api", user_agent="x/1")
+
+    for http in (FakeHttpClient(), client):
+        with pytest.raises(ValueError, match="segment"):
+            await http.request("GET", path, operation="x")
 
 
 async def test_the_fake_refuses_a_post_under_a_repeating_policy() -> None:

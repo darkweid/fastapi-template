@@ -1,6 +1,8 @@
 from collections.abc import Mapping, Sequence
 from enum import Enum, auto
+import re
 from typing import Protocol
+from urllib.parse import unquote
 
 from multidict import CIMultiDict
 
@@ -24,6 +26,14 @@ QueryParams = Mapping[str, str | int] | Sequence[tuple[str, str | int]]
 RequestData = Mapping[str, str] | bytes | str
 
 
+def _has_dot_segment(path: str) -> bool:
+    # Tabs and line breaks go first because yarl drops them from a URL, and the
+    # path is decoded twice because a proxy and its backend may each decode it.
+    raw = re.split(r"[?#]", re.sub(r"[\t\r\n]", "", path), maxsplit=1)[0]
+    segments = re.split(r"[/\\]", unquote(unquote(raw)))
+    return "." in segments or ".." in segments
+
+
 def validate_request(
     method: str,
     path: str,
@@ -39,6 +49,8 @@ def validate_request(
     refuses what the real client refuses."""
     if not path.startswith("/"):
         raise ValueError(f"{operation}: the path must start with '/'")
+    if _has_dot_segment(path):
+        raise ValueError(f"{operation}: the path cannot hold a '.' or '..' segment")
     if headers is not None and "User-Agent" in CIMultiDict(headers):
         raise ValueError(f"{operation}: the User-Agent is set on the client only")
     pairs = params.items() if isinstance(params, Mapping) else params or ()

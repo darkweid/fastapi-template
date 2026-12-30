@@ -181,6 +181,9 @@ class HttpClient:
             headers=self._headers,
             trace_configs=[trace],
             timeout=self._timeout.to_aiohttp(),
+            # The session serves every user of the process: a stored cookie would
+            # send one user's provider session with the next user's request.
+            cookie_jar=aiohttp.DummyCookieJar(),
             connector=aiohttp.TCPConnector(
                 limit=self._limits.connections,
                 limit_per_host=self._limits.connections_per_host,
