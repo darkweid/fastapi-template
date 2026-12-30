@@ -308,7 +308,7 @@ jobs:
         env:
           HOST_PYTHON: ${{ steps.host-python.outputs.python-path }}
         run: |
-          for script in backup_info check_env count_code_lines docs_only_change init_project; do
+          for script in backup_info check_env docs_only_change init_project; do
             "$HOST_PYTHON" -c "import runpy, sys; runpy.run_path(sys.argv[1], run_name='host_check')" "scripts/ops/$script.py"
           done
 

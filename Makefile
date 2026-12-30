@@ -250,11 +250,6 @@ test-backup: ## Back up to a local MinIO and restore from it, end to end (needs 
 .PHONY: test-all
 test-all: test test-integration ## Run the unit suite and then the integration suite
 
-.PHONY: count-code-lines
-count-code-lines: SHELL := /bin/bash
-count-code-lines: ## Count lines in tracked Python files, per top-level directory
-	@set -o pipefail; git ls-files -z -- '*.py' | python3 scripts/ops/count_code_lines.py
-
 ##@ Dependencies
 
 .PHONY: req-compile
