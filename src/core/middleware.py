@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 import re
 import time
-from urllib.parse import quote
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -23,13 +22,16 @@ from src.core.errors.describe import (
     reportable,
     sqlstate_of,
 )
-from src.core.errors.handlers import format_error_response
+from src.core.errors.handlers import (
+    UNEXPECTED_ERROR_DETAIL,
+    format_error_response,
+    logged_path,
+)
 from src.core.errors.scrubbed import scrubbed
 from src.core.request_context import request_id_var, resolve_request_id
 
 logger = get_logger(__name__)
 timing_logger = get_logger("src.request.timing", plain_format=True)
-UNEXPECTED_ERROR_DETAIL = "Unexpected error"
 STRICT_CONTENT_SECURITY_POLICY = "default-src 'self'; frame-ancestors 'none'"
 DOCS_CONTENT_SECURITY_POLICY = (
     "default-src 'self'; "
@@ -88,12 +90,6 @@ def _internal_error_response() -> JSONResponse:
     )
 
 
-def _logged_path(scope: Scope) -> str:
-    # Not `request.url.path`: that property decodes the query string and raises on
-    # one that is not UTF-8. Quoted again, or `%0A` in a path starts a log line.
-    return quote(scope["path"], safe="/:@!$&'()*+,;=~", errors="replace")
-
-
 class _TrackedSend:
     """`send` that remembers whether the response, or the WebSocket, has begun."""
 
@@ -140,7 +136,7 @@ def _log_timing(scope: Scope, status_code: int, process_time: float) -> None:
         level = timing_logger.warning
 
     level(
-        f"{category} {scope['method']} {_logged_path(scope)} "
+        f"{category} {scope['method']} {logged_path(scope)} "
         f"|{process_time:.3f}s|{status_code}"
     )
 
@@ -167,7 +163,7 @@ class DatabaseErrorMiddleware:
         except (DBAPIError, PoolTimeoutError) as exc:
             if tracked_send.started:
                 raise
-            response = _answer_database_error(exc, _logged_path(scope))
+            response = _answer_database_error(exc, logged_path(scope))
             await response(scope, receive, send)
 
 
@@ -222,7 +218,7 @@ class UnexpectedErrorMiddleware:
             failure = reportable(exc)
             logger.error(
                 "Unexpected error at %s: %s",
-                _logged_path(scope),
+                logged_path(scope),
                 failure,
                 exc_info=failure,
             )

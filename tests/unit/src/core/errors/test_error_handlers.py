@@ -171,6 +171,66 @@ async def test_generic_handler_captures_sentry_only_when_declared(
     assert len(captured) == 1
 
 
+async def test_an_infrastructure_failure_is_told_to_the_log_and_not_to_the_client(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    captured: list[BaseException] = []
+    monkeypatch.setattr(sentry_sdk, "capture_exception", captured.append)
+    try:
+        raise exc.InfrastructureException("S3 is disabled: set S3_ENABLED=true")
+    except exc.InfrastructureException as error:
+        response = await handle_core_exception(make_request(), error)
+
+    assert json.loads(response.body) == {
+        "code": "infrastructure_error",
+        "message": "Unexpected error",
+    }
+    [record] = caplog.records
+    assert "set S3_ENABLED=true" in record.getMessage()
+    assert "test_error_handlers.py" in caplog.text
+    [reported] = captured
+    assert isinstance(reported, exc.InfrastructureException)
+    assert reported.message == "S3 is disabled: set S3_ENABLED=true"
+
+
+async def test_a_refusal_is_logged_without_a_traceback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.DEBUG):
+        await handle_core_exception(
+            make_request(), exc.InstanceNotFoundException("User not found.")
+        )
+
+    [record] = caplog.records
+    assert not record.exc_info
+
+
+async def test_a_framework_5xx_is_logged_with_its_traceback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    try:
+        raise HTTPException(status_code=502, detail="Bad Gateway")
+    except HTTPException as error:
+        await handlers.handle_http_exception(make_request(), error)
+
+    assert "test_error_handlers.py" in caplog.text
+
+
+def test_the_logged_path_is_read_from_the_scope() -> None:
+    """`request.url` raises on a query that is not UTF-8, and a WebSocket has no
+    method; an error handler that fails turns a 422 into a 500."""
+    http = Request({**make_request().scope, "path": "/x\ny", "query_string": b"\xff"})
+    websocket = Request.__new__(Request)
+    websocket.scope = {"type": "websocket", "path": "/ws"}
+
+    lines = [
+        handlers.format_log_message(request, "error", "boom", include_request_path=True)
+        for request in (http, websocket)
+    ]
+
+    assert lines == ["[Error] GET /x%0Ay | boom", "[Error] WEBSOCKET /ws | boom"]
+
+
 async def test_generic_handler_reports_no_text_of_a_driver_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -327,8 +387,10 @@ async def test_backend_validation_error_keeps_the_input_out_of_logs_and_sentry(
     values: `str(exc)` and `errors()` both carry `input`."""
     captured: list[BaseException] = []
     monkeypatch.setattr(sentry_sdk, "capture_exception", captured.append)
+    # Joined here: the traceback prints this source line.
+    secret = "@".join(("secret", "example.com"))
     try:
-        SampleModel.model_validate({"field": "secret@example.com"})
+        SampleModel.model_validate({"field": secret})
     except ValidationError as error:
         validation_error = error
 
@@ -337,6 +399,7 @@ async def test_backend_validation_error_keeps_the_input_out_of_logs_and_sentry(
 
     assert "secret@example.com" not in caplog.text
     assert "SampleModel: field: int_parsing" in caplog.text
+    assert "test_error_handlers.py" in caplog.text
     [reported] = captured
     assert "secret@example.com" not in str(reported)
     assert reported.__cause__ is None

@@ -1,6 +1,7 @@
 from collections.abc import Awaitable, Callable, Iterable
 from itertools import islice
 from typing import Any, Final
+from urllib.parse import quote
 
 from fastapi import Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -9,12 +10,12 @@ from fastapi.utils import is_body_allowed_for_status_code
 from pydantic import ValidationError
 import sentry_sdk
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import Scope
 
 from loggers import get_logger
 from src.core.errors.codes import ErrorCode
-from src.core.errors.describe import describe_validation_error, reportable
-from src.core.errors.exceptions import CoreException
-from src.core.errors.scrubbed import scrubbed
+from src.core.errors.describe import describe_validation_error, reportable, scrub
+from src.core.errors.exceptions import CoreException, InfrastructureException
 
 response_logger = get_logger("app.request.error_response", plain_format=True)
 
@@ -29,6 +30,8 @@ _HTTP_STATUS_TO_ERROR_CODE = {
     429: ErrorCode.RATE_LIMITED,
 }
 
+UNEXPECTED_ERROR_DETAIL: Final = "Unexpected error"
+
 # Every unknown key and every bad item of a body makes an error of its own.
 MAX_ANSWERED_ERRORS: Final = 100
 
@@ -39,6 +42,12 @@ def format_error_response(code: ErrorCode, message: str | None) -> dict[str, Any
         "code": code,
         "message": message or "No additional details available",
     }
+
+
+def logged_path(scope: Scope) -> str:
+    # Not `request.url.path`: that property decodes the query string and raises on
+    # one that is not UTF-8. Quoted again, or `%0A` in a path starts a log line.
+    return quote(scope["path"], safe="/:@!$&'()*+,;=~", errors="replace")
 
 
 def format_log_message(
@@ -64,9 +73,9 @@ def format_log_message(
     log_msg = f"[{err}] {msg}"
 
     if include_request_path:
-        endpoint = request.url.path
-        method = request.method
-        log_msg = f"[{err}] {method} {endpoint} | {msg}"
+        # A WebSocket scope has no method.
+        method = request.scope.get("method", "WEBSOCKET")
+        log_msg = f"[{err}] {method} {logged_path(request.scope)} | {msg}"
 
     if additional_info:
         sensitive = (
@@ -92,16 +101,24 @@ def format_log_message(
 
 
 async def handle_core_exception(request: Request, exc: CoreException) -> JSONResponse:
+    """The message of an InfrastructureException names settings and providers, so
+    it goes to the log and Sentry and the client gets a fixed text."""
     log_message = format_log_message(
         request, exc.error_code, exc.message, exc.additional_info
     )
-    getattr(response_logger, exc.log_level)(log_message)
-    if exc.capture_to_sentry:
-        sentry_sdk.capture_exception(reportable(exc))
+    failure = reportable(exc) if exc.capture_to_sentry else None
+    getattr(response_logger, exc.log_level)(log_message, exc_info=failure)
+    if failure is not None:
+        sentry_sdk.capture_exception(failure)
+    message = (
+        UNEXPECTED_ERROR_DETAIL
+        if isinstance(exc, InfrastructureException)
+        else exc.message
+    )
     headers = exc.response_headers()
     return JSONResponse(
         status_code=exc.status_code,
-        content=format_error_response(exc.error_code, exc.message) | exc.body_extras(),
+        content=format_error_response(exc.error_code, message) | exc.body_extras(),
         headers=headers or None,
     )
 
@@ -130,7 +147,7 @@ async def handle_http_exception(
     message = exc.detail if isinstance(exc.detail, str) else None
     log_message = format_log_message(request, code, message, include_request_path=True)
     if exc.status_code >= 500:
-        response_logger.error(log_message)
+        response_logger.error(log_message, exc_info=reportable(exc))
     else:
         response_logger.debug(log_message)
     return JSONResponse(
@@ -194,9 +211,12 @@ async def handle_validation_error(
         summary,
         include_request_path=True,
     )
-    response_logger.error(log_message)
-    sentry_sdk.capture_exception(scrubbed(summary, exc))
+    failure = scrub(exc)
+    response_logger.error(log_message, exc_info=failure)
+    sentry_sdk.capture_exception(failure)
     return JSONResponse(
         status_code=500,
-        content=format_error_response(ErrorCode.INTERNAL_ERROR, "Unexpected error"),
+        content=format_error_response(
+            ErrorCode.INTERNAL_ERROR, UNEXPECTED_ERROR_DETAIL
+        ),
     )
