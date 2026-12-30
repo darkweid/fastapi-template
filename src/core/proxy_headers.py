@@ -1,17 +1,15 @@
 from collections.abc import Sequence
 from ipaddress import (
-    IPv4Address,
     IPv4Network,
-    IPv6Address,
     IPv6Network,
-    ip_address,
     ip_network,
 )
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from src.core.request_ip import parse_ip
+
 TrustedNetwork = IPv4Network | IPv6Network
-TrustedAddress = IPv4Address | IPv6Address
 
 # Schemes a forwarding proxy may legitimately report. Anything else would end up
 # in scope["scheme"] and from there in redirect Location headers.
@@ -84,11 +82,8 @@ def _is_trusted_host(
 ) -> bool:
     if client_host in literals:
         return True
-    try:
-        ip = ip_address(client_host)
-    except ValueError:
-        return False
-    return any(ip in network for network in networks)
+    address = parse_ip(client_host)
+    return address is not None and any(address in network for network in networks)
 
 
 def parse_forwarded_hop(value: str) -> str | None:
@@ -115,10 +110,8 @@ def parse_forwarded_hop(value: str) -> str | None:
         # one can only be the port separator of an IPv4 entry.
         host = host.split(":", 1)[0]
 
-    try:
-        return str(ip_address(host))
-    except ValueError:
-        return None
+    address = parse_ip(host)
+    return None if address is None else str(address)
 
 
 def _get_header_value(
@@ -154,7 +147,7 @@ class TrustedProxyHeadersMiddleware:
         )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        if scope["type"] == "lifespan":
             await self.app(scope, receive, send)
             return
 
@@ -165,7 +158,13 @@ class TrustedProxyHeadersMiddleware:
             if forwarded_proto:
                 scheme = forwarded_proto.split(",")[0].strip().lower()
                 if scheme in ALLOWED_FORWARDED_SCHEMES:
-                    scope["scheme"] = scheme
+                    # A proxy names the scheme of the page, `https`, for a
+                    # WebSocket as well.
+                    scope["scheme"] = (
+                        scheme.replace("http", "ws")
+                        if scope["type"] == "websocket"
+                        else scheme
+                    )
 
             forwarded_for = _get_header_value(headers, b"x-forwarded-for")
             if forwarded_for:

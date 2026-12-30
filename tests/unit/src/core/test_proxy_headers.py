@@ -23,6 +23,7 @@ async def call_middleware(
     headers: dict[str, str] | None = None,
     trusted_hosts: list[str] | None = None,
     scheme: str = "http",
+    scope_type: str = "http",
 ) -> dict[str, Any]:
     recorder = ScopeRecorder()
     middleware = TrustedProxyHeadersMiddleware(
@@ -30,7 +31,7 @@ async def call_middleware(
         trusted_hosts=TRUSTED_HOSTS if trusted_hosts is None else trusted_hosts,
     )
     scope: dict[str, Any] = {
-        "type": "http",
+        "type": scope_type,
         "method": "GET",
         "path": "/",
         "headers": [
@@ -193,6 +194,11 @@ async def test_ipv6_hop_is_accepted() -> None:
         pytest.param("[2001:db8::1], 10.0.0.9", "2001:db8::1", id="bracketed-ipv6"),
         pytest.param("2001:DB8::1, 10.0.0.9", "2001:db8::1", id="ipv6-case"),
         pytest.param(
+            "[::ffff:198.51.100.9]:443, ::ffff:10.0.0.9",
+            "198.51.100.9",
+            id="ipv4-mapped",
+        ),
+        pytest.param(
             "198.51.100.9, 10.0.0.9:443", "198.51.100.9", id="trusted-hop-port"
         ),
     ],
@@ -314,3 +320,28 @@ def test_middleware_refuses_a_range_wide_enough_to_trust_any_caller(
 @pytest.mark.parametrize("entry", ["10.0.0.0/8", "2001:db8::/32", "::1", "proxy"])
 def test_middleware_accepts_ranges_at_the_prefix_floor(entry: str) -> None:
     TrustedProxyHeadersMiddleware(ScopeRecorder(), trusted_hosts=[entry])
+
+
+@pytest.mark.asyncio
+async def test_an_ipv4_mapped_peer_is_matched_as_ipv4() -> None:
+    """A server that listens on `::` names its IPv4 proxy `::ffff:10.0.0.5`; not
+    recognized, it became the client of every request behind it."""
+    scope = await call_middleware(
+        client=("::ffff:10.0.0.5", 40000), headers={"X-Forwarded-For": "198.51.100.9"}
+    )
+
+    assert scope["client"] == ("198.51.100.9", 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("forwarded", "expected"), [("https", "wss"), ("http", "ws")])
+async def test_a_websocket_gets_its_client_and_scheme_from_the_proxy(
+    forwarded: str, expected: str
+) -> None:
+    scope = await call_middleware(
+        client=("10.0.0.5", 40000),
+        headers={"X-Forwarded-For": "198.51.100.9", "X-Forwarded-Proto": forwarded},
+        scope_type="websocket",
+    )
+
+    assert (scope["client"], scope["scheme"]) == (("198.51.100.9", 0), expected)
