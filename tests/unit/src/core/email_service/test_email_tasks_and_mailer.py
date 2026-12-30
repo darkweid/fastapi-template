@@ -16,7 +16,10 @@ from src.core.email_service.tasks import (
     send_email_task,
     send_email_with_s3_attachments_task,
 )
-from src.core.errors.exceptions import InfrastructureException
+from src.core.errors.exceptions import (
+    InfrastructureException,
+    PayloadTooLargeException,
+)
 from src.core.errors.scrubbed import NotRetryableError, ScrubbedError
 from src.main.config import config
 from taskiq_worker.middlewares import RetryMiddleware, SentryMiddleware
@@ -243,6 +246,23 @@ async def test_a_finished_mail_is_not_logged_as_delivered_to_everyone(
 
     assert "handed to the SMTP server for ['a***@b.***']" in caplog.text
     assert ADDRESS not in caplog.text
+
+
+async def test_an_attachment_over_the_upload_limit_is_not_read_into_a_mail(
+    fake_s3: InMemoryS3Client,
+    mock_mailer: MockMailer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(config.s3, "S3_ENABLED", True)
+    monkeypatch.setattr(config.s3, "S3_MAX_UPLOAD_SIZE_BYTES", 3)
+    monkeypatch.setattr(
+        tasks, "build_s3_adapter", lambda s3_config: FakeS3AdapterContext(fake_s3)
+    )
+    monkeypatch.setattr(tasks, "get_mailer", ProvideValue(mock_mailer))
+    await fake_s3.upload_bytes("a.pdf", b"1234")
+
+    with pytest.raises(PayloadTooLargeException):
+        await send_email_with_s3_attachments_task("S", [ADDRESS], ["a.pdf"], "plain")
 
 
 async def test_a_failure_with_s3_attachments_logs_no_address(

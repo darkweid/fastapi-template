@@ -15,11 +15,14 @@ from loggers import get_logger
 from src.core.errors.describe import describe_error
 from src.core.errors.exceptions import (
     InfrastructureException,
+    InstanceNotFoundException,
     InstanceProcessingException,
     PayloadTooLargeException,
 )
 from src.core.storage.s3.interface import (
     DEFAULT_MULTIPART_PART_SIZE_BYTES,
+    OBJECT_MISSING,
+    OBJECT_TOO_LARGE,
     S3ClientProtocol,
     StoredObject,
     validate_presign,
@@ -28,6 +31,7 @@ from src.core.storage.s3.interface import (
 MIN_MULTIPART_PART_SIZE_BYTES = 5 * 1024 * 1024
 MAX_MULTIPART_PARTS = 10_000
 MAX_LIST_PAGE_SIZE = 1000
+DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 # A cancelled request and close() wait for the abort, inside the 30s gunicorn drains
 # in and the 35s of stop_grace_period.
 ABORT_TIMEOUT_SECONDS = 5
@@ -227,9 +231,14 @@ class S3Adapter(S3ClientProtocol):
         key: str,
         file: UploadFile,
         *,
+        content_type: str,
         bucket: str | None = None,
     ) -> None:
-        """Upload a FastAPI UploadFile directly (small files only)."""
+        """Upload a FastAPI UploadFile directly (small files only).
+
+        `content_type` is the caller's decision: the type the client declared
+        may be text/html, which a browser would open on the bucket's domain.
+        """
         client = self._ensure_client()
         size = self._get_uploadfile_size(file)
         if size is None:
@@ -238,7 +247,7 @@ class S3Adapter(S3ClientProtocol):
                 key=key,
                 data=data,
                 bucket=bucket,
-                content_type=file.content_type or None,
+                content_type=content_type,
             )
             return
         if size > self._max_upload_size_bytes:
@@ -248,9 +257,8 @@ class S3Adapter(S3ClientProtocol):
             "Bucket": self._get_bucket(bucket),
             "Key": key,
             "Body": file.file,
+            "ContentType": content_type,
         }
-        if file.content_type:
-            put_kwargs["ContentType"] = file.content_type
         await client.put_object(**put_kwargs)
 
     async def upload_large_uploadfile(
@@ -258,16 +266,17 @@ class S3Adapter(S3ClientProtocol):
         key: str,
         file: UploadFile,
         *,
+        content_type: str,
         bucket: str | None = None,
         max_size_bytes: int,
         part_size_bytes: int = DEFAULT_MULTIPART_PART_SIZE_BYTES,
-        content_type: str | None = None,
         cache_control: str | None = None,
     ) -> None:
         """
         Upload a large UploadFile using multipart upload.
 
         Note:
+        - `content_type` is the caller's decision, as in `upload_uploadfile`.
         - Part size must be at least 5 MB (except the last part).
         - `max_size_bytes` is checked against the declared size and again against
           the bytes actually read, since a declared size may lie.
@@ -290,7 +299,7 @@ class S3Adapter(S3ClientProtocol):
                     key=key,
                     data=b"",
                     bucket=bucket,
-                    content_type=content_type or file.content_type or None,
+                    content_type=content_type,
                     cache_control=cache_control,
                 )
                 return
@@ -304,13 +313,11 @@ class S3Adapter(S3ClientProtocol):
         client = self._ensure_client()
         await file.seek(0)
         bucket_name = self._get_bucket(bucket)
-        resolved_content_type = content_type or file.content_type or None
         create_kwargs: dict[str, Any] = {
             "Bucket": bucket_name,
             "Key": key,
+            "ContentType": content_type,
         }
-        if resolved_content_type:
-            create_kwargs["ContentType"] = resolved_content_type
         if cache_control:
             create_kwargs["CacheControl"] = cache_control
 
@@ -396,13 +403,30 @@ class S3Adapter(S3ClientProtocol):
         if size > max_size_bytes:
             raise PayloadTooLargeException("Upload file size exceeds configured limit.")
 
-    async def download_bytes(self, key: str, *, bucket: str | None = None) -> bytes:
-        """Download an object into memory (small files only)."""
+    async def download_bytes(
+        self, key: str, *, max_size_bytes: int, bucket: str | None = None
+    ) -> bytes:
+        """Download an object into memory (small files only).
+
+        Raises InstanceNotFoundException for a missing object and
+        PayloadTooLargeException for one over `max_size_bytes`.
+        """
         client = self._ensure_client()
-        response = await client.get_object(Bucket=self._get_bucket(bucket), Key=key)
+        try:
+            response = await client.get_object(Bucket=self._get_bucket(bucket), Key=key)
+        except ClientError as exc:
+            if self._is_missing(exc):
+                raise InstanceNotFoundException(OBJECT_MISSING) from None
+            raise
         body = response["Body"]
-        data: bytes = await body.read()
-        return data
+        data = bytearray()
+        # Leaving the block drops the connection of a body that was not read whole.
+        async with body:
+            while chunk := await body.read(DOWNLOAD_CHUNK_BYTES):
+                data.extend(chunk)
+                if len(data) > max_size_bytes:
+                    raise PayloadTooLargeException(OBJECT_TOO_LARGE)
+        return bytes(data)
 
     def _get_uploadfile_size(self, file: UploadFile) -> int | None:
         size = getattr(file, "size", None)
@@ -645,9 +669,8 @@ class S3Adapter(S3ClientProtocol):
         """Server-side copy inside one bucket that keeps the content type and
         Cache-Control.
 
-        A missing source raises the provider's ClientError (NoSuchKey), it is
-        not reported as a quiet no-op. Copying a key onto itself is refused
-        here because S3 itself rejects it.
+        A missing source raises InstanceNotFoundException. Copying a key onto
+        itself is refused here because S3 itself rejects it.
 
         A single CopyObject takes sources up to 5 GB: a larger one is refused by
         S3 and surfaces as ClientError, so a copy that did not happen never reads
@@ -659,12 +682,17 @@ class S3Adapter(S3ClientProtocol):
             )
         client = self._ensure_client()
         name = self._get_bucket(bucket)
-        await client.copy_object(
-            Bucket=name,
-            Key=destination_key,
-            CopySource={"Bucket": name, "Key": source_key},
-            MetadataDirective="COPY",
-        )
+        try:
+            await client.copy_object(
+                Bucket=name,
+                Key=destination_key,
+                CopySource={"Bucket": name, "Key": source_key},
+                MetadataDirective="COPY",
+            )
+        except ClientError as exc:
+            if self._is_missing(exc):
+                raise InstanceNotFoundException(OBJECT_MISSING) from None
+            raise
 
     async def close(
         self,

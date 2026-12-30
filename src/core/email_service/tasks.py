@@ -116,7 +116,12 @@ async def send_email_with_s3_attachments_task(
     try:
         async with build_s3_adapter(config.s3) as s3:
             attachments = [
-                (PurePosixPath(key).name, await s3.download_bytes(key))
+                (
+                    PurePosixPath(key).name,
+                    await s3.download_bytes(
+                        key, max_size_bytes=config.s3.S3_MAX_UPLOAD_SIZE_BYTES
+                    ),
+                )
                 for key in attachment_keys
             ]
             await mailer.send_with_attachment_bytes(
