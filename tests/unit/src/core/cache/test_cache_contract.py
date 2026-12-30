@@ -205,13 +205,37 @@ async def test_delete_removes_only_the_addressed_key(cache: Cache) -> None:
     assert await cache.get(OTHER_KEY) == {"phone": "1"}
 
 
-async def test_undecodable_payload_reads_as_a_miss_and_is_dropped(
-    cache: Cache,
+@pytest.mark.parametrize("payload", ['{"unexpected": 1}', "not json"])
+async def test_a_payload_of_an_older_shape_is_a_miss_the_next_value_replaces(
+    cache: Cache, payload: str
 ) -> None:
-    await cache.set_raw(KEY, '{"unexpected": 1}', ttl=60)
+    calls: list[int] = []
+
+    async def factory() -> Sample:
+        calls.append(1)
+        return Sample(name="ada")
+
+    await cache.set_raw(KEY, payload, ttl=60)
 
     assert await cache.get(KEY, model=Sample) is None
-    assert await cache.get_raw(KEY) is None
+    for _ in range(2):
+        value = await cache.get_or_set(KEY, factory, ttl=60, model=Sample)
+        assert value == Sample(name="ada")
+    assert len(calls) == 1
+
+
+async def test_a_stored_none_is_computed_again(cache: Cache) -> None:
+    calls: list[int] = []
+
+    async def factory() -> Sample | None:
+        calls.append(1)
+        return Sample(name="ada") if len(calls) > 1 else None
+
+    assert await cache.get_or_set(KEY, factory, ttl=60, model=Sample | None) is None
+    for _ in range(2):
+        value = await cache.get_or_set(KEY, factory, ttl=60, model=Sample | None)
+        assert value == Sample(name="ada")
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize("ttl", [0, -1])

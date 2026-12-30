@@ -185,9 +185,10 @@ observes the new body. A `GET` that missed the cache before the `PATCH` and is s
 computing reserved its version counters first, so its already-stale body is not
 stored. Three gaps are left open on purpose, each bounded by the TTL:
 
-- Redis is unreachable at that moment: the counter deletion is swallowed (the cache
-  never fails a request) while the transaction commits. A value cached before the
-  outage keeps serving, and a value computed across it may still be stored.
+- Redis is unreachable at that moment: the counter deletion is swallowed while the
+  transaction commits. A value cached before the outage keeps serving, and a value
+  computed across it may still be stored. A Redis that answers but refuses the
+  deletion fails the `PATCH` instead.
 - The process dies between the commit and the after-commit invalidation: a value
   another request started computing after the invalidation inside the transaction
   and before the commit keeps serving.
@@ -205,10 +206,11 @@ The cache runs on the application's Redis unless `CACHE_REDIS_URL` names an
 instance of its own; the API and the worker then both cache there, while
 sessions, one-time challenges, rate limits and the task queue stay on the main
 instance. That instance may run `maxmemory-policy allkeys-lru`: an evicted
-version counter is a miss, never a stale hit. The cache fails open either way,
-never into errors: an unreachable Redis turns every cache call into a miss, and
-a full one (`OOM`) drops only the writes - hits keep serving and invalidation
-keeps working. Sentry hears of it once per cooldown, and of the recovery at the
+version counter is a miss, never a stale hit. A cached read
+fails open either way: an unreachable Redis turns it into a miss after at most
+half a second, and one that refuses writes (`OOM`, `MISCONF`, `READONLY`) drops
+only the writes - hits keep serving. An invalidation such a Redis refuses is
+raised, since the stale value is still being served. Sentry hears of it once per cooldown, and of the recovery at the
 first write that succeeds after a minute without a failure, so `/health/` does
 not probe the cache instance. A custom `CACHE_REDIS_URL` must percent-encode its
 password. `.env` must carry the key, blank or not: the deploy gate

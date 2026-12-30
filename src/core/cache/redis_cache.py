@@ -5,7 +5,7 @@ from redis.asyncio import Redis
 import redis.exceptions as redis_exc
 
 from loggers import get_logger
-from src.core.cache.base import BaseCache
+from src.core.cache.base import BaseCache, CacheUnavailableError
 from src.core.cache.interface import CacheKey, CacheReservation, Serializer
 from src.core.cache.redis_scripts import (
     CACHE_DELETE_SCRIPT,
@@ -16,6 +16,7 @@ from src.core.cache.redis_scripts import (
 )
 from src.core.errors.describe import describe_error
 from src.core.redis.degradation import RedisDegradationReporter
+from src.core.redis.pool import redis_deadline
 
 logger = get_logger(__name__)
 
@@ -24,16 +25,38 @@ logger = get_logger(__name__)
 # long, and a path-derived namespace makes one per guessed id.
 RESERVATION_TTL_SECONDS = 300
 
-# A lost or unresponsive connection is a cache outage worth failing open on.
-# Every other RedisError - a ResponseError from a malformed argument or a broken
-# Lua script above all - is a programmer error: swallowing it would hide the bug
-# and burn the degradation reporter's cooldown on a fake outage, muting the real one.
-TRANSPORT_ERRORS = (redis_exc.ConnectionError, redis_exc.TimeoutError)
-# The one ResponseError that is an outage: under noeviction a full Redis refuses
-# writes with OOM. Raising it would turn every cache miss into a 500 while the
-# instance the cache helped fill is already in trouble.
-CAPACITY_ERRORS = (redis_exc.OutOfMemoryError,)
-FAIL_OPEN_ERRORS = TRANSPORT_ERRORS + CAPACITY_ERRORS
+# How long a request waits for the cache: a read, a reservation or a write that takes
+# longer costs more than computing the value.
+CALL_DEADLINE_SECONDS = 0.5
+
+
+UNREACHABLE_ERRORS = (redis_exc.ConnectionError, redis_exc.TimeoutError)
+OUTAGE_ERRORS = (
+    *UNREACHABLE_ERRORS,
+    redis_exc.OutOfMemoryError,
+    redis_exc.ReadOnlyError,
+)
+
+
+def _is_outage(error: redis_exc.RedisError) -> bool:
+    """
+    True for a Redis that is unreachable, busy or refusing writes: out of memory
+    (`OOM`), unable to persist (`MISCONF`) or demoted to a replica (`READONLY`).
+
+    Any other error, a broken script above all, is a bug: swallowed, it would stay
+    hidden and burn the degradation reporter's cooldown on a fake outage.
+    """
+    if isinstance(error, OUTAGE_ERRORS):
+        return True
+    # redis-py has no class for this one.
+    return str(error).startswith("MISCONF ")
+
+
+def _is_unreachable(error: redis_exc.RedisError) -> bool:
+    # MaxConnectionsError is a ConnectionError, but the Redis behind it is healthy.
+    return isinstance(error, UNREACHABLE_ERRORS) and not isinstance(
+        error, redis_exc.MaxConnectionsError
+    )
 
 
 class RedisCache(BaseCache):
@@ -42,10 +65,14 @@ class RedisCache(BaseCache):
 
     Reads and writes go through Lua so that resolving every version counter the
     key composes from - the namespace and each of its tags - and touching the
-    value happen in a single round trip. Transport failures and OOM refusals are
-    swallowed (a cache outage must not fail a request); programmer errors -
-    unserializable values, a ttl that is not positive, a rejected command -
-    are raised. Only a stored value reports recovery.
+    value happen in a single round trip. A read, a reservation or a write has
+    `CALL_DEADLINE_SECONDS` and swallows an outage (it must not fail a request);
+    programmer errors - unserializable values, a ttl that is not positive, a
+    rejected command - are raised. Only a stored value reports recovery.
+
+    A deletion swallows only an unreachable Redis. While Redis answers, the value
+    it failed to delete is still being served, so the caller has to know; for the
+    same reason it takes the client's own timeouts, not the deadline.
     """
 
     def __init__(
@@ -73,55 +100,64 @@ class RedisCache(BaseCache):
     async def _eval(self, script: str, counters: Sequence[str], *args: Any) -> Any:
         return await self._redis.eval(script, len(counters), *counters, *args)
 
-    async def _read_raw(self, key: CacheKey) -> str | None:
+    async def _eval_or_unavailable(
+        self, operation: str, script: str, counters: Sequence[str], *args: Any
+    ) -> Any:
         try:
-            raw = await self._eval(
-                CACHE_GET_SCRIPT,
-                self._counter_keys(key),
-                self._namespace_prefix(key.namespace),
-                key.suffix,
-            )
-        except FAIL_OPEN_ERRORS as error:
-            self._on_redis_outage("read", key, error)
-            return None
-        if raw is None:
-            logger.debug("[Cache] miss %s", key)
-            return None
-        logger.debug("[Cache] hit %s", key)
-        return cast(str, raw)
+            async with redis_deadline(CALL_DEADLINE_SECONDS):
+                return await self._eval(script, counters, *args)
+        except redis_exc.RedisError as error:
+            if not _is_outage(error):
+                raise
+            self._on_outage(operation, counters, error)
+            raise CacheUnavailableError from None
 
-    async def _reserve_counters(
-        self, counters: Sequence[str]
-    ) -> CacheReservation | None:
+    async def _eval_deletion(
+        self, operation: str, script: str, counters: Sequence[str], *args: Any
+    ) -> None:
         try:
-            versions = await self._eval(
+            await self._eval(script, counters, *args)
+        except redis_exc.RedisError as error:
+            if not _is_unreachable(error):
+                raise
+            self._on_outage(operation, counters, error)
+
+    async def _read_raw(self, key: CacheKey) -> str | None:
+        raw = await self._eval_or_unavailable(
+            "read",
+            CACHE_GET_SCRIPT,
+            self._counter_keys(key),
+            self._namespace_prefix(key.namespace),
+            key.suffix,
+        )
+        logger.debug("[Cache] %s %s", "miss" if raw is None else "hit", key)
+        return cast(str | None, raw)
+
+    async def _reserve_counters(self, counters: Sequence[str]) -> CacheReservation:
+        # Not a recovery: with every counter present this read and extended them at
+        # most, which a full Redis still does.
+        return tuple(
+            await self._eval_or_unavailable(
+                "reserve",
                 CACHE_RESERVE_SCRIPT,
                 counters,
                 str(RESERVATION_TTL_SECONDS),
             )
-        except FAIL_OPEN_ERRORS as error:
-            self._on_counters_outage("reserve", counters, error)
-            return None
-        # Not a recovery: with every counter present this read and extended them at
-        # most, which a full Redis still does.
-        return tuple(versions)
+        )
 
     async def _write_raw(
         self, key: CacheKey, raw: str, ttl: int, reservation: CacheReservation
     ) -> None:
-        try:
-            stored = await self._eval(
-                CACHE_SET_SCRIPT,
-                self._counter_keys(key),
-                self._namespace_prefix(key.namespace),
-                key.suffix,
-                raw,
-                str(ttl),
-                *reservation,
-            )
-        except FAIL_OPEN_ERRORS as error:
-            self._on_redis_outage("write", key, error)
-            return
+        stored = await self._eval_or_unavailable(
+            "write",
+            CACHE_SET_SCRIPT,
+            self._counter_keys(key),
+            self._namespace_prefix(key.namespace),
+            key.suffix,
+            raw,
+            str(ttl),
+            *reservation,
+        )
         if not stored:
             logger.debug("[Cache] %s invalidated while computed, not stored", key)
             return
@@ -130,38 +166,24 @@ class RedisCache(BaseCache):
         self._reporter.report_recovered()
 
     async def _drop(self, key: CacheKey) -> None:
-        try:
-            await self._eval(
-                CACHE_DELETE_SCRIPT,
-                self._counter_keys(key),
-                self._namespace_prefix(key.namespace),
-                key.suffix,
-            )
-        except FAIL_OPEN_ERRORS as error:
-            self._on_redis_outage("delete", key, error)
+        await self._eval_deletion(
+            "delete",
+            CACHE_DELETE_SCRIPT,
+            self._counter_keys(key),
+            self._namespace_prefix(key.namespace),
+            key.suffix,
+        )
 
     async def _retire_counters(self, counters: Sequence[str]) -> None:
-        try:
-            await self._eval(CACHE_INVALIDATE_SCRIPT, counters)
-            logger.debug("[Cache] counters %s retired", list(counters))
-        except FAIL_OPEN_ERRORS as error:
-            self._on_counters_outage("invalidate", counters, error)
+        await self._eval_deletion("invalidate", CACHE_INVALIDATE_SCRIPT, counters)
 
-    def _on_counters_outage(
+    def _on_outage(
         self, operation: str, counters: Sequence[str], error: redis_exc.RedisError
     ) -> None:
         logger.warning(
-            "[Cache] %s failed for counters %s: %s",
+            "[Cache] %s failed for %s: %s",
             operation,
             list(counters),
             describe_error(error),
-        )
-        self._reporter.report_degraded(error)
-
-    def _on_redis_outage(
-        self, operation: str, key: CacheKey, error: redis_exc.RedisError
-    ) -> None:
-        logger.warning(
-            "[Cache] %s failed for %s: %s", operation, key, describe_error(error)
         )
         self._reporter.report_degraded(error)

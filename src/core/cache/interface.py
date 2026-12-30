@@ -1,7 +1,7 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Protocol, TypeVar
+from typing import Any, NamedTuple, Protocol, TypeVar
 
 T = TypeVar("T")
 
@@ -38,6 +38,17 @@ class CacheKey:
         return f"{self.namespace}/{self.suffix}{tags}"
 
 
+class CacheLookup(NamedTuple):
+    """
+    What a read found: a decoded value, or on a miss the reservation to store the
+    computed one under. A miss without a reservation must not be stored.
+    """
+
+    is_hit: bool
+    value: Any = None
+    reservation: CacheReservation | None = None
+
+
 class CacheScope(str, Enum):
     PUBLIC = "public"
     PRIVATE = "private"
@@ -51,9 +62,9 @@ class Serializer(Protocol):
 
 class Cache(Protocol):
     """
-    A value computed on a miss is stored through `get_or_set`, or through `reserve`
-    before the value is read and `set_reserved` after: an invalidation in between
-    then discards it. `set` and `set_raw` reserve at the write, so they are only
+    A value computed on a miss is stored through `get_or_set`, or through
+    `read_or_reserve` before the value is computed and `set_reserved` after: an
+    invalidation in between then discards it. `set` and `set_raw` reserve at the write, so they are only
     for a value that cannot have gone stale before the call.
     """
 
@@ -79,6 +90,18 @@ class Cache(Protocol):
         """
         ...
 
+    async def read_or_reserve(
+        self, key: CacheKey, *, model: type[T] | None = None
+    ) -> CacheLookup:
+        """
+        Read the value, or reserve its key on a miss.
+
+        A payload `model` no longer accepts is a miss, so the value stored next
+        replaces it. A read that failed reserves nothing: the same storage would
+        only make the caller wait a second time.
+        """
+        ...
+
     async def set_reserved(
         self,
         key: CacheKey,
@@ -96,7 +119,14 @@ class Cache(Protocol):
 
     async def delete(self, key: CacheKey) -> None: ...
 
-    async def invalidate(self, namespace: str) -> None: ...
+    async def invalidate(self, namespace: str) -> None:
+        """
+        Make every value of the namespace unreachable.
+
+        Raises when the storage still serves reads but did not take the deletion.
+        An unreachable storage is only reported.
+        """
+        ...
 
     async def invalidate_tags(self, *tags: str) -> None: ...
 

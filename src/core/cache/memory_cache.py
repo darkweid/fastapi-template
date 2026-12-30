@@ -71,9 +71,7 @@ class InMemoryCache(BaseCache):
             return None
         return entry.raw
 
-    async def _reserve_counters(
-        self, counters: Sequence[str]
-    ) -> CacheReservation | None:
+    async def _reserve_counters(self, counters: Sequence[str]) -> CacheReservation:
         generation = str(next(self._generations))
         return tuple(
             self._versions.setdefault(counter, generation) for counter in counters

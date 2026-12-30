@@ -373,25 +373,36 @@ three round trips: read, reserve, write. When the reservation fails, the value i
 computed and not stored; nor is a value that took longer than
 `RESERVATION_TTL_SECONDS` (five minutes) to compute, once the counters its
 reservation started have expired. `get_or_set`, `@cached` and `@cached_route` do
-this; other code calls `reserve` before it reads and `set_reserved` after.
+this; other code calls `read_or_reserve` first and `set_reserved` after computing.
 
-**Fail-open, and what it costs:** a lost connection, a timeout or an `OOM` refusal
-from a full Redis is swallowed — so a Redis outage degrades the API instead of
-breaking it. An unreachable Redis turns reads into misses and drops writes and
-counter deletions; a full one refuses only the writes, so hits keep serving and
-invalidation keeps working. The outage is reported once per cooldown, and the
-recovery only at a stored value, since under `OOM` a read proves nothing and a
-reservation of existing counters reads and extends them at most, and only after a
+**Fail-open, and what it costs:** a read, a reservation or a write swallows an
+outage, so a Redis failure degrades the API instead of breaking it. An outage is a
+lost connection, a timeout, a full connection pool, or a Redis that refuses writes:
+out of memory (`OOM`), unable to persist (`MISCONF`) or demoted to a replica
+(`READONLY`). Each of these calls has half a second
+(`CALL_DEADLINE_SECONDS`), the wait for a connection included, and a read that
+failed is not followed by a reservation, so a hung Redis costs a request one
+deadline. A Redis that only refuses writes keeps serving hits.
+
+`invalidate`, `invalidate_tags` and `delete` swallow only an unreachable Redis.
+While Redis answers, the value they failed to retire is still being served, so they
+raise: called before the commit, that fails the mutation and changes nothing. They
+have the client's own timeouts instead of the deadline. `OOM` never refuses a
+deletion.
+
+The outage is reported once per cooldown. The recovery is reported only at a stored
+value, since a Redis that refuses writes still answers reads, and only after a
 minute without a failure, so a Redis at the edge of `maxmemory` that refuses a write
-more often than once a minute stays one incident. Everything
-else Redis can raise (a
+more often than once a minute stays one incident. Everything else Redis can raise (a
 malformed command, a broken script) propagates, because that is a bug and hiding
 it would also burn the degradation reporter's cooldown and mute the report of a
-genuine outage. The price of failing open is on the write path: if the invalidation
-of a mutation is the call that gets swallowed, the transaction still commits and a
-value cached before the outage keeps serving until its TTL runs out. Route TTLs are
-the bound on that staleness; a project that needs a hard guarantee routes
-invalidation through the outbox instead.
+genuine outage.
+
+The price of failing open is on the write path: an invalidation that finds Redis
+unreachable is swallowed, the transaction still commits, and a value cached before
+the outage keeps serving until its TTL runs out. Route TTLs are the bound on that
+staleness; a project that needs a hard guarantee routes invalidation through the
+outbox instead.
 
 **Key hygiene:** a cache key's `suffix` (`CacheKey(namespace, suffix, tags)`) must
 never carry an email address, phone number, token, or other identifying value that

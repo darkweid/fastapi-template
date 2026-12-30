@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from redis.asyncio import Redis
+from redis.exceptions import ReadOnlyError
 
 from src.core.cache.interface import CacheKey
 from src.core.cache.keys import tag_version_key, value_key, version_key
@@ -568,3 +569,27 @@ async def test_a_value_misses_after_its_counter_is_evicted_and_a_sibling_writes(
     await cache.set(CacheKey("users", "2"), {"name": "Grace"})
 
     assert await cache.get(key) is None
+
+
+async def test_a_replica_serves_hits_and_refuses_an_invalidation(
+    real_redis: Redis, sentry_capture: MagicMock
+) -> None:
+    """After a failover the old primary answers READONLY to every write inside a
+    script. Hits go on, so an invalidation it refused must not pass for done."""
+    cache = _cache(real_redis)
+    hit = CacheKey("users", "hit")
+    await cache.set(hit, {"n": 1})
+
+    async def compute() -> dict[str, int]:
+        return {"n": 2}
+
+    await real_redis.replicaof("127.0.0.1", 1)
+    try:
+        assert await cache.get(hit) == {"n": 1}
+        assert await cache.get_or_set(CacheKey("notes", "1"), compute) == {"n": 2}
+        with pytest.raises(ReadOnlyError):
+            await cache.invalidate("users")
+    finally:
+        await real_redis.replicaof("NO", "ONE")
+
+    sentry_capture.assert_called_once()
