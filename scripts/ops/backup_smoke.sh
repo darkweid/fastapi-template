@@ -107,6 +107,11 @@ pgbackrest_smoke stanza-create
 "${COMPOSE[@]}" exec -T -u postgres postgres touch /var/lib/postgresql/pgbackrest/state/stanza-ready
 pgbackrest_smoke check
 
+echo "[smoke] an archive with no backup is not a success"
+if "${COMPOSE[@]}" run --rm --no-deps -T backup check-archive; then
+  fail "check-archive passed with no backup in the repository"
+fi
+
 echo "[smoke] full backup from the sidecar-shaped container"
 "${COMPOSE[@]}" run --rm --no-deps -T backup run-backup full
 "${COMPOSE[@]}" run --rm --no-deps -T backup check-archive

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Hourly: verifies archiving works end to end and that no WAL segment was
-# dropped from the async queue. A drop leaves a hole in the WAL chain, which only
-# a new backup closes; the heartbeat stays red until one succeeds.
+# Hourly: verifies archiving works end to end, that there is a backup to replay the
+# WAL onto, and that no segment was dropped from the async queue or skipped while
+# backups were off. A missing segment leaves a hole in the WAL chain, which only a new
+# backup closes; the heartbeat stays red until one succeeds.
 set -euo pipefail
 
 STATE_DIR="${STATE_DIR:-/var/lib/postgresql/pgbackrest/state}"
@@ -61,6 +62,11 @@ if [ -f "$STATE_DIR/gap-open" ]; then
 fi
 
 if [ -f "$STATE_DIR/gap-open" ]; then
+    heartbeat /fail
+    exit 1
+fi
+if ! newest="$("$(dirname "$0")/newest-backup")" || [ -z "$newest" ]; then
+    echo "check-archive: no backup of this cluster in the repository: take one with make backup-now type=full" >&2
     heartbeat /fail
     exit 1
 fi

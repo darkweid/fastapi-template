@@ -298,6 +298,24 @@ def test_check_archive_with_no_log_and_no_state_is_green(sandbox: Sandbox) -> No
     assert sandbox.pings() == [ARCHIVE_URL]
 
 
+@pytest.mark.parametrize(
+    "info", [_repository(), _repository(False, database=1, current=2)]
+)
+def test_an_archive_without_a_backup_is_red(sandbox: Sandbox, info: str) -> None:
+    """WAL alone restores nothing. Backups of the previous major version stay in the
+    list after a stanza-upgrade."""
+    result = sandbox.run("check-archive", STUB_INFO=info)
+    assert result.returncode == 1
+    assert "make backup-now type=full" in result.stderr
+    assert sandbox.pings() == [f"{ARCHIVE_URL}/fail"]
+
+
+def test_an_unreadable_repository_is_red(sandbox: Sandbox) -> None:
+    result = sandbox.run("check-archive", STUB_FAIL_ON="info")
+    assert result.returncode == 1
+    assert sandbox.pings() == [f"{ARCHIVE_URL}/fail"]
+
+
 def test_new_drops_open_a_gap_and_start_a_differential(sandbox: Sandbox) -> None:
     sandbox.write_drops(2)
     result = sandbox.run("check-archive")
