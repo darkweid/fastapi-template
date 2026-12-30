@@ -204,7 +204,7 @@ async def test_a_refused_connection_never_quotes_the_url() -> None:
         )
 
     error = caught.value
-    assert error.message == "telegram.send: ClientConnectorError"
+    assert str(error) == "telegram.send: ClientConnectorError"
     assert (error.request_sent, error.transient) == (False, True)
     assert error.__cause__ is None
     assert error.__suppress_context__
@@ -809,7 +809,7 @@ async def test_ws_connect_rejected_handshake_raises_http_transport_error() -> No
 
     error = caught.value
     assert error.operation == "test.events"
-    assert error.message == "test.events: WSServerHandshakeError status=401"
+    assert str(error) == "test.events: WSServerHandshakeError status=401"
     assert error.transient is False
     assert error.__cause__ is None
     assert error.__suppress_context__
@@ -838,7 +838,7 @@ async def test_ws_connect_a_refused_connection_never_quotes_the_url(
         )
 
     error = caught.value
-    assert error.message == "test.events: ClientConnectorError"
+    assert str(error) == "test.events: ClientConnectorError"
     assert error.transient is True
     assert error.__cause__ is None
     assert not [line for line in client_log.lines if "secret" in line]
@@ -929,7 +929,7 @@ async def test_ws_connect_never_follows_a_redirect(cross_origin: bool) -> None:
             await client.aclose()
 
     error = caught.value
-    assert error.message == "test.events: Redirect status=302"
+    assert str(error) == "test.events: Redirect status=302"
     assert error.transient is False
     assert error.__cause__ is None
     assert reached == []
@@ -946,7 +946,7 @@ async def test_ws_connect_the_handshake_is_bounded_by_the_client_timeout() -> No
             await client.ws_connect("/ari/events", operation="test.events")
         await client.aclose()
 
-    assert caught.value.message == "test.events: TimeoutError"
+    assert str(caught.value) == "test.events: TimeoutError"
     assert caught.value.transient is True
 
 

@@ -193,7 +193,7 @@ def describe_error(error: BaseException) -> str:
         if isinstance(code, str) and _SAFE_CODE.fullmatch(code):
             return f"{type(error).__name__} code={code}"
     if isinstance(error, CoreException) and error.message:
-        return f"{type(error).__name__}: {error.message}"
+        return f"{type(error).__name__}: {error}"
     return type(error).__name__
 
 

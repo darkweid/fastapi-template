@@ -19,6 +19,7 @@ class CoreException(Exception):
     def __init__(
         self, message: str | None = None, additional_info: dict[str, Any] | None = None
     ):
+        super().__init__(*(() if message is None else (message,)))
         self.message = message
         self.additional_info = additional_info
 

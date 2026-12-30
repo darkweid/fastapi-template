@@ -1,9 +1,16 @@
+import json
+import pickle
+
 from multidict import CIMultiDict, CIMultiDictProxy
 import pytest
+from starlette.requests import Request
 
+from src.core.errors import handlers
+from src.core.errors.describe import describe_error
 from src.core.http.errors import HttpTransportError
 from src.core.http.response import HttpResponse
 from src.core.http.status import is_permanent_failure
+from tests.helpers.logs import capture_logger
 
 
 def _response(
@@ -61,8 +68,37 @@ def test_a_transport_error_names_the_operation_and_the_class_only() -> None:
         "telegram.send", "ClientConnectorError", request_sent=False, transient=True
     )
 
-    assert error.message == "telegram.send: ClientConnectorError"
+    assert str(error) == "telegram.send: ClientConnectorError"
     assert (error.request_sent, error.transient) == (False, True)
+
+
+async def test_a_failed_provider_call_answers_a_fixed_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The operation and the failure are for the log, not for whoever called us."""
+    request = Request({"type": "http", "method": "GET", "path": "/", "headers": []})
+    error = HttpTransportError("telegram.send", "ClientConnectorError")
+
+    with capture_logger(caplog, handlers.response_logger):
+        response = await handlers.handle_core_exception(request, error)
+
+    assert json.loads(response.body) == {
+        "code": "infrastructure_error",
+        "message": "An external service request failed.",
+    }
+    assert "telegram.send" in caplog.text
+    assert "ClientConnectorError" in caplog.text
+    assert describe_error(error) == (
+        "HttpTransportError: telegram.send: ClientConnectorError"
+    )
+
+
+def test_a_transport_error_survives_a_copy() -> None:
+    error = HttpTransportError("telegram.send", "Boom", request_sent=False)
+
+    copied = pickle.loads(pickle.dumps(error))
+
+    assert (str(copied), copied.request_sent) == ("telegram.send: Boom", False)
 
 
 def test_a_transport_error_without_a_classification_is_never_repeated() -> None:
