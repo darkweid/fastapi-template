@@ -61,6 +61,20 @@ class ActiveChallengeRegistry:
         )
         return bool(stored)
 
+    async def is_live(
+        self,
+        purpose: str,
+        identifier: str,
+        value: str | None,
+        redis_client: Redis,
+    ) -> bool:
+        """Whether `consume` would succeed now. It claims nothing: a caller that
+        acts on the challenge still has to consume it."""
+        if not value:
+            return False
+        live = await redis_client.get(self._realm.keys.one_time(purpose, identifier))
+        return bool(live == value)
+
     async def consume(
         self,
         purpose: str,

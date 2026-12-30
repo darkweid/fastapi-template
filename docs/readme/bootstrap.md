@@ -195,7 +195,8 @@ changing either later signs every session out and voids every emailed link.
   reset links are built from it, never from the request host. `check_env.py`
   refuses a localhost value in a deploy.
 - `EMAIL_VERIFY_PATH`, `PASSWORD_RESET_PATH` — the frontend routes those links
-  point at.
+  point at. Each page asks for a password: the one chosen at registration, or the
+  new one.
 - `EMAIL_FROM_ADDRESS` — the sender of every mail. Blank means `EMAIL_USER`; set
   it when the SMTP login is not an address (SendGrid, Amazon SES).
   `check_env.py` refuses a deploy whose sender is not an address.

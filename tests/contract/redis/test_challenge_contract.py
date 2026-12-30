@@ -132,3 +132,22 @@ async def test_retiring_ends_only_the_named_challenge(redis_backend: Redis) -> N
 
     await REGISTRY.retire(VERIFICATION_PURPOSE, identifier, value, redis_backend)
     assert await redis_backend.exists(key) == 0
+
+
+async def test_only_the_live_value_is_live_and_asking_spends_nothing(
+    redis_backend: Redis,
+) -> None:
+    """A mistyped password beside a valid link must leave the link usable."""
+    identifier, value = await _issued(redis_backend)
+
+    assert await REGISTRY.is_live(
+        VERIFICATION_PURPOSE, identifier, value, redis_backend
+    )
+    assert not await REGISTRY.is_live(
+        VERIFICATION_PURPOSE, identifier, "stale", redis_backend
+    )
+
+    await REGISTRY.consume(VERIFICATION_PURPOSE, identifier, value, redis_backend)
+    assert not await REGISTRY.is_live(
+        VERIFICATION_PURPOSE, identifier, value, redis_backend
+    )

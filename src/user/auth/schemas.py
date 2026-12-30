@@ -36,6 +36,7 @@ class ResendVerificationModel(EmailNormalizationMixin, Base):
 
 class VerifyEmailRequestModel(Base):
     token: OneTimeToken
+    password: Password
 
 
 class LoginUserModel(EmailNormalizationMixin, Base):

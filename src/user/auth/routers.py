@@ -99,9 +99,9 @@ async def send_verification_email(
     "/verify",
     status_code=200,
     # POST, not GET: the token is a credential, and a GET would spread it into
-    # access logs, proxy caches and the Referer header. The limiter bounds an
-    # unauthenticated flood into JWT decode plus a DB round-trip (the signed
-    # token itself is not brute-forceable at any rate a limiter could stop);
+    # access logs, proxy caches and the Referer header. Without a live link a
+    # request costs a JWT decode and one Redis read; a password is checked only
+    # beside one, and its holder can set a new password through a reset anyway.
     # 30 per window keeps an office behind one NAT able to onboard a team.
     dependencies=[Depends(RateLimiter(times=30, minutes=15))],
 )
@@ -111,9 +111,14 @@ async def verify_email(
     use_case: Annotated[VerifyEmailUseCase, Depends(get_verify_email_use_case)],
 ) -> SuccessResponse:
     """
-    Verifies the user's email using the token from the verification link.
+    Verifies the user's email using the token from the verification link and the
+    password chosen at registration.
+
+    A wrong password answers `invalid_credentials` and leaves the link usable, so the
+    user can try again. A user who does not know the password can reset it: that
+    verifies the email too.
     """
-    return await use_case.execute(token=data.token, ip=get_client_ip(request))
+    return await use_case.execute(data=data, ip=get_client_ip(request))
 
 
 @router.post(

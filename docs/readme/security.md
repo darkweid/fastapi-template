@@ -51,13 +51,14 @@ The window has a cost. A thief who holds the session's current refresh token and
 
 ## Anti-Enumeration
 
-`src/user/auth/usecases/login.py`, `reset_password_request.py`, `resend_verification.py`
+`src/user/auth/usecases/login.py`, `reset_password_request.py`, `resend_verification.py`, `verify_email.py`
 
 Sign-in, password reset and resend verification return **identical responses** regardless of whether a user exists. Registration does not: a taken email or username answers 409 `already_exists`, limited per IP. For the others:
 - Login: verifies the password against a pre-computed dummy hash (`DUMMY_PASSWORD_HASH`) when the user is not found, producing constant execution time.
 - Password reset and resend verification: return `success=True` even if the email is not registered or the account is blocked. A blocked account is refused before the throttle claim: nothing is claimed, sent or recorded.
 - Confirming either link for a blocked account answers like an invalid token. The password reset decides on the locked row, after hashing the new password, and leaves the sessions and the login-failure counter alone.
 - A password reset also verifies an unverified account, since its link reached the same mailbox a verification mail would. A blocked one stays blocked.
+- Email verification takes the mailed link and the password chosen at registration. Anyone can register someone else's address with a password of their own; if the link alone were enough, the owner's click would activate an account the stranger can sign in to. The owner resets the password instead. A wrong password answers `invalid_credentials` and leaves the link usable. A token that is not live, a missing or a blocked account and an already verified one are answered before any password is hashed.
 
 **Why it matters:** Timing and response differences let attackers enumerate valid accounts. Dummy-hash verification eliminates the timing side-channel; uniform responses eliminate the content side-channel.
 
@@ -84,7 +85,9 @@ Redis-backed **fixed window** counter via Lua script:
   password reset). An attempt takes its slot before the password is hashed, so
   parallel guesses share the limit, and gives it back when no password was
   refused (a blocked account, an outage). Email verification accepts `POST /verify`
-  (the token never enters URLs or logs) at 30 / 15 min per IP.
+  (the token never enters URLs or logs) at 30 / 15 min per IP. It needs no throttle
+  per account: a password is checked only beside a live link, and whoever reads that
+  mailbox can set a new password anyway.
 - Refresh allows 300 / 15 min per IP and 30 / 15 min per session: a single-page app
   that keeps its access token in memory refreshes on every reload, and a whole office
   may share one address.

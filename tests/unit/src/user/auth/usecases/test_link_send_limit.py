@@ -13,6 +13,7 @@ from src.user.auth.schemas import (
     ResetPasswordModel,
     SendResetPasswordRequestModel,
     UserNewPassword,
+    VerifyEmailRequestModel,
 )
 from src.user.auth.services.email_notifier import (
     get_reset_password_notifier,
@@ -88,7 +89,7 @@ class Mailbox:
 
     async def verify(self, token: str) -> bool:
         result = await VerifyEmailUseCase(self.uow(), self.redis, self.cache).execute(
-            token
+            VerifyEmailRequestModel(token=token, password=CURRENT)
         )
         return result.success
 
@@ -119,7 +120,7 @@ async def test_a_spent_reset_link_lets_the_next_request_be_mailed(
 async def test_a_link_spent_by_a_failed_attempt_can_be_asked_for_again(
     link: str, mailbox: Mailbox
 ) -> None:
-    mailbox.users.get_single.side_effect = ConnectionError("down")
+    mailbox.users.update.side_effect = ConnectionError("down")
     claims = {"email": mailbox.user.email}
 
     with pytest.raises(ConnectionError, match="down"):
@@ -129,7 +130,7 @@ async def test_a_link_spent_by_a_failed_attempt_can_be_asked_for_again(
             )
         else:
             await mailbox.verify(await build_verification_token(claims, mailbox.redis))
-    mailbox.users.get_single.side_effect = None
+    mailbox.users.update.side_effect = None
 
     assert await mailbox.request_reset() is (link == "reset")
     assert await mailbox.request_verification() is (link == "verification")

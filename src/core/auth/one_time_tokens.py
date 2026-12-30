@@ -71,6 +71,53 @@ async def issue_one_time_token(
     return IssuedOneTimeToken(token, jti)
 
 
+class LiveOneTimeToken(NamedTuple):
+    """`jti` is what `ActiveChallengeRegistry.consume` needs to spend it."""
+
+    identifier: str
+    jti: str
+
+
+def _read_claims(
+    token: str, *, realm: AuthRealm, purpose: str, expected_mode: str | None
+) -> LiveOneTimeToken:
+    payload = decode_token(token, realm.one_time_secret(purpose))
+
+    if expected_mode is not None and payload.get("mode") != expected_mode:
+        raise UnauthorizedException(INVALID_CHALLENGE_MESSAGE)
+
+    identifier, jti = payload.get(IDENTIFIER_CLAIM), payload.get("jti")
+    if not identifier or not jti:
+        raise UnauthorizedException(INVALID_CHALLENGE_MESSAGE)
+    return LiveOneTimeToken(str(identifier), str(jti))
+
+
+async def read_one_time_token(
+    token: str,
+    *,
+    realm: AuthRealm,
+    purpose: str,
+    redis_client: Redis,
+    expected_mode: str | None = None,
+) -> LiveOneTimeToken:
+    """
+    Decode a single-use token that is live now, without spending it.
+
+    For a flow that checks something else first and must leave the link usable
+    when that fails. It raises what `decode_one_time_token` raises. Concurrent
+    callers all pass here, so the flow acts only after
+    `ActiveChallengeRegistry.consume` has accepted the jti.
+    """
+    live = _read_claims(
+        token, realm=realm, purpose=purpose, expected_mode=expected_mode
+    )
+    if not await ActiveChallengeRegistry(realm).is_live(
+        purpose, live.identifier, live.jti, redis_client
+    ):
+        raise UnauthorizedException(INVALID_CHALLENGE_MESSAGE)
+    return live
+
+
 async def decode_one_time_token(
     token: str,
     *,
@@ -93,16 +140,8 @@ async def decode_one_time_token(
     decode - a missing identifier, a mode mismatch, or a challenge that is
     superseded, spent, or claimed by a concurrent caller first.
     """
-    payload = decode_token(token, realm.one_time_secret(purpose))
-
-    if expected_mode is not None and payload.get("mode") != expected_mode:
-        raise UnauthorizedException(INVALID_CHALLENGE_MESSAGE)
-
-    identifier = payload.get(IDENTIFIER_CLAIM)
-    if not identifier:
-        raise UnauthorizedException(INVALID_CHALLENGE_MESSAGE)
-
-    await ActiveChallengeRegistry(realm).consume(
-        purpose, identifier, payload.get("jti"), redis_client
+    identifier, jti = _read_claims(
+        token, realm=realm, purpose=purpose, expected_mode=expected_mode
     )
-    return str(identifier)
+    await ActiveChallengeRegistry(realm).consume(purpose, identifier, jti, redis_client)
+    return identifier

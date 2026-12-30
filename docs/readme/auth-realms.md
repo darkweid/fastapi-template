@@ -94,7 +94,10 @@ Follow `src/user/auth/` as the worked example throughout.
    on every failure that refused no password, `clear` on success. A flow that
    mails a link claims `claim_send_slot` (`src/core/auth/send_throttle.py`)
    for its address, under `realm.keys.link_sends`, and the flow that spends or
-   retires the link deletes that key. Refresh and logout need no new
+   retires the link deletes that key. A link that confirms an address a stranger
+   could have registered is spent together with the account's password:
+   `read_one_time_token` checks the link, and `ActiveChallengeRegistry.consume`
+   spends it once the password matched. Refresh and logout need no new
    UseCase at all: import `RefreshAccessUseCase` and `LogoutUseCase` from
    `src/core/auth/usecases/` and give each a thin provider module next to the
    realm's other usecases - `src/<module>/auth/usecases/refresh_access.py`

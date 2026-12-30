@@ -64,10 +64,21 @@ Three settings govern the link (`src/main/config.py`, `AppConfig`):
   (default `/reset-password`) — the pages that receive `?token=...`.
 
 Those pages read the token out of the query string and call the API themselves:
-`POST /v1/users/auth/verify` with body `{"token": "..."}` and
-`PUT /v1/users/auth/password/reset/confirm`. Verification is a POST on purpose —
-the token is a credential, and a GET would copy it into access logs, proxy
-caches and the `Referer` header.
+`POST /v1/users/auth/verify` with body `{"token": "...", "password": "..."}` and
+`PUT /v1/users/auth/password/reset/confirm` with the same two fields. Verification
+is a POST on purpose — the token is a credential, and a GET would copy it into
+access logs, proxy caches and the `Referer` header.
+
+The verification page asks for the password chosen at registration: anyone can
+register someone else's address, so the link alone must not activate the account.
+- 400 `invalid_credentials` — wrong password. The link still works: let the user
+  try again.
+- 200 `{"success": false}` — the link is invalid, expired or already used. Offer a
+  new one through `POST /v1/users/auth/verification-email`.
+
+Link that page to the password reset as well. A reset verifies the account too, so
+it is the way in for a user who forgot the password, and for the owner of an address
+that a stranger registered.
 
 `scripts/ops/check_env.py` (run by the deploy workflow) rejects a `PUBLIC_BASE_URL`
 pointing at localhost, so the example value cannot reach a deploy unnoticed. It also

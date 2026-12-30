@@ -380,7 +380,9 @@ async def test_verify_email_endpoint(
         ProvideValue(FakeUseCase(SuccessResponse(success=True))),
     )
 
-    response = await async_client.post("/v1/users/auth/verify", json={"token": "t"})
+    response = await async_client.post(
+        "/v1/users/auth/verify", json={"token": "t", "password": "p"}
+    )
 
     assert response.status_code == 200
     assert response.json() == {"success": True}
