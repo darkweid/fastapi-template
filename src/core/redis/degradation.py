@@ -2,6 +2,7 @@ from collections.abc import Callable
 from threading import Lock
 import time
 
+from redis.exceptions import MaxConnectionsError
 import sentry_sdk
 
 DEFAULT_COOLDOWN_MS = 5 * 60_000
@@ -43,9 +44,16 @@ class RedisDegradationReporter:
         self._degraded_since_ms: int | None = None
         self._last_failure_ms: int | None = None
         self._failure_count = 0
-        self._last_report_ms: int | None = None
+        self._last_report_ms: dict[str, int] = {}
 
     def report_degraded(self, error: Exception) -> None:
+        # A full pool needs more connections or fewer callers, not a look at Redis,
+        # so it is an issue of its own with its own cooldown.
+        problem = (
+            "Redis connection pool is full"
+            if isinstance(error, MaxConnectionsError)
+            else "Redis is degraded"
+        )
         with self._lock:
             # Read under the lock, or a stale timestamp could overwrite a newer one.
             now_ms = self._clock()
@@ -53,16 +61,17 @@ class RedisDegradationReporter:
             self._failure_count += 1
             if self._degraded_since_ms is None:
                 self._degraded_since_ms = now_ms
-            elif (
-                self._last_report_ms is not None
-                and now_ms - self._last_report_ms < self._cooldown_ms
+            last_report_ms = self._last_report_ms.get(problem)
+            if (
+                last_report_ms is not None
+                and now_ms - last_report_ms < self._cooldown_ms
             ):
                 return
-            self._last_report_ms = now_ms
+            self._last_report_ms[problem] = now_ms
 
-        # The message is constant per component, so each is one Sentry issue.
+        # The message carries no state, so each problem of a component is one issue.
         sentry_sdk.capture_message(
-            f"[{self._component}] Redis is degraded",
+            f"[{self._component}] {problem}",
             level="error",
             tags={
                 "redis.component": self._component,
@@ -83,7 +92,7 @@ class RedisDegradationReporter:
             self._degraded_since_ms = None
             self._last_failure_ms = None
             self._failure_count = 0
-            self._last_report_ms = None
+            self._last_report_ms = {}
 
         # Reported a quiet window after the last failure, so the event places
         # the incident relative to itself instead of to its own timestamp.

@@ -1,3 +1,4 @@
+import socket
 import ssl
 from typing import Any
 from unittest.mock import MagicMock
@@ -50,6 +51,30 @@ def test_engine_names_an_unreachable_server(built: AsyncEngine) -> None:
     assert event.contains(built.sync_engine, "do_connect", connect_or_operational_error)
 
 
+@pytest.mark.parametrize("built", [engine, tasks_engine], ids=["api", "tasks"])
+async def test_engine_gives_up_on_a_connect_before_the_proxy_does(
+    built: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect = MagicMock(side_effect=TimeoutError)
+    monkeypatch.setattr(built.sync_engine.dialect, "connect", connect)
+
+    with pytest.raises(OperationalError):
+        await built.connect()
+
+    assert connect.call_args.kwargs["timeout"] == 10
+
+
+def test_a_connection_keeps_the_options_of_the_adapter() -> None:
+    """Behind PgBouncer a fork turns the statement cache off."""
+    dialect = MagicMock()
+
+    connection: Any = connect_or_operational_error(
+        dialect, None, [], {"prepared_statement_cache_size": 0}
+    )
+
+    assert connection._prepared_statement_cache is None
+
+
 @pytest.mark.parametrize(
     "error",
     [
@@ -84,3 +109,48 @@ def test_a_failed_handshake_is_an_unreachable_server() -> None:
 def test_a_refused_login_keeps_its_own_class() -> None:
     with pytest.raises(InvalidPasswordError):
         connect(InvalidPasswordError("password authentication failed"))
+
+
+def bounded(statement_timeout_ms: int) -> Any:
+    return connect_or_operational_error(
+        MagicMock(),
+        None,
+        [],
+        {"server_settings": {"statement_timeout": str(statement_timeout_ms)}},
+    )
+
+
+def test_the_client_gives_up_five_seconds_after_the_server() -> None:
+    """Closer, and a slow answer is cut as a lost connection; much later, and
+    nginx has answered for the application."""
+    assert bounded(30_000).statement_bound == 35
+
+
+def test_the_client_bound_is_never_lowered_inside_a_transaction() -> None:
+    connection = bounded(30_000)
+
+    connection.allow_statement_timeout(5)
+    lowered = connection.statement_bound
+    connection.allow_statement_timeout(120)
+    connection.allow_statement_timeout(60)
+
+    assert (lowered, connection.statement_bound) == (35, 125)
+
+
+def test_a_connection_without_a_server_limit_has_no_client_bound() -> None:
+    connection = bounded(0)
+
+    connection.allow_statement_timeout(5)
+
+    assert connection.statement_bound is None
+
+
+def test_a_unix_socket_gets_no_tcp_options() -> None:
+    """It refuses them, and every connection would fail."""
+    ours, theirs = socket.socketpair(socket.AF_UNIX)
+    dialect = MagicMock()
+    transport = dialect.connect.return_value.driver_connection._transport
+    transport.get_extra_info.return_value = ours
+
+    with ours, theirs:
+        connect_or_operational_error(dialect, None, [], {})

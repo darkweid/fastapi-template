@@ -238,7 +238,6 @@ async def test_a_password_changed_before_the_lock_is_judged_by_the_new_hash(
     assert await account.link_is_live() is (submitted != PASSWORD)
     assert account.users.get_single.await_args.kwargs == {
         "for_update": True,
-        "populate_existing": True,
         "email": account.user.email,
     }
 

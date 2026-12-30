@@ -2,15 +2,24 @@ from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, TypeVar, cast
 
-from pydantic import ValidationError
-
 from loggers import get_logger
-from src.core.cache.interface import CacheKey, CacheReservation, Serializer
+from src.core.cache.interface import (
+    CacheKey,
+    CacheLookup,
+    CacheReservation,
+    Serializer,
+)
 from src.core.cache.keys import tag_version_key, version_key
 
 logger = get_logger(__name__)
 
 T = TypeVar("T")
+
+_MISS = CacheLookup(is_hit=False)
+
+
+class CacheUnavailableError(Exception):
+    """Raised by a storage method during an outage; never leaves the cache."""
 
 
 class BaseCache(ABC):
@@ -18,10 +27,11 @@ class BaseCache(ABC):
     Semantics shared by every Cache implementation.
 
     Subclasses supply storage only - reading, writing, dropping a key, reserving and
-    retiring version counters. TTL validation, the `enabled` switch, serialization, key
-    composition and the decode-and-drop rule live here, so the in-memory
-    implementation the tests run against cannot drift from the Redis one that
-    serves production traffic.
+    retiring version counters - and raise `CacheUnavailableError` from a read, a
+    reservation or a write that an outage prevented. TTL validation, the `enabled`
+    switch, serialization, key composition and the rule that a payload of another
+    shape is a miss live here, so the in-memory implementation the tests run against
+    cannot drift from the Redis one that serves production traffic.
     """
 
     def __init__(
@@ -30,13 +40,11 @@ class BaseCache(ABC):
         *,
         prefix: str,
         default_ttl: int,
-        version_ttl: int,
         enabled: bool,
     ) -> None:
         self._serializer = serializer
         self._prefix = prefix
         self._default_ttl = default_ttl
-        self._version_ttl = version_ttl
         self._enabled = enabled
 
     def _counter_keys(self, key: CacheKey) -> list[str]:
@@ -59,26 +67,35 @@ class BaseCache(ABC):
             raise ValueError(
                 f"Cache ttl must be a positive number of seconds, got {resolved}."
             )
-        if resolved > self._version_ttl:
-            raise ValueError(
-                f"Cache ttl {resolved}s exceeds version_ttl {self._version_ttl}s: "
-                "a value outliving its version counter is unreachable and only "
-                "holds memory until it expires."
-            )
         return resolved
 
-    async def get(self, key: CacheKey, *, model: type[T] | None = None) -> Any:
-        raw = await self.get_raw(key)
+    async def _lookup(self, key: CacheKey, model: type[T] | None) -> CacheLookup:
+        raw = await self._read_raw(key) if self._enabled else None
         if raw is None:
-            return None
+            return _MISS
         try:
-            return self._serializer.loads(raw, model)
-        except (ValueError, ValidationError):
-            # A payload written by an older shape of the model is a miss, not an
-            # error: drop it so the next write stores the current shape.
-            logger.warning("[Cache] stale payload for %s, dropping key", key)
-            await self.delete(key)
+            return CacheLookup(is_hit=True, value=self._serializer.loads(raw, model))
+        except ValueError:
+            # Written by an older shape of the model. The next write replaces it.
+            logger.warning("[Cache] stale payload for %s, reading it as a miss", key)
+            return _MISS
+
+    async def get(self, key: CacheKey, *, model: type[T] | None = None) -> Any:
+        try:
+            return (await self._lookup(key, model)).value
+        except CacheUnavailableError:
             return None
+
+    async def read_or_reserve(
+        self, key: CacheKey, *, model: type[T] | None = None
+    ) -> CacheLookup:
+        try:
+            found = await self._lookup(key, model)
+        except CacheUnavailableError:
+            return _MISS
+        if found.is_hit:
+            return found
+        return CacheLookup(is_hit=False, reservation=await self.reserve(key))
 
     async def set(self, key: CacheKey, value: Any, *, ttl: int | None = None) -> None:
         await self.set_raw(key, self._serializer.dumps(value), ttl=ttl)
@@ -86,7 +103,10 @@ class BaseCache(ABC):
     async def get_raw(self, key: CacheKey) -> str | None:
         if not self._enabled:
             return None
-        return await self._read_raw(key)
+        try:
+            return await self._read_raw(key)
+        except CacheUnavailableError:
+            return None
 
     async def set_raw(self, key: CacheKey, raw: str, *, ttl: int | None = None) -> None:
         # A bad ttl must raise before the reservation creates counters.
@@ -96,7 +116,10 @@ class BaseCache(ABC):
     async def reserve(self, key: CacheKey) -> CacheReservation | None:
         if not self._enabled:
             return None
-        return await self._reserve_counters(self._counter_keys(key))
+        try:
+            return await self._reserve_counters(self._counter_keys(key))
+        except CacheUnavailableError:
+            return None
 
     async def set_reserved(
         self,
@@ -109,7 +132,10 @@ class BaseCache(ABC):
         resolved_ttl = self._resolve_ttl(ttl)
         if reservation is None:
             return
-        await self._write_raw(key, raw, resolved_ttl, reservation)
+        try:
+            await self._write_raw(key, raw, resolved_ttl, reservation)
+        except CacheUnavailableError:
+            return
 
     async def delete(self, key: CacheKey) -> None:
         if not self._enabled:
@@ -141,15 +167,16 @@ class BaseCache(ABC):
         ttl: int | None = None,
         model: type[T] | None = None,
     ) -> T:
-        cached = await self.get(key, model=model)
-        if cached is not None:
-            # get() is typed Any because JsonSerializer.loads is untyped without a
+        found = await self.read_or_reserve(key, model=model)
+        if found.value is not None:
+            # A lookup is untyped because JsonSerializer.loads is untyped without a
             # model; get_or_set's own contract guarantees the stored value is T.
-            return cast(T, cached)
-        reservation = await self.reserve(key)
+            return cast(T, found.value)
+        # A stored None counts as a miss here, and a hit carries no reservation.
+        reservation = await self.reserve(key) if found.is_hit else found.reservation
         value = await factory()
         await self.set_reserved(
-            key, self._serializer.dumps(value), reservation, ttl=ttl
+            key, self._serializer.dumps(value, model), reservation, ttl=ttl
         )
         return value
 
@@ -157,9 +184,7 @@ class BaseCache(ABC):
     async def _read_raw(self, key: CacheKey) -> str | None: ...
 
     @abstractmethod
-    async def _reserve_counters(
-        self, counters: Sequence[str]
-    ) -> CacheReservation | None: ...
+    async def _reserve_counters(self, counters: Sequence[str]) -> CacheReservation: ...
 
     @abstractmethod
     async def _write_raw(

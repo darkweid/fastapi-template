@@ -95,9 +95,7 @@ async def test_update_password_decides_on_the_locked_row(
             data=change_password_data(), user_id=user.id, actor=Actor.user(user.id)
         )
 
-    users_repo.get_single.assert_awaited_with(
-        fake_session, for_update=True, populate_existing=True, id=user.id
-    )
+    users_repo.get_single.assert_awaited_with(fake_session, for_update=True, id=user.id)
     users_repo.update.assert_not_awaited()
     invalidate.assert_not_awaited()
     uow.commit.assert_not_awaited()

@@ -9,6 +9,13 @@ from redis.asyncio.connection import (
 )
 from redis.exceptions import ConnectionError, TimeoutError
 
+from src.core.redis.pool import WaitingConnectionPool
+from src.main.config import config
+
+# How long a command waits for a free connection before it fails. Longer would hold
+# requests in a queue that a healthy Redis empties in milliseconds.
+POOL_WAIT_SECONDS = 5.0
+
 
 class _ReconnectOnFailedHealthCheck(AbstractConnection):
     """Reopens a pooled connection whose health-check PING failed.
@@ -61,12 +68,16 @@ def create_redis_client(
 ) -> Redis:
     """Create a Redis async client from URL. Connects lazily, on first command.
 
+    Each client owns a pool of `REDIS_MAX_CONNECTIONS`; a command above it waits.
+
     Decoding is not a parameter: the auth layer compares Lua verdicts and
     stored jti values against string literals, and every one of those
     comparisons is wrong against bytes. No caller may ask for the other one.
     """
-    return Redis.from_url(
+    pool = WaitingConnectionPool.from_url(
         connection_url,
+        max_connections=config.redis.REDIS_MAX_CONNECTIONS,
+        timeout=POOL_WAIT_SECONDS,
         decode_responses=True,
         socket_timeout=socket_timeout,
         socket_connect_timeout=socket_connect_timeout,
@@ -75,3 +86,4 @@ def create_redis_client(
             urlsplit(connection_url).scheme, _HealthCheckedConnection
         ),
     )
+    return Redis.from_pool(pool)

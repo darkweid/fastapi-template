@@ -17,6 +17,10 @@ config: Config = context.config
 target_metadata: MetaData = Base.metadata
 logger = logging.getLogger(__name__)
 
+# A migration waiting for its table lock makes every later query on the table
+# wait behind it.
+LOCK_TIMEOUT = "5s"
+
 
 def _get_postgres_dsn() -> str:
     try:
@@ -44,8 +48,11 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
+        transaction_per_migration=True,
     )
 
+    # The script runs on a connection of its own, without the engine's settings.
+    context.execute(f"SET lock_timeout = '{LOCK_TIMEOUT}'")
     with context.begin_transaction():
         context.run_migrations()
 
@@ -55,6 +62,8 @@ def do_run_migrations(connection: Connection) -> None:
         connection=connection,
         target_metadata=target_metadata,
         compare_server_default=True,
+        # PostgreSQL refuses a new enum value in the transaction that added it.
+        transaction_per_migration=True,
     )
 
     with context.begin_transaction():
@@ -67,7 +76,9 @@ async def run_async_migrations() -> None:
     and associate a connection with the context.
     """
     connectable: AsyncEngine = create_async_engine(
-        url=_get_postgres_dsn(), hide_parameters=True
+        url=_get_postgres_dsn(),
+        hide_parameters=True,
+        connect_args={"server_settings": {"lock_timeout": LOCK_TIMEOUT}},
     )
 
     async with connectable.connect() as connection:

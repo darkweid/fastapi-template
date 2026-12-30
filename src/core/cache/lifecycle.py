@@ -3,7 +3,6 @@ from contextlib import AsyncExitStack
 from redis.asyncio import Redis
 
 from loggers import get_logger
-from src.core.cache.decorators import validate_declared_ttls
 from src.core.cache.redis_cache import RedisCache
 from src.core.cache.runtime import reset_cache, set_cache
 from src.core.cache.serializer import JsonSerializer
@@ -36,17 +35,12 @@ async def open_cache_redis_client(
 
 
 async def on_cache_startup(redis_client: Redis) -> None:
-    # Routers are imported by now, so every @cached / @cached_route ttl in the
-    # application is known and a bad one fails startup instead of every request.
-    validate_declared_ttls(config.cache.CACHE_VERSION_TTL)
-
     set_cache(
         RedisCache(
             redis_client=redis_client,
             serializer=JsonSerializer(),
             prefix=config.cache.CACHE_KEY_PREFIX,
             default_ttl=config.cache.CACHE_DEFAULT_TTL,
-            version_ttl=config.cache.CACHE_VERSION_TTL,
             enabled=config.cache.CACHE_ENABLED,
         )
     )

@@ -1,8 +1,9 @@
+import json
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from taskiq import InMemoryBroker, TaskiqMessage
+from taskiq import InMemoryBroker, ScheduledTask, TaskiqMessage
 from taskiq.middlewares import SmartRetryMiddleware
 from taskiq_redis import RedisStreamBroker
 
@@ -10,6 +11,7 @@ from src.core.email_service.tasks import (
     send_email_task,
     send_email_with_s3_attachments_task,
 )
+from src.core.utils.datetime_utils import get_utc_now
 from src.user.auth.tasks import (
     send_reset_password_email_task,
     send_verification_email_task,
@@ -40,6 +42,32 @@ def test_production_broker_assembly() -> None:
     )
     assert isinstance(retry_middleware.schedule_source, RetryScheduleSource)
     assert any(isinstance(m, SentryMiddleware) for m in production.middlewares)
+
+
+def test_a_new_consumer_group_starts_at_the_first_message() -> None:
+    """taskiq_redis starts one at the newest: every message sent before the first
+    worker started, or after Redis lost its data, was skipped without a trace."""
+    production = create_production_broker()
+
+    assert isinstance(production, RedisStreamBroker)
+    assert production.consumer_id == "0"
+
+
+async def test_a_retry_is_stored_as_json() -> None:
+    """The default is pickle: whoever can write to Redis runs code in the scheduler."""
+    source = create_retry_schedule_source()
+    schedule = ScheduledTask(
+        task_name="probe",
+        labels={"_retries": 1},
+        args=["a"],
+        kwargs={"b": None},
+        time=get_utc_now(),
+    )
+
+    stored = source._serializer.dumpb(schedule.model_dump(mode="json"))  # noqa: SLF001
+
+    assert json.loads(stored)["task_name"] == "probe"
+    assert ScheduledTask.model_validate(json.loads(stored)) == schedule
 
 
 async def test_retry_schedule_source_shutdown_disconnects_its_pool() -> None:

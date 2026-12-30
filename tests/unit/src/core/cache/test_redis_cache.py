@@ -2,10 +2,11 @@
 RedisCache mechanics only.
 
 Behaviour shared with InMemoryCache (hits, misses, invalidation, ttl validation,
-the enabled switch, decode-and-drop) is asserted for both implementations in
+the enabled switch, payloads of an older shape) is asserted for both implementations in
 test_cache_contract.py.
 """
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -16,10 +17,13 @@ from src.core.cache.interface import CacheKey
 from src.core.cache.keys import tag_version_key, value_key, version_key
 from src.core.cache.redis_cache import RedisCache
 from src.core.cache.serializer import JsonSerializer
+from src.core.database.uow.sqlalchemy import SQLAlchemyUnitOfWork
+from src.core.errors.exceptions import ServiceUnavailableException
 from src.core.redis.degradation import (
     DEFAULT_RECOVERY_QUIET_MS,
     RedisDegradationReporter,
 )
+from tests.fakes.db import FakeAsyncSession
 from tests.fakes.redis import InMemoryRedis
 from tests.helpers.logs import capture_logger
 
@@ -39,7 +43,6 @@ def cache(fake_redis: InMemoryRedis) -> RedisCache:
         serializer=JsonSerializer(),
         prefix="cache",
         default_ttl=60,
-        version_ttl=604800,
         # The quiet window would mask a recovery reported by the wrong operation.
         reporter=RedisDegradationReporter("Cache", recovery_quiet_ms=0),
     )
@@ -102,31 +105,6 @@ async def test_tagged_value_key_composes_every_version(
     await cache.set(TAGGED_KEY, {"name": "ada"}, ttl=30)
 
     assert await fake_redis.ttl(await _value_key(fake_redis, TAGGED_KEY)) == 30
-
-
-async def test_write_pushes_every_counter_back_to_the_full_version_ttl(
-    cache: RedisCache, fake_redis: InMemoryRedis
-) -> None:
-    # A counter expiring under a live value makes that value unreachable; the
-    # refresh keeps a namespace that is still written to readable.
-    await cache.set(TAGGED_KEY, {"name": "ada"}, ttl=60)
-    for counter in ("cache-ver:user:1", "cache-tag:users", "cache-tag:roles"):
-        await fake_redis.expire(counter, 10)
-
-    await cache.set(TAGGED_KEY, {"name": "ada"}, ttl=60)
-
-    assert await fake_redis.ttl("cache-ver:user:1") == 604800
-    assert await fake_redis.ttl("cache-tag:users") == 604800
-    assert await fake_redis.ttl("cache-tag:roles") == 604800
-
-
-async def test_write_creates_missing_counters_with_the_version_ttl(
-    cache: RedisCache, fake_redis: InMemoryRedis
-) -> None:
-    await cache.set(KEY, {"name": "ada"}, ttl=60)
-
-    assert await fake_redis.get("cache-ver:user:1") is not None
-    assert await fake_redis.ttl("cache-ver:user:1") == 604800
 
 
 async def test_writes_on_a_pinned_clock_still_start_distinct_generations(
@@ -234,7 +212,6 @@ async def test_disabled_cache_never_touches_redis(fake_redis: InMemoryRedis) -> 
         serializer=JsonSerializer(),
         prefix="cache",
         default_ttl=60,
-        version_ttl=604800,
         enabled=False,
     )
 
@@ -244,48 +221,147 @@ async def test_disabled_cache_never_touches_redis(fake_redis: InMemoryRedis) -> 
     assert fake_redis.cache_eval_calls == 0
 
 
-OOM = redis_exc.OutOfMemoryError("command not allowed when used memory > 'maxmemory'.")
+REFUSALS = [
+    redis_exc.OutOfMemoryError("command not allowed when used memory > 'maxmemory'."),
+    redis_exc.ReadOnlyError("You can't write against a read only replica."),
+    # The texts a real Redis answers; redis-py has no class for them.
+    redis_exc.ResponseError("MISCONF Redis is configured to save RDB snapshots, but"),
+    redis_exc.ResponseError("NOREPLICAS Not enough good replicas to write."),
+    redis_exc.MaxConnectionsError("No free connection in the Redis pool"),
+]
+each_refusal = pytest.mark.parametrize(
+    "refusal", REFUSALS, ids=["OOM", "READONLY", "MISCONF", "NOREPLICAS", "full-pool"]
+)
 
 
-async def test_read_fails_open_when_redis_is_out_of_memory(
-    cache: RedisCache, fake_redis: InMemoryRedis, sentry_capture: MagicMock
+@each_refusal
+async def test_requests_survive_a_redis_that_refuses_work(
+    cache: RedisCache,
+    fake_redis: InMemoryRedis,
+    sentry_capture: MagicMock,
+    refusal: redis_exc.RedisError,
 ) -> None:
-    # Under noeviction a full Redis answers OOM. That is an outage of the shared
-    # instance, and a cache that raised it would turn every miss into a 500.
-    fake_redis.fail_next_commands(1, error=OOM)
+    """Raised, each would turn every request of a cached route into a 500."""
+    reservation = await cache.reserve(KEY)
+    fake_redis.fail_next_commands(3, error=refusal)
 
     assert await cache.get(KEY) is None
+    assert await cache.reserve(KEY) is None
+    await cache.set_reserved(KEY, "{}", reservation, ttl=60)
+
+    assert fake_redis._failures == 0  # noqa: SLF001
     assert sentry_capture.call_count == 1
 
 
-async def test_write_fails_open_when_redis_is_out_of_memory(
+@each_refusal
+@pytest.mark.parametrize("operation", ["delete", "invalidate", "invalidate_tags"])
+async def test_a_deletion_a_live_redis_refused_is_raised(
+    cache: RedisCache,
+    fake_redis: InMemoryRedis,
+    sentry_capture: MagicMock,
+    refusal: redis_exc.RedisError,
+    operation: str,
+) -> None:
+    """Redis still serves reads, so the value the caller meant to retire - a
+    revoked right among them - would be served with nobody told. A 503 is not
+    captured by itself, so the failure files one event, not two."""
+    calls = {
+        "delete": lambda: cache.delete(KEY),
+        "invalidate": lambda: cache.invalidate(KEY.namespace),
+        "invalidate_tags": lambda: cache.invalidate_tags("users"),
+    }
+    fake_redis.fail_next_commands(1, error=refusal)
+
+    with pytest.raises(ServiceUnavailableException) as raised:
+        await calls[operation]()
+
+    assert not raised.value.capture_to_sentry
+    sentry_capture.assert_called_once()
+
+
+async def test_a_deletion_refused_after_the_commit_reaches_sentry(
     cache: RedisCache, fake_redis: InMemoryRedis, sentry_capture: MagicMock
 ) -> None:
-    fake_redis.fail_next_commands(1, error=OOM)
+    """The hook runner swallows what a hook raises, so a log line was all that told
+    of a stale value left serving."""
+    uow = SQLAlchemyUnitOfWork(FakeAsyncSession())  # type: ignore[arg-type]
+    async with uow:
+        uow.add_after_commit_hook(lambda: cache.invalidate(KEY.namespace))
+        fake_redis.fail_next_commands(1, error=redis_exc.ReadOnlyError("read only"))
+        await uow.commit()
 
-    await cache.set(KEY, {"name": "ada"}, ttl=60)
+    sentry_capture.assert_called_once()
+    assert sentry_capture.call_args.kwargs["tags"]["redis.error"] == "ReadOnlyError"
 
-    assert sentry_capture.call_count == 1
 
-
-async def test_delete_fails_open_when_redis_is_out_of_memory(
+async def test_a_deletion_with_a_broken_script_is_no_outage(
     cache: RedisCache, fake_redis: InMemoryRedis, sentry_capture: MagicMock
 ) -> None:
-    fake_redis.fail_next_commands(1, error=OOM)
+    fake_redis.fail_next_commands(1, error=redis_exc.ResponseError("ERR script"))
 
-    await cache.delete(KEY)
+    with pytest.raises(redis_exc.ResponseError):
+        await cache.invalidate(KEY.namespace)
 
-    assert sentry_capture.call_count == 1
+    sentry_capture.assert_not_called()
 
 
-async def test_invalidate_fails_open_when_redis_is_out_of_memory(
-    cache: RedisCache, fake_redis: InMemoryRedis, sentry_capture: MagicMock
+class HungRedis:
+    """Accepts a command and never answers."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def eval(self, *_: object) -> None:
+        self.calls += 1
+        await asyncio.Event().wait()
+
+
+@pytest.fixture
+def hung_redis(monkeypatch: pytest.MonkeyPatch) -> HungRedis:
+    monkeypatch.setattr(redis_cache, "CALL_DEADLINE_SECONDS", 0.01)
+    return HungRedis()
+
+
+@pytest.fixture
+def hung_cache(hung_redis: HungRedis) -> RedisCache:
+    return RedisCache(
+        hung_redis,  # type: ignore[arg-type]
+        JsonSerializer(),
+        prefix="cache",
+        default_ttl=60,
+    )
+
+
+async def test_a_hung_redis_costs_a_miss_one_deadline(
+    hung_cache: RedisCache, hung_redis: HungRedis, sentry_capture: MagicMock
 ) -> None:
-    fake_redis.fail_next_commands(1, error=OOM)
+    """A read, a reservation and a write each waiting out the client's timeouts
+    held a request for 10 to 20 seconds."""
+    async with asyncio.timeout(5):
+        value = await hung_cache.get_or_set(
+            KEY, AsyncMock(return_value={"name": "ada"})
+        )
 
-    await cache.invalidate(KEY.namespace)
+    assert value == {"name": "ada"}
+    assert hung_redis.calls == 1
+    assert sentry_capture.call_args.kwargs["tags"]["redis.error"] == "TimeoutError"
 
-    assert sentry_capture.call_count == 1
+
+async def test_a_reservation_and_a_write_have_the_deadline_too(
+    hung_cache: RedisCache, hung_redis: HungRedis
+) -> None:
+    async with asyncio.timeout(5):
+        assert await hung_cache.reserve(KEY) is None
+        await hung_cache.set_reserved(KEY, "{}", ("1",))
+
+    assert hung_redis.calls == 2
+
+
+async def test_an_invalidation_outlasts_the_deadline(hung_cache: RedisCache) -> None:
+    """Given up early, it would leave the stale value served by a slow Redis."""
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.1):
+            await hung_cache.invalidate(KEY.namespace)
 
 
 async def test_a_read_delete_or_invalidation_does_not_report_recovery(
@@ -358,7 +434,6 @@ async def test_a_successful_write_reports_recovery_after_the_quiet_window(
         serializer=JsonSerializer(),
         prefix="cache",
         default_ttl=60,
-        version_ttl=604800,
         reporter=RedisDegradationReporter("Cache", clock=lambda: now_ms[0]),
     )
     fake_redis.fail_next_commands(1)

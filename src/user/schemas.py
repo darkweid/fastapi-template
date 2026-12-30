@@ -43,6 +43,8 @@ class UserProfileViewModel(Base):
     is_active: bool
 
 
+# The one cached user body. Sign-in does not invalidate it: a field that sign-in
+# writes, such as a last sign-in time, needs an invalidation in LoginUserUseCase.
 class UserSummaryViewModel(Base):
     id: UUID
     first_name: str

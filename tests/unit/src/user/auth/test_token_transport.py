@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, get_type_hints
 from unittest.mock import AsyncMock
 
 from fastapi import Depends, FastAPI, routing
@@ -408,3 +408,21 @@ def test_cached_route_decorator_order_is_preserved(app: FastAPI) -> None:
             "registered as any route's endpoint - @cached_route must sit inside "
             "@router.get, otherwise the router registers the undecorated function"
         )
+
+
+def test_a_cached_route_declares_its_response_model_as_its_return_type(
+    app: FastAPI,
+) -> None:
+    """A hit is checked against the return type. A response model that differs from
+    it can still reject an old payload, and the route then answers 500."""
+    cached_routes = [
+        route_context.original_route
+        for route_context in routing.iter_route_contexts(app.routes)
+        if isinstance(route_context.original_route, APIRoute)
+        and getattr(route_context.original_route.endpoint, "__cached_route__", False)
+    ]
+    assert cached_routes
+
+    for route in cached_routes:
+        returned = get_type_hints(route.endpoint)["return"]
+        assert route.response_model == returned, route.path

@@ -1,4 +1,3 @@
-from functools import partial
 from typing import Annotated, NoReturn
 
 from fastapi import Depends
@@ -25,7 +24,7 @@ from src.core.utils.security import (
 from src.event_log.actor import Actor
 from src.user.auth.realm import USER_AUTH_REALM, VERIFICATION_PURPOSE
 from src.user.auth.schemas import VerifyEmailRequestModel
-from src.user.cache_keys import user_cache_keys
+from src.user.cache_invalidation import invalidate_cached_user
 from src.user.events import UserEmailVerified
 from src.user.models import User
 from src.user.policies import (
@@ -113,7 +112,6 @@ class VerifyEmailUseCase:
             row = await uow.users.get_single(
                 uow.session,
                 for_update=True,
-                populate_existing=True,
                 email=email,
             )
             user = self._pending_account(row, email)
@@ -124,6 +122,9 @@ class VerifyEmailUseCase:
             ):
                 self._reject_password(email)
 
+            # Before the first change in Redis: a refused invalidation then changes
+            # nothing there.
+            await invalidate_cached_user(uow, self.cache, user.id)
             try:
                 await ActiveChallengeRegistry(USER_AUTH_REALM).consume(
                     VERIFICATION_PURPOSE,
@@ -143,10 +144,6 @@ class VerifyEmailUseCase:
             )
             if not verified_user:
                 return SuccessResponse(success=False)
-            await self.cache.invalidate(user_cache_keys.namespace(user.id))
-            uow.add_after_commit_hook(
-                partial(self.cache.invalidate, user_cache_keys.namespace(user.id))
-            )
             # Attributed to the account: the caller reads its mailbox and knows
             # its password.
             await uow.publish(

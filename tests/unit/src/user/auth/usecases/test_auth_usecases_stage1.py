@@ -715,7 +715,8 @@ async def test_reset_password_confirm_refuses_a_blocked_account(
     monkeypatch: pytest.MonkeyPatch,
     cache: InMemoryCache,
 ) -> None:
-    """Hashed first, or the fast refusal tells a blocked account apart."""
+    """Hashed first, or the fast refusal tells a blocked account apart. The link is
+    spent, or every repeat would cost another hash."""
     user = build_user(is_active=False)
     users_repo = FakeUsersRepository(user=user)
     uow = build_uow(fake_session, users_repo)
@@ -735,12 +736,56 @@ async def test_reset_password_confirm_refuses_a_blocked_account(
     assert result == SuccessResponse(success=False)
     hashed.assert_awaited_once()
     users_repo.get_single.assert_awaited_once_with(
-        fake_session, for_update=True, populate_existing=True, email=user.email
+        fake_session, for_update=True, email=user.email
     )
     users_repo.update.assert_not_awaited()
     wipe.assert_not_awaited()
     assert await fake_redis.get(failures_key) == "25"
+    assert not await fake_redis.exists(
+        USER_AUTH_REALM.keys.one_time(RESET_PASSWORD_PURPOSE, user.email)
+    )
     assert uow.published == []
+
+
+async def test_a_reset_link_superseded_while_hashing_changes_nothing(
+    fake_session: FakeAsyncSession,
+    fake_redis: InMemoryRedis,
+    monkeypatch: pytest.MonkeyPatch,
+    cache: InMemoryCache,
+) -> None:
+    """The link was live when it was read; only spending it decides."""
+    user = build_user()
+    users_repo = FakeUsersRepository(user=user, updated_user=user)
+    uow = build_uow(fake_session, users_repo)
+    claims = {"email": user.email}
+    link_key = USER_AUTH_REALM.keys.one_time(RESET_PASSWORD_PURPOSE, user.email)
+    sends_key = USER_AUTH_REALM.keys.link_sends(RESET_PASSWORD_PURPOSE, user.email)
+    failures_key = USER_AUTH_REALM.keys.login_failures(user.email)
+    await fake_redis.setex(sends_key, 600, "1")
+    await fake_redis.setex(failures_key, 600, "25")
+    token = await build_reset_password_token(claims, fake_redis)
+    newer: list[str | None] = []
+
+    async def hash_beside_a_new_request(_: str) -> str:
+        await build_reset_password_token(claims, fake_redis)
+        newer.append(await fake_redis.get(link_key))
+        return "hash"
+
+    monkeypatch.setattr(
+        "src.user.auth.usecases.reset_password_confirm.hash_password",
+        hash_beside_a_new_request,
+    )
+
+    result = await ResetPasswordConfirmUseCase(uow, fake_redis, cache).execute(
+        ResetPasswordModel(token=token, password="StrongPass1!")
+    )
+
+    assert result == SuccessResponse(success=False)
+    users_repo.update.assert_not_awaited()
+    assert uow.published == []
+    assert [await fake_redis.get(link_key)] == newer
+    assert await fake_redis.get(sends_key) == "1"
+    assert await fake_redis.get(failures_key) == "25"
 
 
 async def test_register_logs_the_id_and_no_personal_data(

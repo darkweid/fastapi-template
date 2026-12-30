@@ -1,4 +1,3 @@
-from functools import partial
 from typing import Annotated
 from uuid import UUID
 
@@ -12,7 +11,7 @@ from src.core.database.uow import ApplicationUnitOfWork
 from src.core.errors.exceptions import InstanceNotFoundException
 from src.event_log.actor import Actor
 from src.event_log.changes import changed_fields
-from src.user.cache_keys import user_cache_keys
+from src.user.cache_invalidation import invalidate_cached_user
 from src.user.events import UserProfileUpdated
 from src.user.schemas import UserProfileUpdateModel, UserProfileViewModel
 
@@ -48,7 +47,7 @@ class UpdateUserProfileUseCase:
         update_data = data.model_dump(exclude_unset=True)
         async with self.uow as uow:
             stored_user = await uow.users.get_single(
-                uow.session, for_update=True, populate_existing=True, id=user_id
+                uow.session, for_update=True, id=user_id
             )
             if not stored_user:
                 raise InstanceNotFoundException("User not found.")
@@ -58,15 +57,7 @@ class UpdateUserProfileUseCase:
             if not updated_user:
                 raise InstanceNotFoundException("User not found.")
             await uow.flush()
-            # Two bumps by design. Pre-commit covers the crash direction: a bump
-            # that outlives a rolled-back transaction only costs a cold cache.
-            # The post-commit bump retires what a reader cached from the old row
-            # between the first bump and the commit, and the reservation of one
-            # still computing from it, whose write is then refused.
-            await self.cache.invalidate(user_cache_keys.namespace(user_id))
-            uow.add_after_commit_hook(
-                partial(self.cache.invalidate, user_cache_keys.namespace(user_id))
-            )
+            await invalidate_cached_user(uow, self.cache, user_id)
             if changes:
                 # The empty body still bumps the cache above, but it changed no
                 # column and has nothing to record.

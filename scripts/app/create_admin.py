@@ -8,7 +8,6 @@ values meant to be edited afterwards through the application itself.
 
 import asyncio
 from contextlib import AsyncExitStack
-from functools import partial
 import os
 import sys
 
@@ -43,7 +42,7 @@ from src.user.auth.realm import (
     VERIFICATION_PURPOSE,
 )
 from src.user.auth.schemas import CreateUserModel
-from src.user.cache_keys import user_cache_keys
+from src.user.cache_invalidation import invalidate_cached_user
 from src.user.enums import UserRole
 from src.user.events import UserPasswordReset, UserRoleGranted
 
@@ -106,7 +105,7 @@ async def ensure_admin(
         # Locked: a second run waits here and finds the admin the first one made,
         # and a sign-in holding the row has its session in Redis before the wipe.
         existing_user = await uow.users.get_single(
-            uow.session, for_update=True, populate_existing=True, email=normalized_email
+            uow.session, for_update=True, email=normalized_email
         )
         if existing_user and existing_user.role == UserRole.ADMIN:
             logger.warning(
@@ -128,6 +127,9 @@ async def ensure_admin(
                 id=existing_user.id,
             )
             await uow.flush()
+            # Before the first change in Redis: a refused invalidation then changes
+            # nothing there.
+            await invalidate_cached_user(uow, cache, existing_user.id)
             await invalidate_all_sessions(
                 str(existing_user.id), redis_client, keys=USER_AUTH_REALM.keys
             )
@@ -138,9 +140,6 @@ async def ensure_admin(
                 await retire_mailed_link(
                     USER_AUTH_REALM, purpose, normalized_email, redis_client
                 )
-            namespace = user_cache_keys.namespace(existing_user.id)
-            await cache.invalidate(namespace)
-            uow.add_after_commit_hook(partial(cache.invalidate, namespace))
             await uow.publish(
                 Actor.system(), UserPasswordReset(object_id=existing_user.id)
             )

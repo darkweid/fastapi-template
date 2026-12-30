@@ -34,6 +34,9 @@ services:
     logging: !reset null
     image: template-app-dev-image:latest
     command: taskiq worker taskiq_worker.app:broker --receiver taskiq_worker.receiver:IdempotencyReceiver --max-async-tasks 20 --reload
+    environment:
+      # --reload runs one process whatever --workers says.
+      WORKER_PROCESSES: "1"
     volumes:
       - ..:/app
       - /app/.venv

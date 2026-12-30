@@ -206,8 +206,8 @@ Nginx additionally sets `server_tokens off` (hides version) and `client_max_body
 `src/core/middleware.py`, `src/core/errors/exceptions.py`, `src/core/errors/describe.py`
 
 - All domain code raises project-specific exceptions (`UnauthorizedException`, `AccessForbiddenException`, etc.) — never raw `HTTPException`.
-- PostgreSQL errors are mapped to safe HTTP responses: unique violation to 409, foreign key to 400, others to generic 500.
-- An unreachable database answers 503 `service_unavailable`: a connection that could not be opened (`do_connect` listener in `src/core/database/engine.py`), an exhausted pool, a connection lost later, or SQLSTATE `08*` (`08P01` is how PgBouncer reports a failed server login and a full pool), `57P0x` (shutdown, `pg_terminate_backend`) and `53300` (no slot left). A session the server ended for idling in a transaction looks the same as a lost one. A wrong password (`28P01`), a missing (`3D000`) or dropped (`57P04`) database, a server certificate that does not verify and a statement timeout (`57014`) stay 500: retrying does not help them. An `OSError` or `TimeoutError` from SMTP or HTTP is never read as a database outage.
+- PostgreSQL errors are mapped to safe HTTP responses: unique violation to 409 `already_exists`; a foreign key to 400 `invalid_reference` when the row it points at is missing and to 409 `in_use` when a deleted row is still referenced; others to generic 500. A deferred key fails at `COMMIT`, where the two cannot be told apart, and answers 400 with a text that names both.
+- An unreachable database answers 503 `service_unavailable`: a connection that could not be opened (`do_connect` listener in `src/core/database/engine.py`), an exhausted pool, a connection lost later or silent past its limit, or SQLSTATE `08*` (`08P01` is how PgBouncer reports a failed server login and a full pool), `57P0x` (shutdown, `pg_terminate_backend`) and `53300` (no slot left). A session the server ended for idling in a transaction looks the same as a lost one. A wrong password (`28P01`), a missing (`3D000`) or dropped (`57P04`) database, a server certificate that does not verify and a statement timeout (`57014`) stay 500: retrying does not help them. An `OSError` or `TimeoutError` from SMTP or HTTP is never read as a database outage.
 - An exception whose text echoes input never reaches a log or Sentry as itself: `describe_error`, `scrub` and `reportable` in `src/core/errors/describe.py` name it by class, SQLSTATE and schema objects. asyncpg quotes the refused value in its own message, which `hide_parameters` does not touch. A validation error's location prints only declared field names. A task whose error can quote an address raises a stand-in `from None`, and lets an error that echoes nothing through as it is (`DELIVERY_ECHOING_ERRORS` in `src/core/email_service/tasks.py`); a `types_of_exceptions` on such a task would see `ScrubbedError`.
 - Tracebacks a library logs itself are scrubbed in the log record (`src/core/errors/log_scrubbing.py`): taskiq's receiver in the worker, `uvicorn.error` in the API. An error raised once the response has started (a `yield` dependency's teardown, a background task, a streaming body) is past every middleware, so that log line and the event Sentry makes of it are the only traces: `init_sentry()` always installs a `before_send` that scrubs the event, after the caller's own, log message and `extra` included.
 - Caller mistakes (400 filtering, 401) are logged at `debug`, 403 and an exceeded rate limit at `info`; a reused refresh token stays a `warning`. Rate-limit log lines name the endpoint, never the key.
@@ -359,6 +359,19 @@ pickle path anywhere in this layer. A compromised or untrusted Redis instance ca
 hand back malformed JSON, which fails to decode, but it cannot make the process
 execute arbitrary code the way a pickle payload could.
 
+The declared type is the return annotation of an `@cached` function or a
+`@cached_route` endpoint, where it must equal the route's `response_model`. A payload
+it does not accept, such as one stored by the previous release, is a miss, and the
+value computed next replaces it. A type whose dump is not its value - one with a
+`SecretStr`, a `SecretBytes`, a `Secret[...]` or a field declared with `exclude` - is
+refused when the decorator runs, at import. Two more cases are not detected there:
+- A `field_serializer` runs twice, on the dump and on the response built from it. One
+  that is not idempotent (`cents * 100`) changes the body; compute such a value in
+  the endpoint instead.
+- An infinite or NaN `float` is dumped as `null`, which a `float` field rejects, so
+  the route answers 500. JSON has no such number: declare the field `float | None`,
+  which is what a client receives without the cache too.
+
 Invalidation deletes a version counter over Lua, not a key scan or a tag registry —
 there is no `KEYS`/`SCAN` call and no set of members to enumerate. An entry answers
 to its namespace (`cache.invalidate(namespace)`) and to every tag its key declares
@@ -373,25 +386,43 @@ three round trips: read, reserve, write. When the reservation fails, the value i
 computed and not stored; nor is a value that took longer than
 `RESERVATION_TTL_SECONDS` (five minutes) to compute, once the counters its
 reservation started have expired. `get_or_set`, `@cached` and `@cached_route` do
-this; other code calls `reserve` before it reads and `set_reserved` after.
+this; other code calls `read_or_reserve` first and `set_reserved` after computing.
 
-**Fail-open, and what it costs:** a lost connection, a timeout or an `OOM` refusal
-from a full Redis is swallowed — so a Redis outage degrades the API instead of
-breaking it. An unreachable Redis turns reads into misses and drops writes and
-counter deletions; a full one refuses only the writes, so hits keep serving and
-invalidation keeps working. The outage is reported once per cooldown, and the
-recovery only at a stored value, since under `OOM` a read proves nothing and a
-reservation of existing counters reads and extends them at most, and only after a
+**Fail-open, and what it costs:** a read, a reservation or a write swallows an
+outage, so a Redis failure degrades the API instead of breaking it. An outage is a
+lost connection, a timeout, a full connection pool, or a Redis that refuses writes:
+out of memory (`OOM`), unable to persist (`MISCONF`), demoted to a replica
+(`READONLY`) or short of replicas (`NOREPLICAS`). Each of these calls has half a second
+(`CALL_DEADLINE_SECONDS`), the wait for a connection included, and a read that
+failed is not followed by a reservation, so a hung Redis costs a request one
+deadline. A Redis that only refuses writes keeps serving hits, with one exception:
+under `MISCONF` it refuses `PING` as well, so a read on a connection due for its
+health check (idle for 30 seconds) is a miss.
+
+`invalidate`, `invalidate_tags` and `delete` swallow only an unreachable Redis.
+While Redis answers, the value they failed to retire is still being served, so they
+report the refusal to Sentry and raise a 503. Deletions have the client's own
+timeouts instead of the deadline. `OOM` never refuses one.
+
+A flow invalidates before its commit and before it ends a session or spends a link,
+so a refusal leaves both the row and Redis as they were, and a mailed link stays
+usable. The flow invalidates once more after the commit, for what a reader stored in
+between. A refusal then cannot undo the commit: the after-commit runner swallows it,
+and the stored value keeps serving until its TTL runs out.
+
+The outage is reported once per cooldown. The recovery is reported only at a stored
+value, since a Redis that refuses writes still answers reads, and only after a
 minute without a failure, so a Redis at the edge of `maxmemory` that refuses a write
-more often than once a minute stays one incident. Everything
-else Redis can raise (a
+more often than once a minute stays one incident. Everything else Redis can raise (a
 malformed command, a broken script) propagates, because that is a bug and hiding
 it would also burn the degradation reporter's cooldown and mute the report of a
-genuine outage. The price of failing open is on the write path: if the invalidation
-of a mutation is the call that gets swallowed, the transaction still commits and a
-value cached before the outage keeps serving until its TTL runs out. Route TTLs are
-the bound on that staleness; a project that needs a hard guarantee routes
-invalidation through the outbox instead.
+genuine outage.
+
+The price of failing open is on the write path: an invalidation that finds Redis
+unreachable is swallowed, the transaction still commits, and a value cached before
+the outage keeps serving until its TTL runs out. Route TTLs are the bound on that
+staleness; a project that needs a hard guarantee routes invalidation through the
+outbox instead.
 
 **Key hygiene:** a cache key's `suffix` (`CacheKey(namespace, suffix, tags)`) must
 never carry an email address, phone number, token, or other identifying value that
@@ -403,7 +434,7 @@ enforce, instead of every call site assembling its own key string.
 
 **`CacheScope.PRIVATE` vs `CacheScope.PUBLIC`:** `@cached_route` requires an explicit
 `scope`, and the two are not interchangeable safety-wise.
-- `PRIVATE` requires an `identity` callback and emits `Cache-Control: private`. Use
+- `PRIVATE` requires an `identity` callback and emits `Cache-Control: private, no-cache`. Use
   it whenever the response body differs by caller — the response for user A must
   never satisfy a request from user B's browser or a shared proxy sitting between
   them. If the identity callback returns `None` for a given request (caller cannot
@@ -411,16 +442,17 @@ enforce, instead of every call site assembling its own key string.
   than risk collapsing distinct callers onto one entry. The identity is appended to
   the cache key by the decorator itself, not by the key builder — a builder is free
   to ignore who is asking, and a `PRIVATE` entry is still per-caller.
-- `PUBLIC` emits `Cache-Control: public, max-age=<ttl>`. Under RFC 9111 §3.5, a
+- `PUBLIC` emits `Cache-Control: public, no-cache`. Under RFC 9111 §3.5, a
   shared cache (a CDN, a corporate proxy, any intermediary between the client and
   this API) is normally forbidden from storing a response to a request that carried
   an `Authorization` header — unless the response explicitly says `public`. Setting
   `PUBLIC` on an authenticated endpoint is exactly that override: it tells every
   intermediary on the path that it is allowed to cache and replay this
-  authorization-gated response to other clients. Every `PUBLIC` response therefore
-  also carries `Vary: Authorization`, so a shared cache must key its entry by the
-  credential that produced it and cannot serve a stored response to a request that
-  arrived with a different `Authorization` header, or with none at all.
+  authorization-gated response to other clients. Two headers narrow that. `no-cache`
+  makes a cache ask the API before each reuse, so the permission check runs again;
+  `client_max_age` gives that up for as long as it says. `Vary: Authorization`, which
+  `PRIVATE` responses carry too because a browser outlives a sign-in, keys the stored
+  entry by the credential that produced it.
 
   `Vary` narrows the blast radius; it does not make `PUBLIC` safe by itself. It
   says nothing about callers who share one token, and it does not apply to this
@@ -460,11 +492,11 @@ another" once a shared cache sits on the request path.
 - A retry that finds a challenge live sends nothing: a newer send reached the same mailbox. If the failed run could not retire its own challenge (Redis unreachable), the retry stops at that one too and the user asks for a new link. The retry cannot tell the two apart, so a skip is logged as a warning.
 - A retry re-reads the account first and sends nothing once the mail has no use: the account is blocked or deleted, the address is already verified (verification mail), or the password was reset or changed after the request (reset mail). The last one is read from the event log against the `requested_at` argument of the task.
 - Registration claims the same per-address slot as a resend. A busy address skips the email and the registration still succeeds.
-- `RetryMiddleware` (`taskiq_worker/middlewares.py`) retries tasks opted in via `retry_on_error=True`. By default a task runs at most 3 times, about 60 s apart. A `max_retry_delay` label doubles the delay before each retry up to that many seconds: the email tasks (`DELIVERY_RETRY_LABELS`, `src/core/email_service/tasks.py`) run up to 8 times over about 90 minutes, the longest delay 30 minutes. Each retry is written to a Redis schedule source (`ListRedisScheduleSource`, `taskiq_worker/broker.py`) and fired by the scheduler process. A `NotRetryableError` ends a task at once: a mail whose every recipient the SMTP server refused as a wrong address (a 5xx code with enhanced status `5.1.x`, except `5.1.7` and `5.1.8`, which refuse the sender) is reported once, by its codes. Any other refusal, a quota or a blocklist included, is retried. Delayed retries need the scheduler running, and idempotence-free tasks stay out.
+- `RetryMiddleware` (`taskiq_worker/middlewares.py`) retries tasks opted in via `retry_on_error=True`. By default a task runs at most 3 times, about 60 s apart. A `max_retry_delay` label doubles the delay before each retry up to that many seconds: the email tasks (`DELIVERY_RETRY_LABELS`, `src/core/email_service/tasks.py`) run up to 8 times over about 90 minutes, the longest delay 30 minutes. Each retry is written as JSON to a Redis schedule source (`ListRedisScheduleSource`, `taskiq_worker/broker.py`; its default serializer is pickle, which would run the code of anyone able to write to Redis) and fired by the scheduler process. A `NotRetryableError` ends a task at once: a mail whose every recipient the SMTP server refused as a wrong address (a 5xx code with enhanced status `5.1.x`, except `5.1.7` and `5.1.8`, which refuse the sender) is reported once, by its codes. Any other refusal, a quota or a blocklist included, is retried. Delayed retries need the scheduler running, and idempotence-free tasks stay out.
 - Redis Streams delivery is at-least-once: a worker XACKs a message only after the task finishes, so a worker crash between sending the email and acking can redeliver the task and duplicate the send — an accepted trade-off, not a defect.
 - `infra/redis.conf` enables AOF (`appendfsync everysec`) alongside the RDB snapshots, since this Redis now also holds the task stream: an RDB-only setup can lose queued jobs written since the last snapshot on a crash.
 - `taskiq_worker/broker.py`'s `STREAM_MAXLEN` bounds stream growth (acked entries are never otherwise removed), sized well above any realistic backlog for this workload — `XADD MAXLEN` trims oldest-first regardless of ack state, so a cap sized too close to real traffic could discard unacknowledged work.
-- PII lifecycle: task payloads (email addresses, etc.) persist in the Redis stream until `STREAM_MAXLEN` trims them and live on disk in the AOF/RDB volume until then. Outbox rows keep the same task args in Postgres for 7 days after publishing, and for 30 days once they are `FAILED` (`outbox_purge`, `src/core/outbox/tasks.py`). Worker-side dedup keys (`taskiq:done:{task_id}`, 1-hour TTL, and the running claim `taskiq:running:{task_id}`, held while the task runs) carry no payload.
+- PII lifecycle: task payloads (email addresses, etc.) persist in the Redis stream until `STREAM_MAXLEN` trims them and live on disk in the AOF/RDB volume until then. Outbox rows keep the same task args in Postgres for 7 days after publishing, and for 30 days once they are `FAILED` (`outbox_purge`, `src/core/outbox/tasks.py`). Worker-side dedup keys (`taskiq:done:{task_id}`, 1-hour TTL, and the running claim `taskiq:running:{task_id}`, held while the task runs) and the delivery counter of an unknown task (`taskiq:unknown:{task_id}`, 1-day TTL) carry no payload.
 - `send_email_with_s3_attachments_task` (`src/core/email_service/tasks.py`) carries S3 object keys, never file bytes or local paths — the attachment content itself never touches the Redis stream or the outbox row, only the key string does. The task deletes the objects only after a confirmed send and only when called with `cleanup=True`, so a retry can re-download and re-send the same keys; a task picked up after S3 was disabled fails with `InfrastructureException` instead of silently dropping the attachment.
 
 **Why it matters:** taskiq serializes task arguments onto the Redis stream. Passing tokens or sensitive objects through it expands the attack surface. Creating tokens inside the task keeps sensitive material within the application boundary.
