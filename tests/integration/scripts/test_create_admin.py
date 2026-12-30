@@ -144,3 +144,31 @@ async def test_a_second_run_waits_and_leaves_the_new_admin_alone(
     async with sessions() as session:
         account = await session.get_one(User, stranger.id)
     assert await verify_password(OPERATORS, account.password_hash)
+
+
+async def test_a_taken_username_ends_in_a_message_without_the_row(
+    sessions: Sessions,
+    stranger: User,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The driver's text quotes the row, password hash included."""
+    email = f"{uuid4().hex}@example.com"
+    monkeypatch.setattr(create_admin, "tasks_async_session", sessions)
+    monkeypatch.setattr(create_admin, "create_redis_client", lambda _: InMemoryRedis())
+    monkeypatch.setenv("ADMIN_EMAIL", email)
+    monkeypatch.setenv("ADMIN_PASSWORD", OPERATORS)
+    monkeypatch.setenv("ADMIN_USERNAME", stranger.username.upper())
+
+    with pytest.raises(SystemExit) as stopped:
+        await create_admin.main()
+
+    assert stopped.value.code == 1
+    output = capsys.readouterr()
+    assert "ADMIN_USERNAME" in output.err
+    printed = (output.out + output.err).lower()
+    assert "traceback" not in printed
+    assert stranger.username not in printed
+    assert email not in printed
+    async with sessions() as session:
+        assert await session.scalar(select(User).where(User.email == email)) is None

@@ -14,6 +14,7 @@ import sys
 
 from pydantic import EmailStr, ValidationError
 from redis.asyncio import Redis
+from sqlalchemy.exc import IntegrityError
 
 from loggers import get_logger
 from src.core.auth.challenges import ActiveChallengeRegistry
@@ -220,6 +221,15 @@ async def main() -> None:
                 field = str(error["loc"][0]).upper() if error["loc"] else "INPUT"
                 print(f"Invalid ADMIN_{field}: {error['msg']}", file=sys.stderr)
             raise SystemExit(2) from exc
+        except IntegrityError:
+            # The driver's text quotes the row, so it is neither printed nor chained.
+            print(
+                "ADMIN_USERNAME or ADMIN_EMAIL is already taken; nothing was "
+                "created. Set another ADMIN_USERNAME, or run again if the address "
+                "was registered a moment ago.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

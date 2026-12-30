@@ -372,7 +372,9 @@ ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD='StrongPass1!' make create-admin
 
 Exits with code `2` and a usage message if `ADMIN_EMAIL`/`ADMIN_PASSWORD` are
 missing or the password fails validation; the password itself is never logged
-or printed.
+or printed. Exits with code `1` when another account holds the username (compared
+without case) or registered the address during the run: set another
+`ADMIN_USERNAME`, or run it again.
 
 ## Manual Deploy Dispatch
 CD (prod) (`.github/workflows/prod_deploy.yml`) normally runs automatically
