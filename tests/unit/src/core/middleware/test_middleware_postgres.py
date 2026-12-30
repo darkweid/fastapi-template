@@ -167,3 +167,42 @@ async def test_handle_postgresql_error_unknown_violation_returns_500() -> None:
         "code": "internal_error",
         "message": "Unexpected error",
     }
+
+
+@pytest.mark.parametrize(
+    ("statement", "status", "message"),
+    [
+        ("DELETE FROM users WHERE id = $1", 409, "Resource is still in use."),
+        ("/* c */ DELETE\nFROM users", 409, "Resource is still in use."),
+        (
+            "WITH d AS (delete from users RETURNING id) SELECT id FROM d",
+            409,
+            "Resource is still in use.",
+        ),
+        (
+            "INSERT INTO notes (title) VALUES ('it''s DELETE FROM') -- DELETE FROM",
+            400,
+            "Referenced resource does not exist.",
+        ),
+        (
+            'UPDATE notes SET "delete from" = $1 /* DELETE\nFROM */',
+            400,
+            "Referenced resource does not exist.",
+        ),
+        (
+            "WITH d AS (DELETE FROM a RETURNING *) INSERT INTO b SELECT * FROM d",
+            400,
+            "Referenced resource does not exist or is still in use.",
+        ),
+        (None, 400, "Referenced resource does not exist or is still in use."),
+    ],
+)
+def test_the_statement_tells_which_end_of_a_foreign_key_failed(
+    statement: str | None, status: int, message: str
+) -> None:
+    error = IntegrityError(statement, None, DummyForeignKeyViolation())  # type: ignore[arg-type]
+
+    result = handle_postgresql_error(error)
+
+    assert result.response.status_code == status
+    assert json.loads(result.response.body)["message"] == message
