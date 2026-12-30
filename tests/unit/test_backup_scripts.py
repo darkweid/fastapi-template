@@ -1185,18 +1185,23 @@ def test_the_verification_restore_never_touches_the_live_volume() -> None:
         assert "postgres-data" not in path.read_text()
 
 
-def test_a_live_restore_needs_confirmation() -> None:
-    """`make -n` executes nothing, so the refusal has to happen while make expands
-    the recipe, before any container is stopped."""
-    result = subprocess.run(
-        ["make", "-n", "backup-restore", "target=x"],
+def _make_dry_run(*arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["make", "--no-print-directory", "-n", *arguments],
         cwd=PROJECT_ROOT,
         capture_output=True,
         text=True,
         check=False,
     )
+
+
+def test_a_live_restore_needs_confirmation() -> None:
+    """`make -n` executes nothing, so the refusal has to happen while make expands
+    the recipe, before anything is built or stopped."""
+    result = _make_dry_run("backup-restore", "target=x")
     assert result.returncode != 0
     assert "CONFIRM=1" in result.stderr
+    assert "build" not in result.stdout
 
 
 RESTORE_COMPOSE_STUB = """#!/bin/sh
@@ -2422,18 +2427,6 @@ def test_a_cancelled_drill_exits_with_the_signal_convention() -> None:
     assert "trap 'exit 143' TERM" in script
 
 
-def test_a_refused_restore_builds_nothing() -> None:
-    result = subprocess.run(
-        ["make", "-n", "backup-restore"],
-        cwd=PROJECT_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode != 0
-    assert "build" not in result.stdout
-
-
 @pytest.mark.parametrize(
     "goal",
     [
@@ -2446,25 +2439,15 @@ def test_a_refused_restore_builds_nothing() -> None:
 def test_every_backup_target_builds_the_image_first(goal: str) -> None:
     """The sidecar never pulls (`pull_policy: never`), so on a fresh box the image
     exists only once something builds it."""
-    result = subprocess.run(
-        ["make", "--no-print-directory", "-n", *goal.split()],
-        cwd=PROJECT_ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+    result = _make_dry_run(*goal.split())
+    assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[0].endswith(" build postgres")
 
 
 def test_a_manual_backup_pings_no_heartbeat() -> None:
     """A manual run that fails must not page as if the schedule had failed."""
-    result = subprocess.run(
-        ["make", "-n", "backup-now", "type=diff"],
-        cwd=PROJECT_ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+    result = _make_dry_run("backup-now", "type=diff")
+    assert result.returncode == 0, result.stderr
     assert "-e BACKUP_HEARTBEAT_URL= " in result.stdout
 
 
