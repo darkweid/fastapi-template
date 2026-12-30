@@ -101,7 +101,9 @@ def test_a_worker_process_logs_taskiq_at_info_and_never_debug() -> None:
     probe = (
         "import logging, taskiq_worker.app\n"
         "receiver = logging.getLogger('taskiq.receiver.receiver')\n"
-        "assert logging.getLogger().handlers\n"
+        "[handler] = logging.getLogger().handlers\n"
+        "names = [type(item).__name__ for item in handler.filters]\n"
+        "assert 'ScrubbedTracebacks' in names\n"
         "assert receiver.isEnabledFor(logging.INFO)\n"
         "assert not receiver.isEnabledFor(logging.DEBUG)\n"
     )

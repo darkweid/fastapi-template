@@ -221,6 +221,19 @@ sudo journalctl -o json COM_DOCKER_COMPOSE_SERVICE=worker -n 1        # every fi
 sudo journalctl --disk-usage
 ```
 
+The application writes ERROR and above to stderr and the rest to stdout, and journald
+keeps the stream as the priority: `-p err` finds the errors of `app` and `worker`,
+tracebacks included. Two streams are read separately, so lines written within the same
+moment may swap places; order them by their timestamp or follow one request id. The
+processes that are not ours print every level to stderr, so `-p err` also shows the start
+and stop lines of the gunicorn master and of the taskiq CLI, and all lines taskiq itself
+writes in the scheduler. Text lines print control characters escaped (`\n`, `\x1b`) and
+indent tracebacks by two spaces: a line that starts with a date is a record.
+
+`LOG_LEVEL` applies to the application's own loggers. Libraries, uvicorn and asyncio go
+through the root logger, which never goes below INFO: at DEBUG they print task arguments
+and message bodies.
+
 Retention is set by the `base` role (`/etc/systemd/journald.conf.d/60-size.conf`):
 `base_journald_max_use` (2G) and `base_journald_max_retention` (30day), whichever comes
 first. Every container line reaches journald through `docker.service` and shares its

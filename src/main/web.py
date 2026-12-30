@@ -3,9 +3,13 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from loggers import get_logger
+from loggers import configure_server_logging, get_logger
 from src.core.body_limit import BodyLimitMiddleware
-from src.core.errors.log_scrubbing import install_log_scrubbing
+from src.core.errors.log_scrubbing import (
+    ScrubbedTracebacks,
+    WebSocketQueries,
+    install_log_scrubbing,
+)
 from src.core.middleware import register_middlewares
 from src.core.proxy_headers import TrustedProxyHeadersMiddleware
 from src.main.config import config
@@ -28,12 +32,15 @@ from src.main.route_logging import log_routes_summary
 from src.main.sentry import init_sentry
 
 # uvicorn logs whatever escapes the application here, traceback and all: an error
-# raised once the response has started is past every middleware. Under gunicorn its
-# worker writes to the same logger, only with gunicorn's handlers.
+# raised once the response has started is past every middleware.
 SERVER_ERROR_LOGGER = "uvicorn.error"
 
 init_sentry()
+configure_server_logging(ScrubbedTracebacks())
+# On the logger as well as on the handler: Sentry's breadcrumbs are made from the
+# record before any handler sees it.
 install_log_scrubbing(SERVER_ERROR_LOGGER)
+logging.getLogger(SERVER_ERROR_LOGGER).addFilter(WebSocketQueries())
 register_event_subscribers()
 logging.getLogger("uvicorn.access").disabled = True
 logger = get_logger(__name__)

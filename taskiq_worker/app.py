@@ -13,7 +13,7 @@ from src.core.cache.redis_cache import RedisCache
 from src.core.cache.runtime import reset_cache, set_cache
 from src.core.cache.serializer import JsonSerializer
 import src.core.email_service.tasks  # noqa: F401
-from src.core.errors.log_scrubbing import install_log_scrubbing
+from src.core.errors.log_scrubbing import ScrubbedTracebacks, install_log_scrubbing
 from src.core.http.client import close_http_clients
 import src.core.outbox.tasks  # noqa: F401
 from src.core.redis.lifecycle import verify_redis_client
@@ -37,7 +37,7 @@ TASKIQ_LOGGERS = ("taskiq.receiver.receiver", "taskiq.receiver.params_parser")
 init_sentry()
 # Worker processes start through forkserver on Linux since Python 3.14 and
 # inherit no logging setup from the CLI, which configures them only for spawn.
-configure_unconfigured_root()
+configure_unconfigured_root(ScrubbedTracebacks())
 for taskiq_logger in TASKIQ_LOGGERS:
     install_log_scrubbing(taskiq_logger)
 register_event_subscribers()
