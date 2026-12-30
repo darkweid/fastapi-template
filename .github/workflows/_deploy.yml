@@ -37,6 +37,7 @@ env:
   RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
   RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
   WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+  HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
   BRANCH: ${{ inputs.branch }}
 
 jobs:
@@ -99,7 +100,7 @@ jobs:
         run: |
           curl -s --fail-with-body -X POST "https://api.telegram.org/bot${ALERT_BOT_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${ALERT_CHAT_ID}" \
-            --data-urlencode "text=NOT DEPLOYED to ${ENVIRONMENT}: GitHub did not say whether CI built an image. Run CD by hand. ${PIPELINE_URL}" \
+            --data-urlencode "text=NOT DEPLOYED to ${ENVIRONMENT}: GitHub did not say whether CI built an image. Run CD by hand on branch ${BRANCH} with image_tag=sha-${HEAD_SHA:0:12}. ${PIPELINE_URL}" \
             || echo "::warning::The Telegram notification was not sent."
 
   deploy:
@@ -177,6 +178,7 @@ jobs:
       # The queue and an environment's reviewers can hold this job for hours after
       # the gate answered. The script comes from the default branch, as in `gate`.
       - name: Check that no newer image was built meanwhile
+        id: newer
         if: github.event_name != 'workflow_dispatch'
         shell: bash
         env:
@@ -185,6 +187,7 @@ jobs:
           git show "${GITHUB_SHA}:.github/scripts/deploy_gate.sh" > "${RUNNER_TEMP}/deploy_gate.sh"
           deploy="$(bash "${RUNNER_TEMP}/deploy_gate.sh")"
           if [ "$deploy" != "true" ]; then
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
             echo "::error::A newer commit was built while this deploy waited; nothing was deployed."
             exit 1
           fi
@@ -281,6 +284,7 @@ jobs:
           ALERT_BOT_TOKEN: ${{ secrets.ALERT_BOT_TOKEN }}
           ALERT_CHAT_ID: ${{ secrets.ALERT_CHAT_ID }}
           ENVIRONMENT: ${{ inputs.environment }}
+          SUPERSEDED: ${{ steps.newer.outputs.superseded }}
         run: |
           # `if: always()` above is what keeps this step alive after a failed
           # deploy - the case the alert exists for. The step's own shell is still
@@ -299,6 +303,8 @@ jobs:
           ENVIRONMENT_LABEL=$(echo "$ENVIRONMENT" | tr '[:lower:]' '[:upper:]')
           if [ "${{ steps.deploy.outcome }}" = "success" ]; then
             STATUS="✅ <b>SUCCESS</b> · ${ENVIRONMENT_LABEL}"
+          elif [ "${SUPERSEDED:-}" = "true" ]; then
+            STATUS="⏭️ <b>SUPERSEDED</b> by a newer build, nothing deployed · ${ENVIRONMENT_LABEL}"
           else
             STATUS="❌ <b>FAILED</b> · ${ENVIRONMENT_LABEL}"
           fi

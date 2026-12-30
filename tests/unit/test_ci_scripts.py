@@ -17,8 +17,9 @@ RUNS = "repos/acme/app/actions/workflows/prod_ci.yml/runs"
 LATER_RUNS = "repos/acme/app/actions/workflows/77/runs"
 BUILD_JOB = "ci / Build & push image"
 
-# Answers each endpoint with the next of its canned pages, the last one repeating,
-# and runs the caller's own --jq over it. A null page is a failing API call.
+# Answers each endpoint with the next of its canned answers, the last one repeating,
+# and runs the caller's own --jq over it. A null answer is a failing API call, a
+# list is an answer in pages, of which only --paginate reads past the first.
 GH_STUB = f"""#!{sys.executable}
 import json, os, pathlib, subprocess, sys
 arguments = sys.argv[1:]
@@ -36,7 +37,9 @@ if page is None:
     print('{{"message": "Server Error"}}')
     sys.exit(1)
 query = arguments[arguments.index("--jq") + 1]
-sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).returncode)
+parts = page if isinstance(page, list) else [page]
+for part in parts if "--paginate" in arguments else parts[:1]:
+    subprocess.run(["jq", "-r", query], input=json.dumps(part), text=True, check=True)
 """
 
 
@@ -211,6 +214,7 @@ TRIGGERING_RUN = {
     "RUN_NUMBER": "5",
     "WORKFLOW_ID": "77",
     "BRANCH": "main",
+    "HEAD_SHA": "0123456789ab" + "c" * 28,
 }
 
 
@@ -239,6 +243,15 @@ def test_the_latest_built_run_deploys(runner: Runner) -> None:
     assert {"branch=main", "event=push", "status=success"} <= set(runner.calls()[-1])
 
 
+def test_the_build_job_is_found_on_a_later_page(runner: Runner) -> None:
+    answers = {
+        _jobs_of(10, 2): [[{"jobs": []}, _jobs("success")]],
+        LATER_RUNS: [_runs()],
+    }
+
+    assert _gate(runner, answers) == (0, "true")
+
+
 def test_a_run_that_skipped_the_build_deploys_nothing(runner: Runner) -> None:
     assert _gate(runner, {_jobs_of(10, 2): [_jobs("skipped")]}) == (0, "false")
 
@@ -254,6 +267,9 @@ def test_an_older_run_does_not_deploy_over_a_later_build(runner: Runner) -> None
     }
 
     assert _gate(runner, answers) == (0, "false")
+    # A blank dispatch would build the tag from the branch head instead.
+    said = runner.run("deploy_gate.sh", **TRIGGERING_RUN).stderr
+    assert "on branch main with image_tag=sha-0123456789ab" in said
 
 
 def test_a_later_documentation_run_does_not_stop_the_deploy(runner: Runner) -> None:
@@ -300,6 +316,14 @@ def test_an_unknown_answer_fails_instead_of_deciding(
     assert output == ""
 
 
+def test_a_missing_build_job_names_the_tag_to_dispatch(runner: Runner) -> None:
+    runner.answer({_jobs_of(10, 2): [{"jobs": []}]})
+
+    said = runner.run("deploy_gate.sh", **TRIGGERING_RUN).stderr
+
+    assert "on branch main with image_tag=sha-0123456789ab" in said
+
+
 @pytest.mark.parametrize(("later_build", "expected"), [("skipped", 0), ("success", 1)])
 def test_a_deploy_that_waited_too_long_stops(
     runner: Runner, later_build: str, expected: int
@@ -331,9 +355,16 @@ def test_a_deploy_that_waited_too_long_stops(
         cwd=runner.repository,
         env=runner.env
         | TRIGGERING_RUN
-        | {"GITHUB_SHA": default_branch, "RUNNER_TEMP": str(runner.root)},
+        | {
+            "GITHUB_SHA": default_branch,
+            "RUNNER_TEMP": str(runner.root),
+            "GITHUB_OUTPUT": str(runner.root / "output"),
+        },
         capture_output=True,
         text=True,
     )
 
     assert result.returncode == expected, result.stderr
+    output = runner.root / "output"
+    said = output.read_text() if output.exists() else ""
+    assert said == ("superseded=true\n" if expected else "")

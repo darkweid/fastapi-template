@@ -225,6 +225,46 @@ def test_a_telegram_failure_does_not_fail_the_run(job: str, tmp_path: Path) -> N
     assert "::warning::" in result.stdout
 
 
+def _notification(job: str, tmp_path: Path, **env: str) -> str:
+    """The message the job's Telegram step hands to curl."""
+    curl = tmp_path / "curl"
+    curl.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    curl.chmod(0o755)
+    script = _step(CD[job], "Telegram notification")["run"]
+
+    result = subprocess.run(
+        ["bash", "-e", "-c", EXPRESSION.sub("x", script)],
+        cwd=tmp_path,
+        env={"PATH": f"{tmp_path}:{os.environ['PATH']}"} | env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout
+
+
+def test_a_superseded_deploy_is_not_reported_as_failed(tmp_path: Path) -> None:
+    assert _step(CD["deploy"], "Telegram notification")["env"]["SUPERSEDED"] == (
+        "${{ steps.newer.outputs.superseded }}"
+    )
+    message = _notification(
+        "deploy", tmp_path, ENVIRONMENT="production", SUPERSEDED="true"
+    )
+
+    assert "SUPERSEDED" in message
+    assert "FAILED" not in message
+
+
+def test_the_undecided_alert_names_the_dispatch_that_deploys(tmp_path: Path) -> None:
+    """A blank tag means the head of the selected ref: `main` by default, and
+    perhaps a documentation commit without an image."""
+    message = _notification(
+        "gate-alert", tmp_path, BRANCH="stage", HEAD_SHA="0123456789ab" + "c" * 28
+    )
+
+    assert "on branch stage with image_tag=sha-0123456789ab" in message
+
+
 def test_dependabot_waits_and_leaves_the_postgres_major_alone() -> None:
     """A hijacked release is usually pulled within days. A new PostgreSQL major
     cannot start on the old data directory, so it is never a routine bump."""

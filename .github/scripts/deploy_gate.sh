@@ -2,10 +2,13 @@
 # Prints `true` when the CI run that triggered CD built an image and no later push
 # run of that workflow on the branch built another, `false` when there is nothing to
 # deploy. Fails when GitHub's answer does not say.
-# Needs RUN_ID, RUN_ATTEMPT, RUN_NUMBER, WORKFLOW_ID and BRANCH of the triggering run.
+# Needs RUN_ID, RUN_ATTEMPT, RUN_NUMBER, WORKFLOW_ID, BRANCH and HEAD_SHA of the
+# triggering run.
 set -euo pipefail
 
 runs="repos/${GITHUB_REPOSITORY}/actions/runs"
+# A dispatch without a tag takes the head of the selected ref instead.
+dispatch="run this workflow by hand on branch ${BRANCH} with image_tag=sha-${HEAD_SHA:0:12}"
 
 # CI always defines the build job, so an answer without a finished one is an
 # incomplete API response, seen right after CI ends: it is asked again.
@@ -20,7 +23,7 @@ build_conclusion() {
     esac
     [ "$try" -eq 6 ] || sleep 10
   done
-  echo "::error::CI run $1 has no finished build job (got '${conclusion:-absent}'). Run this workflow by hand to deploy." >&2
+  echo "::error::CI run $1 has no finished build job (got '${conclusion:-absent}'). To deploy, ${dispatch}." >&2
   return 1
 }
 
@@ -39,7 +42,7 @@ while read -r id attempt sha; do
   [ -n "$id" ] || continue
   conclusion="$(build_conclusion "$id" "$attempt")"
   if [ "$conclusion" = success ]; then
-    echo "::notice::Commit ${sha} was built later; this older one is not deployed. Run this workflow by hand with its image_tag to go back to it." >&2
+    echo "::notice::Commit ${sha} was built later; this older one is not deployed. To go back to it, ${dispatch}." >&2
     echo false
     exit 0
   fi
