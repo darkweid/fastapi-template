@@ -191,3 +191,20 @@ async def test_a_migration_gives_up_on_a_lock_and_keeps_the_ones_before_it(
 
     assert retried.returncode == 0, retried.stderr
     assert await revision() == "aaaaaaaaaaa2"
+
+
+async def test_the_sql_script_gives_up_on_a_lock_too(
+    alembic_env: dict[str, str],
+) -> None:
+    """The script runs through psql, where the engine's settings do not apply."""
+    result = await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, "-m", "alembic", "upgrade", "head", "--sql"],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+        env=alembic_env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("SET lock_timeout = '5s';")

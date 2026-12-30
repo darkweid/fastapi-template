@@ -51,6 +51,8 @@ def run_migrations_offline() -> None:
         transaction_per_migration=True,
     )
 
+    # The script runs on a connection of its own, without the engine's settings.
+    context.execute(f"SET lock_timeout = '{LOCK_TIMEOUT}'")
     with context.begin_transaction():
         context.run_migrations()
 
