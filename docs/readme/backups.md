@@ -14,8 +14,9 @@ starts no sidecar, and every deploy ends with `BACKUPS ARE OFF`.
 
 ## In an emergency
 
-First stop anything that deploys. A deploy during a restore starts the app on half-restored
-data and applies migrations to it:
+First stop anything that deploys. `make backup-restore` and `deploy.sh` take one lock, so neither
+starts while the other runs. But a deploy that comes between a failed restore and its rerun, or
+before you have checked the data, starts the app on that data and applies migrations to it:
 
 ```bash
 gh run list --workflow prod_deploy.yml --status in_progress   # wait for it, or cancel it

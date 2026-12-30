@@ -7,6 +7,7 @@ import fcntl
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 
 import pytest
@@ -630,7 +631,7 @@ def cd(running: DeployBox) -> tuple[list[str], dict[str, str]]:
 
 
 MANUAL_DEPLOY = ["bash", "infra/deploy/deploy.sh"]
-REFUSAL = "another deploy is running"
+REFUSAL = "another deploy or a restore is running"
 
 
 def test_cd_does_not_wait_for_its_own_lock(
@@ -709,3 +710,21 @@ def test_cd_waits_for_a_manual_deploy_before_it_moves_the_checkout(
     assert process.returncode == 0
     assert "checkout" in git_calls.read_text()
     assert running.versions() == _all_on("v2")
+
+
+def test_a_restore_and_a_deploy_exclude_each_other(running: DeployBox) -> None:
+    """A deploy started meanwhile would start PostgreSQL on a half-restored directory."""
+    ops = running.root / "scripts/ops"
+    for name in ("backup_restore.sh", "backup_restore_wait.sh", "backup_info.py"):
+        shutil.copy(PROJECT_ROOT / "scripts/ops" / name, ops / name)
+    restore = ["bash", "scripts/ops/backup_restore.sh", "docker", "compose"]
+    lock = os.open(running.root, os.O_RDONLY)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+
+    result = running.run(restore, CONFIRM="1")
+    os.close(lock)
+
+    assert result.returncode == 1
+    assert "a deploy or another restore is running" in result.stdout
+    assert "nothing was stopped or changed" in result.stdout
+    assert running.state["calls"] == []

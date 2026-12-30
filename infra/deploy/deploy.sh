@@ -32,7 +32,7 @@ if [ "$(file_identity "/proc/self/fd/$DEPLOY_LOCK_FD" 2>/dev/null)" != "$(file_i
   exit 1
 fi
 if ! flock -n "$DEPLOY_LOCK_FD"; then
-  echo "[deploy] another deploy is running on this box; run this one again once it is done"
+  echo "[deploy] another deploy or a restore is running on this box; run this one again once it is done"
   exit 1
 fi
 

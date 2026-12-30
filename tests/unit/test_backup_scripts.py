@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 from typing import Any, NamedTuple
 
 import pytest
@@ -20,6 +21,7 @@ from scripts.ops.backup_info import (
     restore_size,
 )
 from scripts.ops.check_env import TRUTHY_VALUES
+from tests.helpers.deploy_box import FLOCK
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 BIN = PROJECT_ROOT / "infra/backup/bin"
@@ -1274,7 +1276,12 @@ def _restore(
     **env: str,
 ) -> Restore:
     """The real script with compose and docker replaced by recorders. A stub answers 0
-    by default, so `test` fails unless a case wants the gap marker to exist."""
+    by default, so `test` fails unless a case wants the gap marker to exist. A checkout
+    of its own, since the script locks the one it lies in."""
+    scripts = tmp_path / "checkout/scripts/ops"
+    scripts.mkdir(parents=True, exist_ok=True)
+    for name in ("backup_restore.sh", "backup_restore_wait.sh", "backup_info.py"):
+        shutil.copy(PROJECT_ROOT / "scripts/ops" / name, scripts / name)
     compose = tmp_path / "compose"
     compose.write_text(compose_stub)
     compose.chmod(0o755)
@@ -1285,7 +1292,7 @@ def _restore(
     result = subprocess.run(
         [
             "/bin/bash",
-            str(PROJECT_ROOT / "scripts/ops/backup_restore.sh"),
+            str(scripts / "backup_restore.sh"),
             str(compose),
         ],
         env={
@@ -1368,6 +1375,25 @@ def test_a_confirmed_restore_stops_the_writers_before_restoring(tmp_path: Path) 
     assert "-u postgres" in call
     assert "--target=2026-10-30 14:03:00+00" in call
     assert "--target-action=promote" in call
+
+
+def test_a_restore_keeps_deploys_out_from_its_first_step_to_its_last(
+    tmp_path: Path,
+) -> None:
+    if shutil.which("flock") is None:
+        (tmp_path / "flock").write_text(f"#!{sys.executable} -IS\n{FLOCK}")
+        (tmp_path / "flock").chmod(0o755)
+    try_lock = (
+        f'flock -n 8 8<"{tmp_path}/checkout" && echo unlocked >> "$COMPOSE_CALLS"\n'
+    )
+    stub = RESTORE_COMPOSE_STUB.replace("#!/bin/sh\n", f"#!/bin/sh\n{try_lock}")
+
+    restore = _restore(tmp_path, compose_stub=stub)
+
+    assert restore.returncode == 0, restore.stderr
+    assert "mkdir" in restore.calls[0]
+    assert restore.has("up -d")
+    assert "unlocked" not in restore.calls
 
 
 def test_a_restore_reports_success_only_after_recovery_ends(tmp_path: Path) -> None:

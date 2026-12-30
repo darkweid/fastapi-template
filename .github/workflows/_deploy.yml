@@ -274,7 +274,7 @@ jobs:
           # deploy started by hand must not find files of another version under it.
           exec 9<.
           if ! flock -n 9; then
-            echo "[deploy] another deploy is running on this box; waiting up to 15 minutes"
+            echo "[deploy] another deploy or a restore is running on this box; waiting up to 15 minutes"
             flock -w 900 9 || { echo "[deploy] it still runs; nothing was deployed"; exit 1; }
           fi
           git fetch --quiet origin
