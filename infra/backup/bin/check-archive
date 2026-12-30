@@ -15,33 +15,9 @@ heartbeat() {
     curl -fsS -m 10 --retry 3 -o /dev/null "${BACKUP_ARCHIVE_HEARTBEAT_URL}$1" || true
 }
 
-if ! pgbackrest --stanza=main check; then
-    heartbeat /fail
-    exit 1
-fi
-
-# `check` looks for a segment by its name, and the archive can hold that name from another
-# history of the database: then it passes while every push fails.
-ask_stuck() {
-    if ! stuck="$(psql -XAtq -U "${PGBACKREST_PG1_USER:-}" -d postgres -c \
-        "SELECT last_failed_wal FROM pg_stat_archiver
-         WHERE last_failed_time > coalesce(last_archived_time, '-infinity')
-           AND EXISTS (SELECT FROM pg_ls_archive_statusdir()
-                       WHERE name LIKE '%.ready' AND modification < now() - interval '30 minutes')")"; then
-        echo "check-archive: cannot ask PostgreSQL about its archiver" >&2
-        heartbeat /fail
-        exit 1
-    fi
-}
-ask_stuck
-if [ -n "$stuck" ]; then
-    # After an outage the archiver sleeps up to a minute before it tries again, while the
-    # segments are already in the bucket.
-    sleep 90
-    ask_stuck
-fi
-if [ -n "$stuck" ]; then
-    echo "check-archive: PostgreSQL has not been able to archive $stuck for over 30 minutes; make logs s=postgres has the error. If it is [045], the repository holds other WAL under that name: set a new PGBACKREST_REPO1_PATH in .env.backup, deploy, then make backup-now type=full (docs/readme/backups.md, A lost timeline history)" >&2
+checked=0
+pgbackrest --stanza=main check || checked=$?
+if ! "$(dirname "$0")/wait-archiver" || [ "$checked" -ne 0 ]; then
     heartbeat /fail
     exit 1
 fi

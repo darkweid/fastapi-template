@@ -58,6 +58,12 @@ while true; do
     touch "$started"
     pgbackrest --stanza=main --type="$1" backup || status=$?
     if [ "$status" -eq 0 ]; then
+        if ! "$(dirname "$0")/wait-archiver"; then
+            # The WAL this backup needs may be of another history, and it stays so when
+            # archiving works again: the marker makes check-archive take another one then.
+            touch "$STATE_DIR/gap-open"
+            break
+        fi
         newest="$("$(dirname "$0")/newest-backup")" || newest=""
         case "$newest" in
             # The second closes the hole on the timeline of this server, and the restore back

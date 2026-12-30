@@ -142,6 +142,7 @@ class Sandbox:
             "STUB_HISTORY": "",
             "STUB_SEGMENT": "000000010000000000000001",
             "STUB_STUCK_SEGMENT": "",
+            "ARCHIVER_WAIT_SECONDS": "10",
             "PSQL_CALLS": str(root / "psql.calls"),
             "PGBACKREST_PG1_USER": "user",
             "BACKUP_HEARTBEAT_URL": BACKUP_URL,
@@ -486,34 +487,96 @@ def test_check_archive_pings_fail_when_check_fails(sandbox: Sandbox) -> None:
     assert sandbox.pings() == [f"{ARCHIVE_URL}/fail"]
 
 
-def test_archiving_stuck_behind_a_green_check_is_red(sandbox: Sandbox) -> None:
+STUCK = "000000030000000000000009"
+
+
+@pytest.mark.parametrize("fail_on", ["never-matches", "check"])
+def test_a_failing_archiver_is_all_the_check_reports(
+    sandbox: Sandbox, fail_on: str
+) -> None:
     """A server on a timeline number the repository already holds cannot archive, and the
-    segment of that name satisfies `check`."""
-    segment = "000000030000000000000009"
-    result = sandbox.run("check-archive", STUB_STUCK_SEGMENT=segment)
-    assert result.returncode == 1
-    assert segment in result.stderr
-    assert "PGBACKREST_REPO1_PATH" in result.stderr
-    assert sandbox.pings() == [f"{ARCHIVE_URL}/fail"]
-
-
-def test_archiving_that_recovers_from_an_outage_is_green(sandbox: Sandbox) -> None:
-    """PostgreSQL waits a minute after three failures, so it can lag behind the bucket."""
+    segment of that name satisfies `check`. Following a restore command there replaces the
+    live rows by those of the other history."""
+    sandbox.write_drops(1)
     result = sandbox.run(
         "check-archive",
-        STUB_STUCK_SEGMENT="000000010000000000000009",
+        STUB_FAIL_ON=fail_on,
+        STUB_STUCK_SEGMENT=STUCK,
+        STUB_INFO=OLD_BOX_NEWEST,
+        **OLD_SERVER,
+    )
+    assert result.returncode == 1
+    assert STUCK in result.stderr
+    assert "PGBACKREST_REPO1_PATH" in result.stderr
+    assert "backup-restore" not in result.stderr
+    assert "another server" not in result.stderr
+    assert sandbox.pgbackrest_calls() == ["--stanza=main check"]
+    assert set(sandbox.pings()) == {f"{ARCHIVE_URL}/fail"}
+
+
+@pytest.mark.parametrize("server", [{}, {"STUB_INFO": OLD_BOX_NEWEST, **OLD_SERVER}])
+def test_a_backup_beside_a_failing_archiver_does_not_count(
+    retrying: ExpireSandbox, server: dict[str, str]
+) -> None:
+    """Its WAL can be of another history under the same names, and stays so when archiving
+    works again: the marker makes the check take another backup then."""
+    result = retrying.run("run-backup", "full", STUB_STUCK_SEGMENT=STUCK, **server)
+    assert result.returncode == 1
+    assert STUCK in result.stderr
+    assert "backup-restore" not in result.stderr
+    assert "another server" not in result.stderr
+    assert retrying.pings() == [f"{BACKUP_URL}/start", f"{BACKUP_URL}/fail"]
+    assert retrying.pgbackrest_calls() == ["--stanza=main --type=full backup"]
+    assert retrying.gap_open()
+
+    assert retrying.run("check-archive").returncode == 0
+    assert "--stanza=main --type=diff backup" in retrying.pgbackrest_calls()
+    assert not retrying.gap_open()
+
+
+def test_a_failing_archiver_keeps_the_gap_open(sandbox: Sandbox) -> None:
+    sandbox.write_drops(1)
+    result = sandbox.run(
+        "check-archive",
+        STUB_STUCK_SEGMENT="",
+        STUB_SIDE_EFFECT=f"[ ! -e {sandbox.state}/gap-open ] || STUB_STUCK_SEGMENT={STUCK}",
+    )
+    assert result.returncode == 1
+    assert "--stanza=main --type=diff backup" in sandbox.pgbackrest_calls()
+    assert sandbox.gap_open()
+
+
+@pytest.mark.parametrize("script", [["check-archive"], ["run-backup", "full"]])
+def test_archiving_that_recovers_from_an_outage_is_green(
+    sandbox: Sandbox, script: list[str]
+) -> None:
+    """PostgreSQL waits a minute after three failures, so it can lag behind the bucket."""
+    result = sandbox.run(
+        *script,
+        STUB_STUCK_SEGMENT=STUCK,
         STUB_SIDE_EFFECT=f"[ ! -e {sandbox.root}/slept ] || STUB_STUCK_SEGMENT=",
     )
     assert result.returncode == 0, result.stderr
-    assert (sandbox.root / "slept").read_text() == "90\n"
+    assert _lines(sandbox.root / "slept") == ["5"]
+    assert not sandbox.gap_open()
 
 
-def test_an_archiver_that_cannot_be_asked_is_red(sandbox: Sandbox) -> None:
+def test_a_failing_archiver_gets_five_minutes(sandbox: Sandbox) -> None:
+    del sandbox.env["ARCHIVER_WAIT_SECONDS"]
+    assert sandbox.run("check-archive", STUB_STUCK_SEGMENT=STUCK).returncode == 1
+    assert sum(int(line) for line in _lines(sandbox.root / "slept")) == 300
+
+
+@pytest.mark.parametrize("script", [["check-archive"], ["run-backup", "full"]])
+def test_an_archiver_that_cannot_be_asked_is_red(
+    sandbox: Sandbox, script: list[str]
+) -> None:
     psql = sandbox.stubs / "psql"
     psql.write_text("#!/bin/sh\nexit 2\n")
-    result = sandbox.run("check-archive")
+    result = sandbox.run(*script)
     assert result.returncode == 1
-    assert sandbox.pings() == [f"{ARCHIVE_URL}/fail"]
+    assert "cannot ask PostgreSQL" in result.stderr
+    assert sandbox.pings()[-1].endswith("/fail")
 
 
 def test_check_archive_with_no_log_and_no_state_is_green(sandbox: Sandbox) -> None:
@@ -1866,15 +1929,24 @@ def test_only_a_restore_to_the_newest_end_compares_positions(
 
 
 @pytest.mark.parametrize(
-    "opened, warned", [("00000001", True), ("00000002", False), ("0000000A", False)]
+    "newest, opened, warned",
+    [
+        (1, "00000001", True),
+        (1, "00000002", False),
+        (1, "0000000A", False),
+        # The history of timeline 2 is lost, that of 3 is not.
+        (3, "00000002", True),
+    ],
 )
 def test_a_restore_onto_a_timeline_the_repository_holds_ends_with_a_warning(
-    tmp_path: Path, opened: str, warned: bool
+    tmp_path: Path, newest: int, opened: str, warned: bool
 ) -> None:
     """Its segments carry names the repository refuses, so it never archives again."""
+    [stanza] = json.loads(HOLE_INFO)
+    stanza["archive"][0]["max"] = f"{newest:08X}0000000000000009"
     restore = _restore(
         tmp_path,
-        info=HOLE_INFO,
+        info=json.dumps([stanza]),
         STUB_REPLAY=f"0000000000000009 {opened}",
         RESTORE_TIMELINE="current",
     )

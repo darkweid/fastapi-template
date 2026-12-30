@@ -153,8 +153,8 @@ the backup running at that moment, and the heartbeat goes red.
 
 | Heartbeat | Red means | Do |
 | --- | --- | --- |
-| archive | `pgbackrest check` failed: WAL is not reaching the bucket; or a segment was dropped from the queue, or skipped while backups were off, and a gap is open; or PostgreSQL has failed to archive a segment for over 30 minutes; or the repository holds no backup of this cluster, or a restore to latest cannot start from its newest backup, or follows another server | `make logs s=backup` and `make logs s=postgres`; test the bucket and keys with `make backup-info`; fix the cause, then `make backup-now type=diff` if the gap is still open, `type=full` if there is no backup. On `holds damaged pages` go to *Damaged pages*, on `a restore to latest` or `another server` to *A backup past a fork*, on `has not been able to archive` with `[045]` to *A lost timeline history* |
-| backup | the last scheduled backup failed, did not start, or holds damaged pages | `make logs s=backup`; on `damaged pages` go to *Damaged pages*, on `a restore to latest` or `another server` to *A backup past a fork*; otherwise fix the cause, run `make backup-now type=full` |
+| archive | `pgbackrest check` failed: WAL is not reaching the bucket; or a segment was dropped from the queue, or skipped while backups were off, and a gap is open; or PostgreSQL still fails to archive a segment after 5 minutes of asking; or the repository holds no backup of this cluster, or a restore to latest cannot start from its newest backup, or follows another server | `make logs s=backup` and `make logs s=postgres`; test the bucket and keys with `make backup-info`; fix the cause, then `make backup-now type=diff` if the gap is still open, `type=full` if there is no backup. On `holds damaged pages` go to *Damaged pages*, on `a restore to latest` or `another server` to *A backup past a fork*, on `has not been able to archive` with `[045]` to *A lost timeline history* |
+| backup | the last scheduled backup failed, did not start, holds damaged pages, or ran while PostgreSQL could not archive | `make logs s=backup`; on `damaged pages` go to *Damaged pages*, on `a restore to latest` or `another server` to *A backup past a fork*, on `has not been able to archive` with `[045]` to *A lost timeline history*; otherwise fix the cause, run `make backup-now type=full` |
 | expire | no expire finished for days. Backups are safe; the repository only grows | `make logs s=backup`; run one between 06:00 and 20:00 UTC, not alongside a drill: `docker compose --env-file .env -f infra/docker-compose.yml --profile backup exec backup run-expire` |
 
 The archive heartbeat also goes red when the async queue hit `archive-push-queue-max`
@@ -435,8 +435,11 @@ refuses the new ones with `[045]`, so archiving fails for good.
 While the server that opened the lost timeline still runs, nothing needs to be restored:
 `make backup-now type=full` there gives a restore a backup that does not need the file.
 
-The archive check turns red when a segment has failed for over 30 minutes, whatever the cause.
-`pgbackrest check` does not see this one: it looks for a segment by its name and finds the old one.
+`pgbackrest check` and a backup do not see this one: they look for a segment by its name and find the
+old one. So the archive check and every backup also ask PostgreSQL whether archiving works. While it
+fails they ask again for up to 5 minutes, which covers the end of an outage, then fail and name no
+restore command. Start no restore from such a backup: it may need WAL of the other history. It leaves
+the gap marker, so once archiving works again the hourly check takes another backup.
 
 ## Restore after a bad migration
 

@@ -463,8 +463,8 @@ echo "[smoke] a lost timeline history: the restore refuses, the way out it names
 "${COMPOSE[@]}" up -d --wait postgres
 restore || fail "the restore before the lost history did not finish"
 psql_smoke "CREATE TABLE smoke_lost (id int PRIMARY KEY)"
-pgbackrest_smoke check
-pgbackrest_smoke check
+# Enough segments under this timeline for a backup on the reused number to find its own names.
+for _ in 1 2 3 4 5; do pgbackrest_smoke check; done
 lost_timeline="$(psql_smoke "SELECT substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8)")"
 "${COMPOSE[@]}" run --rm --no-deps -T mc --insecure ls --recursive smoke/backups > "$WORK_DIR/objects"
 lost_history="$(grep -m1 -oE "pgbackrest/archive/main/.*/${lost_timeline}\.history" "$WORK_DIR/objects" || true)"
@@ -481,21 +481,18 @@ RESTORE_TIMELINE=current restore > "$WORK_DIR/reused" || fail "the restore witho
 grep -q 'set a new PGBACKREST_REPO1_PATH' "$WORK_DIR/reused" \
   || fail "the restore does not say that its timeline number is taken"
 psql_smoke "SELECT pg_switch_wal()" >/dev/null
-stuck() {
-  [ "$(psql_smoke "SELECT last_failed_time > coalesce(last_archived_time, '-infinity') FROM pg_stat_archiver")" = "t" ]
-}
-for _ in $(seq 1 60); do
-  stuck && break
-  sleep 1
+# Both run at once, with no segment old and, at first, no failed attempt on record.
+for command in "run-backup full" check-archive; do
+  # shellcheck disable=SC2086  # the command and its argument
+  if "${COMPOSE[@]}" run --rm --no-deps -T -e ARCHIVER_WAIT_SECONDS=20 backup $command 2> "$WORK_DIR/stuck"; then
+    fail "$command passed while archiving fails"
+  fi
+  grep -q 'has not been able to archive' "$WORK_DIR/stuck" || { cat "$WORK_DIR/stuck" >&2; fail "$command failed for another reason than the stuck segment"; }
+  if grep -q 'backup-restore' "$WORK_DIR/stuck"; then
+    fail "$command names a restore while archiving fails"
+  fi
 done
-stuck || fail "archiving under a timeline number the repository holds did not fail"
-# shellcheck disable=SC2016  # expanded by the shell inside the container
-"${COMPOSE[@]}" exec -T -u postgres postgres sh -c \
-  'find "$PGDATA/pg_wal/archive_status" -name "*.ready" -exec touch -d "1 hour ago" {} +'
-if "${COMPOSE[@]}" run --rm --no-deps -T backup check-archive 2> "$WORK_DIR/stuck"; then
-  fail "check-archive passed while archiving fails"
-fi
-grep -q 'has not been able to archive' "$WORK_DIR/stuck" || { cat "$WORK_DIR/stuck" >&2; fail "check-archive failed for another reason than the stuck segment"; }
+gap_open || fail "a backup taken while archiving fails left no gap marker"
 echo "PGBACKREST_REPO1_PATH=/pgbackrest-2" >> "$SMOKE_BACKUP_ENV_FILE"
 "${COMPOSE[@]}" up -d --wait postgres
 pgbackrest_smoke stanza-create
