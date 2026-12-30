@@ -25,6 +25,7 @@ from taskiq_worker.receiver import (
     build_unknown_task_key,
 )
 from tests.fakes.redis import InMemoryRedis
+from tests.helpers.logs import capture_logger
 
 SHRUNK_TTL_SECONDS = 20
 
@@ -419,16 +420,14 @@ async def test_an_unknown_task_waits_for_a_worker_that_knows_it(
 
 
 async def test_an_unknown_task_is_dropped_and_reported_at_its_bound(
-    captured: MagicMock,
-    caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
+    captured: MagicMock, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(receiver_module.logger, "propagate", True)
     receiver = make_receiver(InMemoryRedis())  # type: ignore[arg-type]
     ack = AsyncMock()
 
-    for _ in range(MAX_UNKNOWN_TASK_DELIVERIES):
-        await receiver.callback(delivery(receiver, ack))
+    with capture_logger(caplog, receiver_module.logger):
+        for _ in range(MAX_UNKNOWN_TASK_DELIVERIES):
+            await receiver.callback(delivery(receiver, ack))
 
     ack.assert_awaited_once()
     assert [seen.kwargs["level"] for seen in captured.call_args_list] == [

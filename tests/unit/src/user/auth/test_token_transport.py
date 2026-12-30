@@ -418,11 +418,8 @@ def test_a_cached_route_declares_its_response_model_as_its_return_type(
     cached_routes = [
         route_context.original_route
         for route_context in routing.iter_route_contexts(app.routes)
-        if getattr(
-            getattr(route_context.original_route, "endpoint", None),
-            "__cached_route__",
-            False,
-        )
+        if isinstance(route_context.original_route, APIRoute)
+        and getattr(route_context.original_route.endpoint, "__cached_route__", False)
     ]
     assert cached_routes
 

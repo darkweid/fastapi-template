@@ -1,5 +1,4 @@
 from datetime import timedelta
-import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -18,6 +17,7 @@ from src.core.outbox.tasks import (
 )
 from src.core.utils.datetime_utils import get_utc_now
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
+from tests.helpers.logs import capture_logger
 
 
 def make_message(task_name: str = "outbox_probe", attempts: int = 0) -> MagicMock:
@@ -124,15 +124,14 @@ async def test_an_unregistered_task_fails_only_after_its_attempts(
 
 
 async def test_a_failed_message_is_logged_with_its_id_and_task_name(
-    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    monkeypatch.setattr(outbox_tasks.logger, "propagate", True)
     message = make_message(attempts=MAX_PUBLISH_ATTEMPTS - 1)
     uow, _ = make_uow([message])
 
     with patch_uow(uow), patch.object(
         outbox_tasks.broker, "find_task", return_value=None
-    ), caplog.at_level(logging.ERROR):
+    ), capture_logger(caplog, outbox_tasks.logger):
         await outbox_sweeper(session=FakeAsyncSession())
 
     assert str(message.id) in caplog.text

@@ -1,6 +1,4 @@
 import json
-from pathlib import Path
-import shlex
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -8,7 +6,6 @@ import pytest
 from taskiq import InMemoryBroker, ScheduledTask, TaskiqMessage
 from taskiq.middlewares import SmartRetryMiddleware
 from taskiq_redis import RedisStreamBroker
-import yaml
 
 from src.core.email_service.tasks import (
     send_email_task,
@@ -26,8 +23,6 @@ from taskiq_worker.broker import (
     create_retry_schedule_source,
 )
 from taskiq_worker.middlewares import SentryMiddleware
-
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_testing_env_selects_inmemory_broker() -> None:
@@ -56,19 +51,6 @@ def test_a_new_consumer_group_starts_at_the_first_message() -> None:
 
     assert isinstance(production, RedisStreamBroker)
     assert production.consumer_id == "0"
-
-
-def test_a_process_reads_no_more_messages_than_it_runs_at_once() -> None:
-    """The rest of a larger read waits in this process, out of reach of an idle
-    one, and for ten minutes if this one dies."""
-    compose = yaml.safe_load(
-        (PROJECT_ROOT / "infra/docker-compose.yml").read_text(encoding="utf-8")
-    )
-    argv = shlex.split(compose["services"]["worker"]["command"].replace("'", " "))
-    production = create_production_broker()
-
-    assert isinstance(production, RedisStreamBroker)
-    assert production.count == int(argv[argv.index("--max-async-tasks") + 1])
 
 
 async def test_a_retry_is_stored_as_json() -> None:

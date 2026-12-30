@@ -322,15 +322,25 @@ def hung_redis(monkeypatch: pytest.MonkeyPatch) -> HungRedis:
     return HungRedis()
 
 
+@pytest.fixture
+def hung_cache(hung_redis: HungRedis) -> RedisCache:
+    return RedisCache(
+        hung_redis,  # type: ignore[arg-type]
+        JsonSerializer(),
+        prefix="cache",
+        default_ttl=60,
+    )
+
+
 async def test_a_hung_redis_costs_a_miss_one_deadline(
-    hung_redis: HungRedis, sentry_capture: MagicMock
+    hung_cache: RedisCache, hung_redis: HungRedis, sentry_capture: MagicMock
 ) -> None:
     """A read, a reservation and a write each waiting out the client's timeouts
     held a request for 10 to 20 seconds."""
-    cache = RedisCache(hung_redis, JsonSerializer(), prefix="cache", default_ttl=60)  # type: ignore[arg-type]
-
     async with asyncio.timeout(5):
-        value = await cache.get_or_set(KEY, AsyncMock(return_value={"name": "ada"}))
+        value = await hung_cache.get_or_set(
+            KEY, AsyncMock(return_value={"name": "ada"})
+        )
 
     assert value == {"name": "ada"}
     assert hung_redis.calls == 1
@@ -338,24 +348,20 @@ async def test_a_hung_redis_costs_a_miss_one_deadline(
 
 
 async def test_a_reservation_and_a_write_have_the_deadline_too(
-    hung_redis: HungRedis,
+    hung_cache: RedisCache, hung_redis: HungRedis
 ) -> None:
-    cache = RedisCache(hung_redis, JsonSerializer(), prefix="cache", default_ttl=60)  # type: ignore[arg-type]
-
     async with asyncio.timeout(5):
-        assert await cache.reserve(KEY) is None
-        await cache.set_reserved(KEY, "{}", ("1",))
+        assert await hung_cache.reserve(KEY) is None
+        await hung_cache.set_reserved(KEY, "{}", ("1",))
 
     assert hung_redis.calls == 2
 
 
-async def test_an_invalidation_outlasts_the_deadline(hung_redis: HungRedis) -> None:
+async def test_an_invalidation_outlasts_the_deadline(hung_cache: RedisCache) -> None:
     """Given up early, it would leave the stale value served by a slow Redis."""
-    cache = RedisCache(hung_redis, JsonSerializer(), prefix="cache", default_ttl=60)  # type: ignore[arg-type]
-
     with pytest.raises(TimeoutError):
         async with asyncio.timeout(0.1):
-            await cache.invalidate(KEY.namespace)
+            await hung_cache.invalidate(KEY.namespace)
 
 
 async def test_a_read_delete_or_invalidation_does_not_report_recovery(

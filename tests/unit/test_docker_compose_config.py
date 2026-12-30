@@ -5,10 +5,12 @@ import re
 import shlex
 from typing import Any
 
+from taskiq_redis import RedisStreamBroker
 import yaml
 
 from scripts.ops.check_env import parse_env
 from src.main.config import AppConfig
+from taskiq_worker.broker import create_production_broker
 from taskiq_worker.worker_heartbeat import MIN_UPTIME_SECONDS
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -179,6 +181,16 @@ def test_the_worker_and_its_healthcheck_read_one_process_count() -> None:
     assert argv[argv.index("--workers") + 1] == "$$WORKER_PROCESSES"
     worker = _compose()["services"]["worker"]
     assert worker["healthcheck"]["test"][-1] == "taskiq_worker.worker_heartbeat"
+
+
+def test_a_process_reads_no_more_messages_than_it_runs_at_once() -> None:
+    """The rest of a larger read waits in this process, out of reach of an idle
+    one, and for ten minutes if this one dies."""
+    argv = _worker_argv()
+    broker = create_production_broker()
+
+    assert isinstance(broker, RedisStreamBroker)
+    assert broker.count == int(argv[argv.index("--max-async-tasks") + 1])
 
 
 def test_a_worker_has_time_for_its_first_heartbeat() -> None:
