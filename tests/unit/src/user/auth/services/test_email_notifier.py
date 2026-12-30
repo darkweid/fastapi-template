@@ -137,11 +137,12 @@ async def test_a_busy_address_waits_out_the_lifetime_of_its_link(
         AsyncMock(), fake_redis, send_reset_password_email_task, "throttled", "log"
     )
     started = fake_redis.wall_clock()
+    user = build_user()
 
     async def sent_at(minute: int) -> bool:
         fake_redis.wall_clock = lambda: started + minute * 60
         try:
-            await notifier.send(uow=fake_uow, user=build_user(), throttle_key="slot")
+            await notifier.send(uow=fake_uow, user=user, throttle_key="slot")
         except InstanceProcessingException:
             return False
         return True
