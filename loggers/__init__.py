@@ -33,7 +33,7 @@ LOG_JSON = os.environ.get("LOG_JSON", "false").strip().lower() in {
 # The servers' own loggers. Each has handlers and a format of its own by the time
 # the application is imported.
 _SERVER_LOGGERS = ("uvicorn", "uvicorn.error", "gunicorn.error")
-# SQLAlchemy gives this one a handler of its own when DB_ECHO is on.
+# With DB_ECHO on, SQLAlchemy adds a handler to this one unless it has one.
 _SQL_ECHO_LOGGER = "sqlalchemy.engine.Engine"
 # At INFO they print the whole URL of every request, and it may hold a token.
 _URL_LOGGERS = ("httpx", "httpx2")
@@ -168,7 +168,6 @@ def configure_unconfigured_root(*filters: logging.Filter) -> bool:
     for item in filters:
         handler.addFilter(item)
     root.addHandler(handler)
-    # SQLAlchemy adds its own to a logger that has none.
     logging.getLogger(_SQL_ECHO_LOGGER).handlers = [logging.NullHandler()]
     for name in _URL_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)

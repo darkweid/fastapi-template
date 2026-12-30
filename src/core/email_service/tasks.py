@@ -44,13 +44,13 @@ def delivery_failure(error: Exception) -> BaseException:
     What a mail task logs and raises in place of `error`.
 
     An SMTP error quotes the recipients, and taskiq logs whatever leaves the
-    task; an error that echoes nothing is answered as it is. Two things end the
-    retries. One is a wrong address of every recipient: a quota or a blocklist
-    answers 5xx as well and may let the mail through later. The other is an
-    attachment that is too large or missing: S3 shows an object as soon as its
-    upload returns, and the caller uploads before it queues the mail. A missing one
-    is retried only when a denied read is reported as missing too, since a
-    permission can be fixed.
+    task; an error that echoes nothing is answered as it is.
+
+    Two failures end the retries. A wrong address of every recipient: a quota or a
+    blocklist answers 5xx as well and may let the mail through later. An attachment
+    too large or missing: the caller uploads before it queues the mail, and S3 shows
+    an object as soon as its upload returns. A missing one is retried only when a
+    denied read counts as missing too, since a permission can be fixed.
     """
     if isinstance(error, PayloadTooLargeException) or (
         isinstance(error, InstanceNotFoundException)

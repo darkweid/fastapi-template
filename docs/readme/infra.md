@@ -227,8 +227,9 @@ tracebacks included. Two streams are read separately, so lines written within th
 moment may swap places; order them by their timestamp or follow one request id. The
 processes that are not ours print every level to stderr, so `-p err` also shows the start
 and stop lines of the gunicorn master and of the taskiq CLI, and all lines taskiq itself
-writes in the scheduler. Text lines print control characters and bidirectional marks escaped (`\n`, `\x1b`, `\u202e`) and
-indent tracebacks by two spaces: a line that starts with a date is a record.
+writes in the scheduler. Text lines print control characters and bidirectional marks
+escaped (`\n`, `\x1b`, `\u202e`) and indent tracebacks by two spaces: a line that starts
+with a date is a record.
 
 `LOG_LEVEL` applies to the application's own loggers. Libraries, uvicorn and asyncio go
 through the root logger, which never goes below INFO: at DEBUG they print task arguments

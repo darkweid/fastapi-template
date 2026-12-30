@@ -161,7 +161,7 @@ def init_sentry(
         integrations=[
             # `level` sends every record at or above it to Sentry Logs with its
             # arguments and `extra`, past `before_send` and `before_breadcrumb`:
-            # logs ship from stdout, never to Sentry. INFO and up stay scrubbed
+            # logs ship from the container, never to Sentry. INFO and up stay scrubbed
             # breadcrumbs, and only CRITICAL and up become events.
             LoggingIntegration(
                 level=None,
