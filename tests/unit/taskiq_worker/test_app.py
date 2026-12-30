@@ -1,6 +1,8 @@
+import ast
 from collections.abc import Iterator
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 from unittest.mock import AsyncMock
@@ -60,6 +62,26 @@ def test_app_registers_every_task() -> None:
     json_line = result.stdout.strip().splitlines()[-1]
     registered_tasks = set(json.loads(json_line))
     assert EXPECTED_TASKS <= registered_tasks
+
+
+def test_app_imports_every_task_module() -> None:
+    """A task module the worker does not import registers nothing there: its tasks
+    are enqueued without an error and never run."""
+    root = Path(worker_app.__file__).resolve().parents[1]
+    task_modules = {
+        ".".join(path.relative_to(root).with_suffix("").parts)
+        for path in (root / "src").rglob("tasks.py")
+    }
+    app = ast.parse(Path(worker_app.__file__).read_text(encoding="utf-8"))
+    imported = {
+        alias.name
+        for node in app.body
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    }
+
+    assert "src.user.tasks" in task_modules
+    assert task_modules <= imported
 
 
 def test_scheduler_reads_labels_from_broker() -> None:
@@ -206,7 +228,7 @@ async def test_worker_shutdown_closes_every_client_when_one_close_raises(
 ) -> None:
     """The cache client closes before the tasks client it may be borrowing, the
     receiver's after both, and
-    the retry schedule source - whose pool SmartRetryMiddleware writes every
+    the retry schedule source - whose pool RetryMiddleware writes every
     retry through - closes too, even when another close raises."""
     closed: list[str] = []
     retry_source = AsyncMock()

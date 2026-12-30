@@ -18,8 +18,8 @@ class AuthRedisKeyBuilder:
         return f"{self._prefix}:refresh:{subject_id}:{session_id}"
 
     def latest_access(self, subject_id: str, session_id: str) -> str:
-        """The jti of the session's newest access token, kept as long as either
-        token of the session can live: logout accepts that token even after it
+        """The jti of the session's newest access token, kept as long as the
+        session can live: logout accepts that token even after it
         expires, and no other token of the session."""
         return f"{self._prefix}:latest-access:{subject_id}:{session_id}"
 
@@ -44,6 +44,12 @@ class AuthRedisKeyBuilder:
     def login_failures(self, identifier: str) -> str:
         """Window-scoped counter of failed logins for one login identifier."""
         return self.throttle("login-fail", identifier)
+
+    def link_sends(self, purpose: str, identifier: str) -> str:
+        """The mailed links of one purpose counted against one address. Whoever
+        ends the live link deletes this too, or the address waits out the
+        lifetime of a link that no longer works."""
+        return self.throttle(f"link-sends:{purpose}", identifier)
 
     def one_time(self, purpose: str, identifier: str) -> str:
         """The single active challenge for one purpose and one identifier."""

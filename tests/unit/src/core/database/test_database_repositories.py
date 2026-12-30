@@ -225,8 +225,9 @@ async def test_base_repository_get_single_applies_for_update_scope() -> None:
     await repo.get_single(session=session, for_update=True, id=1)
 
     query = session.execute.await_args.args[0]
-    assert query._for_update_arg is not None
-    assert query._for_update_arg.of == [RepositoryModel.__table__.c.id]
+    compiled = str(query.compile(dialect=postgresql.dialect()))
+    assert compiled.endswith("FOR NO KEY UPDATE OF repository_models")
+    assert query.get_execution_options()["populate_existing"] is True
 
 
 @pytest.mark.asyncio
@@ -339,8 +340,25 @@ async def test_base_repository_get_list_applies_for_update_scope() -> None:
     await repo.get_list(session=session, for_update=True)
 
     query = session.execute.await_args.args[0]
-    assert query._for_update_arg is not None
-    assert query._for_update_arg.of == [RepositoryModel.__table__.c.id]
+    compiled = str(query.compile(dialect=postgresql.dialect()))
+    # One lock order for every caller, or two lists over the same rows deadlock.
+    assert "ORDER BY repository_models.id ASC" in compiled
+    assert compiled.endswith("FOR NO KEY UPDATE OF repository_models")
+    assert query.get_execution_options()["populate_existing"] is True
+
+
+@pytest.mark.asyncio
+async def test_base_repository_get_list_applies_where_clauses() -> None:
+    repo = RepositoryModelRepository()
+    session = RepositorySession()
+    session.execute.return_value = FakeResult(items=[])
+
+    await repo.get_list(session=session, where=[RepositoryModel.name == "alpha"], id=1)
+
+    query = session.execute.await_args.args[0]
+    compiled = str(query.compile(dialect=postgresql.dialect()))
+    assert "repository_models.id = " in compiled
+    assert "repository_models.name = " in compiled
 
 
 @pytest.mark.asyncio
@@ -664,6 +682,21 @@ async def test_base_repository_delete_commits_and_returns_instance() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_hard_delete_locks_against_new_child_rows() -> None:
+    """The DELETE takes this lock itself; a weaker one first is an upgrade that
+    deadlocks with a transaction inserting a child row."""
+    repo = RepositoryModelRepository()
+    session = RepositorySession()
+    session.execute.return_value = FakeResult(items=[])
+
+    await repo.delete(session=session, id=1)
+
+    query = session.execute.await_args.args[0]
+    compiled = str(query.compile(dialect=postgresql.dialect()))
+    assert compiled.endswith("FOR UPDATE OF repository_models")
+
+
+@pytest.mark.asyncio
 async def test_base_repository_delete_returns_none_when_not_found() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -853,6 +886,23 @@ async def test_soft_delete_repository_batch_soft_delete_requires_filters_async()
 
     with pytest.raises(ValueError):
         await repo.batch_soft_delete(session=session, filters=FilterCondition())
+
+
+@pytest.mark.asyncio
+async def test_soft_delete_repository_batch_soft_delete_needs_more_than_any_state() -> (
+    None
+):
+    """ANY_STATE opts out of a filter; alone it would delete the whole table."""
+    repo = RepositorySoftDeleteRepository()
+    session = RepositorySession()
+
+    with pytest.raises(ValueError):
+        await repo.batch_soft_delete(
+            session=session,
+            filters=FilterCondition(eq={"is_deleted": repository_module.ANY_STATE}),
+        )
+
+    session.execute.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1074,8 +1124,7 @@ async def test_an_update_that_finds_nothing_logs_the_filter_names_only(
 ) -> None:
     repo = RepositorySoftDeleteRepository()
     session = RepositorySession()
-    session.execute.return_value = MagicMock()
-    session.execute.return_value.scalar_one_or_none.return_value = None
+    session.execute.return_value = FakeResult(items=[])
 
     with capture_logger(caplog, repository_module.logger):
         await repo.update(session, {"name": "x"}, name="secret@example.com")

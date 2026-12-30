@@ -124,13 +124,7 @@ def test_cache_config_defaults() -> None:
 
     assert cache_config.CACHE_ENABLED is True
     assert cache_config.CACHE_DEFAULT_TTL == 60
-    assert cache_config.CACHE_VERSION_TTL == 604800
     assert cache_config.CACHE_KEY_PREFIX == "cache"
-
-
-def test_cache_config_rejects_default_ttl_above_version_ttl() -> None:
-    with pytest.raises(ValueError, match="CACHE_VERSION_TTL"):
-        CacheConfig(CACHE_DEFAULT_TTL=100, CACHE_VERSION_TTL=50)
 
 
 def test_cache_redis_url_is_blank_by_default() -> None:
@@ -512,22 +506,3 @@ def test_two_equal_jwt_secrets_are_rejected() -> None:
 
     with pytest.raises(ValidationError, match="must differ"):
         JWTConfig(**payload)
-
-
-def test_access_token_outliving_the_refresh_token_is_rejected() -> None:
-    """The session index expires with the refresh lifetime; a longer access
-    lifetime would leave access keys no session wipe can find."""
-    payload = _jwt_config_payload(
-        ACCESS_TOKEN_EXPIRE_MINUTES=61, REFRESH_TOKEN_EXPIRE_MINUTES=60
-    )
-
-    with pytest.raises(ValidationError, match="ACCESS_TOKEN_EXPIRE_MINUTES"):
-        JWTConfig(**payload)
-
-
-def test_access_token_as_long_as_the_refresh_token_is_accepted() -> None:
-    payload = _jwt_config_payload(
-        ACCESS_TOKEN_EXPIRE_MINUTES=60, REFRESH_TOKEN_EXPIRE_MINUTES=60
-    )
-
-    assert JWTConfig(**payload).ACCESS_TOKEN_EXPIRE_MINUTES == 60

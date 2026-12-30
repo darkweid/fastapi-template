@@ -2,7 +2,7 @@ from collections.abc import Callable
 from unittest.mock import MagicMock
 
 import pytest
-from redis.exceptions import OutOfMemoryError
+from redis.exceptions import MaxConnectionsError, OutOfMemoryError
 
 from src.core.redis.degradation import RedisDegradationReporter
 
@@ -142,3 +142,19 @@ def test_degradation_messages_are_constant_per_component(capture: MagicMock) -> 
     messages = {call.args[0] for call in capture.call_args_list}
     assert messages == {"[Cache] Redis is degraded"}
     assert "hunter2" not in str(capture.call_args_list)
+
+
+def test_a_full_pool_and_a_failing_redis_are_separate_reports(
+    capture: MagicMock,
+) -> None:
+    """A full pool is a healthy Redis with too few connections; reported first, it
+    must not mute the outage that follows it either."""
+    reporter = RedisDegradationReporter("Cache", clock=_clock([0, 1_000, 2_000, 3_000]))
+
+    for error in (MaxConnectionsError("full"), ConnectionError("refused")) * 2:
+        reporter.report_degraded(error)
+
+    assert [call.args[0] for call in capture.call_args_list] == [
+        "[Cache] Redis connection pool is full",
+        "[Cache] Redis is degraded",
+    ]

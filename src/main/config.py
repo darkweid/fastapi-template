@@ -102,6 +102,9 @@ class BroadcastingConfig(BaseSettings):
     EMAIL_PASSWORD: str
     EMAIL_USER: str
     EMAIL_FROM_NAME: str
+    # Blank means EMAIL_USER.
+    EMAIL_FROM_ADDRESS: str = ""
+    EMAIL_LOGO_URL: str = ""
     EMAIL_USE_TLS: bool
     EMAIL_STARTTLS: bool
     VALIDATE_CERTS: bool
@@ -115,6 +118,8 @@ class RedisConfig(BaseSettings):
     REDIS_PASSWORD: str
     REDIS_DATABASE: str
     REDIS_TASKS_DATABASE: str = "1"
+    # Per client and process. A command above it waits for a free connection.
+    REDIS_MAX_CONNECTIONS: int = Field(50, gt=0)
 
     model_config = SettingsConfigDict(extra="ignore")
 
@@ -149,7 +154,6 @@ _INVALID_CACHE_REDIS_URL = (
 class CacheConfig(BaseSettings):
     CACHE_ENABLED: bool = True
     CACHE_DEFAULT_TTL: int = Field(60, gt=0)
-    CACHE_VERSION_TTL: int = Field(604800, gt=0)
     CACHE_KEY_PREFIX: str = "cache"
     # Blank keeps the cache on the application's Redis. A URL moves the cache, in
     # the API and the worker alike, to an instance of its own, which may run an
@@ -199,14 +203,6 @@ class CacheConfig(BaseSettings):
         """
         url = self.CACHE_REDIS_URL.get_secret_value()
         return url if url and self.CACHE_ENABLED else None
-
-    @model_validator(mode="after")
-    def validate_ttl_bounds(self) -> CacheConfig:
-        # A value that outlives its version counter is unreachable (a missing
-        # counter is a miss), so it would only hold memory until it expired.
-        if self.CACHE_DEFAULT_TTL > self.CACHE_VERSION_TTL:
-            raise ValueError("CACHE_DEFAULT_TTL must not exceed CACHE_VERSION_TTL")
-        return self
 
 
 class SentryConfig(BaseSettings):
@@ -293,11 +289,10 @@ class JWTConfig(BaseSettings):
     # answered with the pair that rotation handed out, as long as the refresh
     # token of that pair has not been rotated yet: the client lost the answer,
     # typically on a mobile network. 0 disables the window and makes every
-    # replay a reuse that ends the session. The cost of the window: a thief
-    # replaying inside it gets the same pair as the owner. The theft is caught
-    # only if both go on refreshing, when one presents a token the other
-    # already rotated; a thief who stops after the replay keeps the access
-    # token until it expires - hence the hard upper bound.
+    # replay a reuse that ends the session. The cost of the window: a thief who
+    # replays inside it gets the same pair as the owner, and one who does so
+    # after every rotation shares the session without being detected. The upper
+    # bound only shortens the time a thief has after each rotation.
     REFRESH_TOKEN_REUSE_GRACE_SECONDS: int = Field(30, ge=0, le=60)
 
     model_config = SettingsConfigDict(extra="ignore")
@@ -316,16 +311,6 @@ class JWTConfig(BaseSettings):
             if value in seen:
                 raise ValueError(f"{name} must differ from {seen[value]}")
             seen[value] = name
-        return self
-
-    @model_validator(mode="after")
-    def reject_access_token_outliving_refresh(self) -> JWTConfig:
-        """The session index expires with the refresh lifetime, so an access key
-        living longer would outlast the index every session wipe walks."""
-        if self.ACCESS_TOKEN_EXPIRE_MINUTES > self.REFRESH_TOKEN_EXPIRE_MINUTES:
-            raise ValueError(
-                "ACCESS_TOKEN_EXPIRE_MINUTES must not exceed REFRESH_TOKEN_EXPIRE_MINUTES"
-            )
         return self
 
 

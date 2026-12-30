@@ -6,8 +6,8 @@ from aiosmtplib import SMTPRecipientRefused, SMTPRecipientsRefused
 from botocore.exceptions import ClientError, ParamValidationError
 from jinja2 import TemplateNotFound, UndefinedError
 import pytest
+import sentry_sdk
 from taskiq import InMemoryBroker
-from taskiq.middlewares import SmartRetryMiddleware
 
 from src.core.email_service import tasks
 from src.core.email_service.enums import MessageType
@@ -17,8 +17,9 @@ from src.core.email_service.tasks import (
     send_email_with_s3_attachments_task,
 )
 from src.core.errors.exceptions import InfrastructureException
-from src.core.errors.scrubbed import ScrubbedError
+from src.core.errors.scrubbed import NotRetryableError, ScrubbedError
 from src.main.config import config
+from taskiq_worker.middlewares import RetryMiddleware, SentryMiddleware
 from tests.fakes.email import MockMailer
 from tests.fakes.s3 import InMemoryS3Client
 from tests.helpers.logs import capture_logger
@@ -156,7 +157,7 @@ async def test_send_email_with_s3_attachments_task_cleanup_failure_does_not_rese
     caplog.set_level(logging.WARNING, logger="email_tasks_cleanup_test")
 
     # Must not raise: a post-send cleanup failure would otherwise trigger
-    # SmartRetryMiddleware and resend an email that already went out.
+    # RetryMiddleware and resend an email that already went out.
     await send_email_with_s3_attachments_task(
         "S", ["a@b.com"], ["outbox/report.pdf"], "plain", cleanup=True
     )
@@ -207,7 +208,7 @@ def test_email_task_registration() -> None:
 
 
 ADDRESS = "a@b.com"
-REFUSED = SMTPRecipientsRefused([SMTPRecipientRefused(550, "unknown", ADDRESS)])
+REFUSED = SMTPRecipientsRefused([SMTPRecipientRefused(550, "5.1.1 unknown", ADDRESS)])
 
 
 async def test_a_refused_recipient_stays_out_of_the_log_and_the_raised_error(
@@ -227,6 +228,21 @@ async def test_a_refused_recipient_stays_out_of_the_log_and_the_raised_error(
     for text in (caplog.text, "".join(traceback.format_exception(caught.value))):
         assert "SMTPRecipientsRefused" in text
         assert ADDRESS not in text
+
+
+async def test_a_finished_mail_is_not_logged_as_delivered_to_everyone(
+    mock_mailer: MockMailer,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The server may have refused some of the recipients."""
+    monkeypatch.setattr(tasks, "get_mailer", ProvideValue(mock_mailer))
+
+    with capture_logger(caplog, tasks.logger):
+        await send_email_task("Subj", [ADDRESS], "tpl.html", {"k": "v"}, "html")
+
+    assert "handed to the SMTP server for ['a***@b.***']" in caplog.text
+    assert ADDRESS not in caplog.text
 
 
 async def test_a_failure_with_s3_attachments_logs_no_address(
@@ -255,11 +271,17 @@ async def test_a_failure_with_s3_attachments_logs_no_address(
 async def test_a_scrubbed_failure_is_still_retried(
     mock_mailer: MockMailer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    send = AsyncMock(side_effect=[REFUSED, None])
+    greylisted = SMTPRecipientsRefused(
+        [
+            SMTPRecipientRefused(550, "5.1.1 unknown", "gone@b.com"),
+            SMTPRecipientRefused(450, "try later", ADDRESS),
+        ]
+    )
+    send = AsyncMock(side_effect=[greylisted, None])
     monkeypatch.setattr(mock_mailer, "send_template", send)
     monkeypatch.setattr(tasks, "get_mailer", ProvideValue(mock_mailer))
     broker = InMemoryBroker(await_inplace=True).with_middlewares(
-        SmartRetryMiddleware(default_delay=0, use_jitter=False)
+        RetryMiddleware(default_delay=0, use_jitter=False)
     )
     task = broker.task(task_name="probe", retry_on_error=True)(
         send_email_task.original_func
@@ -268,6 +290,56 @@ async def test_a_scrubbed_failure_is_still_retried(
     await task.kiq("Subj", [ADDRESS], "tpl.html", {"k": "v"}, "html")
 
     assert send.await_count == 2
+
+
+async def test_a_mail_refused_for_good_is_tried_and_reported_once(
+    mock_mailer: MockMailer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mistyped address would otherwise take eight runs and eight Sentry events."""
+    send = AsyncMock(side_effect=REFUSED)
+    monkeypatch.setattr(mock_mailer, "send_template", send)
+    monkeypatch.setattr(tasks, "get_mailer", ProvideValue(mock_mailer))
+    reported: list[BaseException] = []
+    monkeypatch.setattr(sentry_sdk, "capture_exception", reported.append)
+    broker = InMemoryBroker(await_inplace=True).with_middlewares(
+        RetryMiddleware(default_delay=0, use_jitter=False), SentryMiddleware()
+    )
+    task = broker.task(task_name="probe", retry_on_error=True)(
+        send_email_task.original_func
+    )
+
+    await task.kiq("Subj", [ADDRESS], "tpl.html", {"k": "v"}, "html")
+
+    assert send.await_count == 1
+    assert [str(error) for error in reported] == ["SMTPRecipientsRefused codes=[550]"]
+
+
+@pytest.mark.parametrize(
+    ("replies", "retried"),
+    [
+        (["550 5.1.1 no such user"], False),
+        (["550 5.1.1 no such user", "556 5.1.10 null MX"], False),
+        (["550 5.1.1 no such user", "550 5.7.1 blocked"], True),
+        (["450 5.1.1 no such user yet"], True),
+        (["553 5.1.7 bad sender address syntax"], True),
+        (["550 5.1.8 bad sender domain"], True),
+        (["550 5.1.1 no such user", "550 5.1.8 bad sender domain"], True),
+        (["552 5.2.2 mailbox full"], True),
+        (["550 5.7.1 listed by a blocklist"], True),
+        (["550 5.4.5 daily quota exceeded"], True),
+        (["550 no such user"], True),
+    ],
+)
+def test_only_a_wrong_address_ends_the_retries(
+    replies: list[str], retried: bool
+) -> None:
+    """A quota, a blocklist or our own misconfigured sender answers 5xx too, and
+    the mail may go through later."""
+    error = SMTPRecipientsRefused(
+        [SMTPRecipientRefused(int(reply[:3]), reply[4:], ADDRESS) for reply in replies]
+    )
+
+    assert isinstance(tasks.delivery_failure(error), NotRetryableError) is not retried
 
 
 @pytest.mark.parametrize(

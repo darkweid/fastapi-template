@@ -1,5 +1,6 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+import re
 import time
 
 from fastapi import FastAPI, Request
@@ -58,6 +59,12 @@ def _get_content_security_policy(path: str) -> str:
     if _is_docs_route(path):
         return DOCS_CONTENT_SECURITY_POLICY
     return STRICT_CONTENT_SECURITY_POLICY
+
+
+# The parts of a statement whose words are not its own: comments, literals, names.
+_SQL_QUOTED = re.compile(r"""/\*.*?\*/|--[^\n]*|'[^']*'|"[^"]*\"""", re.DOTALL)
+_SQL_DELETE = re.compile(r"\bDELETE\s+FROM\b", re.IGNORECASE)
+_SQL_INSERT = re.compile(r"\bINSERT\s+INTO\b", re.IGNORECASE)
 
 
 @dataclass(slots=True)
@@ -205,6 +212,9 @@ def handle_postgresql_error(
     to Sentry.
     """
     sqlstate = sqlstate_of(error)
+    statement = _SQL_QUOTED.sub(" ", error.statement or "")
+    deletes = _SQL_DELETE.search(statement) is not None
+    inserts = _SQL_INSERT.search(statement) is not None
 
     if sqlstate == "23505":  # UniqueViolation
         return PostgresqlErrorHandlingResult(
@@ -217,13 +227,34 @@ def handle_postgresql_error(
             send_to_sentry=False,
             is_server_error=False,
         )
+    # One SQLSTATE covers both ends of a foreign key, and only the server's text,
+    # which is localized, tells them apart, so the statement decides. A RESTRICT
+    # key has a state of its own.
+    if sqlstate == "23001" or (sqlstate == "23503" and deletes and not inserts):
+        return PostgresqlErrorHandlingResult(
+            response=JSONResponse(
+                status_code=409,
+                content=format_error_response(
+                    ErrorCode.IN_USE, "Resource is still in use."
+                ),
+            ),
+            send_to_sentry=False,
+            is_server_error=False,
+        )
     if sqlstate == "23503":  # ForeignKeyViolation
+        # A deferred key fails at COMMIT, which has no statement, and one that
+        # moves rows (WITH ... DELETE ... INSERT) may have failed at either end.
+        unknown_end = not statement or (deletes and inserts)
         return PostgresqlErrorHandlingResult(
             response=JSONResponse(
                 status_code=400,
                 content=format_error_response(
                     ErrorCode.INVALID_REFERENCE,
-                    "Referenced resource does not exist.",
+                    (
+                        "Referenced resource does not exist or is still in use."
+                        if unknown_end
+                        else "Referenced resource does not exist."
+                    ),
                 ),
             ),
             send_to_sentry=False,

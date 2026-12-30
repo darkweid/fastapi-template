@@ -17,6 +17,7 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from taskiq import InMemoryBroker
+import uuid6
 
 from src.core.database.transactions import set_local_statement_timeout
 from src.core.database.uow.application import ApplicationUnitOfWork
@@ -240,7 +241,11 @@ MakeMessages = Callable[..., Awaitable[list[UUID]]]
 async def make_messages(
     integration_engine: AsyncEngine, committed_message_ids: list[UUID]
 ) -> MakeMessages:
-    """Commit `count` rows of one status, each `age` old on the database clock."""
+    """Commit `count` rows of one status, each `age` old on the database clock.
+
+    The rows of a call share their timestamps and are inserted with descending ids,
+    so an ORDER BY that forgets the id does not get it from the insertion order.
+    """
 
     async def make(
         count: int, status: OutboxMessageStatus, age: timedelta
@@ -248,6 +253,7 @@ async def make_messages(
         stamp = func.now() - age
         messages = [
             OutboxMessage(
+                id=message_id,
                 task_name=TASK_NAME,
                 status=status,
                 created_at=stamp,
@@ -256,7 +262,9 @@ async def make_messages(
                     stamp if status is OutboxMessageStatus.PUBLISHED else None
                 ),
             )
-            for _ in range(count)
+            for message_id in sorted(
+                (uuid6.uuid7() for _ in range(count)), reverse=True
+            )
         ]
         async with AsyncSession(integration_engine) as session, session.begin():
             session.add_all(messages)
@@ -309,6 +317,30 @@ async def test_concurrent_sweeps_take_disjoint_batches(
     assert len(first_ids) == 2
     assert first_ids < ids
     assert second_ids == ids - first_ids
+
+
+async def test_a_sweep_tries_each_row_once_across_its_batches(
+    integration_engine: AsyncEngine,
+    make_messages: MakeMessages,
+    publish_spy: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rows of one transaction share `created_at`, so a cursor on the time alone
+    would skip or repeat them; the rows refused here stay PENDING and would come
+    back in every batch without a cursor."""
+    monkeypatch.setattr(outbox_tasks, "SWEEPER_BATCH_SIZE", 2)
+    monkeypatch.setattr(outbox_tasks, "broker", probe_broker)
+    publish_spy.side_effect = RuntimeError("refused")
+    ids = await make_messages(5, OutboxMessageStatus.PENDING, PURGE_AGE)
+
+    async with AsyncSession(integration_engine, expire_on_commit=False) as session:
+        await outbox_tasks.outbox_sweeper(session=session)
+
+    async with AsyncSession(integration_engine) as session:
+        attempts = await session.scalars(
+            select(OutboxMessage.attempts).where(OutboxMessage.id.in_(ids))
+        )
+        assert list(attempts) == [1] * 5
 
 
 @pytest.mark.parametrize(

@@ -1,4 +1,3 @@
-from functools import partial
 from typing import Annotated
 from uuid import UUID
 
@@ -6,8 +5,8 @@ from fastapi import Depends
 from redis.asyncio import Redis
 
 from loggers import get_logger
-from src.core.auth.challenges import ActiveChallengeRegistry
 from src.core.auth.errors import InvalidCredentialsError
+from src.core.auth.send_throttle import retire_mailed_link
 from src.core.auth.token_helpers import invalidate_all_sessions
 from src.core.cache.interface import Cache
 from src.core.cache.runtime import get_cache
@@ -29,7 +28,7 @@ from src.core.utils.security import (
 from src.event_log.actor import Actor
 from src.user.auth.realm import RESET_PASSWORD_PURPOSE, USER_AUTH_REALM
 from src.user.auth.schemas import UserNewPassword
-from src.user.cache_keys import user_cache_keys
+from src.user.cache_invalidation import invalidate_cached_user
 from src.user.events import UserPasswordChanged
 
 logger = get_logger(__name__)
@@ -51,8 +50,10 @@ class UpdateUserPasswordUseCase:
     - Retires the reset link live at that moment the same way: whoever could
       read that mailbox must not undo the change with it. A reset mail still
       queued issues its link later, and a confirm already past its link check
-      runs on; neither is stopped here.
-    - Bumps the user:{id} cache namespace version twice, pre- and post-commit.
+      runs on; neither is stopped here. The count of reset mails to the address
+      goes with the link.
+    - Bumps the user:{id} cache namespace version twice, before the sessions
+      are deleted and after the commit.
     """
 
     def __init__(
@@ -92,7 +93,7 @@ class UpdateUserPasswordUseCase:
         new_password_hash = await hash_password(data.password)
         async with self.uow as uow:
             locked_user = await uow.users.get_single(
-                uow.session, for_update=True, populate_existing=True, id=user_id
+                uow.session, for_update=True, id=user_id
             )
             if not locked_user:
                 logger.info("[UpdateUserPassword] User deleted during the change.")
@@ -113,17 +114,17 @@ class UpdateUserPasswordUseCase:
             if not updated_user:
                 raise InstanceNotFoundException("User not found.")
             await uow.flush()
+            # Before the first change in Redis: a refused invalidation then changes
+            # nothing there.
+            await invalidate_cached_user(uow, self.cache, updated_user.id)
             await invalidate_all_sessions(
                 str(updated_user.id), self.redis_client, keys=USER_AUTH_REALM.keys
             )
-            await ActiveChallengeRegistry(USER_AUTH_REALM).invalidate(
-                RESET_PASSWORD_PURPOSE, locked_user.email, self.redis_client
-            )
-            await self.cache.invalidate(user_cache_keys.namespace(updated_user.id))
-            uow.add_after_commit_hook(
-                partial(
-                    self.cache.invalidate, user_cache_keys.namespace(updated_user.id)
-                )
+            await retire_mailed_link(
+                USER_AUTH_REALM,
+                RESET_PASSWORD_PURPOSE,
+                locked_user.email,
+                self.redis_client,
             )
             # No payload: the only thing that changed is a secret, and an audit
             # row outlives the account it describes.

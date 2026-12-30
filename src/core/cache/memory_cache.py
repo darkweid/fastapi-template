@@ -32,7 +32,6 @@ class InMemoryCache(BaseCache):
         serializer: Serializer,
         *,
         default_ttl: int,
-        version_ttl: int,
         prefix: str = "cache",
         enabled: bool = True,
     ) -> None:
@@ -40,7 +39,6 @@ class InMemoryCache(BaseCache):
             serializer,
             prefix=prefix,
             default_ttl=default_ttl,
-            version_ttl=version_ttl,
             enabled=enabled,
         )
         self._entries: dict[str, _Entry] = {}
@@ -73,9 +71,7 @@ class InMemoryCache(BaseCache):
             return None
         return entry.raw
 
-    async def _reserve_counters(
-        self, counters: Sequence[str]
-    ) -> CacheReservation | None:
+    async def _reserve_counters(self, counters: Sequence[str]) -> CacheReservation:
         generation = str(next(self._generations))
         return tuple(
             self._versions.setdefault(counter, generation) for counter in counters

@@ -17,7 +17,7 @@ async def get_tasks_session() -> AsyncGenerator[AsyncSession]:
 
 
 def is_retry(context: Annotated[Context, TaskiqDepends()]) -> bool:
-    """True when SmartRetryMiddleware re-sent this message after a failed run. A
+    """True when RetryMiddleware re-sent this message after a failed run. A
     redelivery after a worker crash is not one: it carries the same labels."""
     return int(context.message.labels.get("_retries", 0)) > 0
 

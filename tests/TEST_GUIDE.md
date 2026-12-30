@@ -82,8 +82,8 @@ Then: expected business outcome is returned.
 ```
 - Counter-example (good, keep):
 ```text
-Given: refresh token reuse marker already exists for this user.
-When: refresh token rotation is executed with the same jti.
+Given: the session has rotated on to another refresh token.
+When: refresh token rotation is executed with the rotated-out jti.
 Then: the token's session is invalidated and UnauthorizedException is raised.
 ```
 - Assert only observable behavior:

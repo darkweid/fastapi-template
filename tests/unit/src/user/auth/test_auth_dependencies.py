@@ -25,6 +25,8 @@ from src.core.auth.errors import (
     TokenExpiredError,
 )
 from src.core.auth.jwt_payload_schema import JWTPayload
+from src.core.auth.session_issuance import issue_session_pair
+from src.core.auth.tokens import decode_token, rotate_session_tokens
 from src.core.auth.usecases.refresh_access import RefreshAccessUseCase
 from src.core.errors.codes import ErrorCode
 from src.core.errors.exceptions import UnauthorizedException
@@ -38,8 +40,8 @@ from src.user.auth.dependencies import (
     get_authenticated_user,
     get_current_user,
     get_current_user_with_session,
+    get_session_id_from_refresh_token,
     get_user_id_from_access_token,
-    get_user_id_from_refresh_token,
     verify_csrf,
 )
 from src.user.auth.errors import UserBlockedError, UserNotVerifiedError
@@ -336,6 +338,31 @@ async def test_verify_jti_rotated_out_token_is_reuse(
 
 
 @pytest.mark.asyncio
+async def test_verify_jti_survives_a_rotation_between_its_reads(
+    fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two tabs refresh at once: the slower one reads Redis while the faster one
+    rotates. Reading the marker before the live jti would see neither the marker
+    nor its own jti, and end the session of an honest client."""
+    monkeypatch.setattr(config.jwt, "REFRESH_TOKEN_REUSE_GRACE_SECONDS", 30)
+    pair = await issue_session_pair(
+        realm=USER_AUTH_REALM, subject_id="user-1", redis_client=fake_redis
+    )
+    payload = decode_token(pair.refresh_token, USER_AUTH_REALM.secret)
+    read = fake_redis.get
+
+    async def read_then_rotate(key: str) -> str | None:
+        value = await read(key)
+        monkeypatch.setattr(fake_redis, "get", read)
+        await rotate_session_tokens(payload, fake_redis, realm=USER_AUTH_REALM)
+        return value
+
+    monkeypatch.setattr(fake_redis, "get", read_then_rotate)
+
+    assert await verify_jti(pair.refresh_token, fake_redis, USER_AUTH_REALM) == payload
+
+
+@pytest.mark.asyncio
 async def test_verify_jti_active_token_mismatch(fake_redis: InMemoryRedis) -> None:
     payload = build_access_payload("user-1")
     token = encode_token(payload, config.jwt.JWT_USER_SECRET_KEY)
@@ -504,17 +531,17 @@ async def test_get_access_by_refresh_token_success(
 
 
 @pytest.mark.asyncio
-async def test_get_user_id_from_refresh_token_missing_header(
+async def test_get_session_id_from_refresh_token_missing_header(
     fake_redis: InMemoryRedis,
 ) -> None:
     request = build_request()
 
     with pytest.raises(UnauthorizedException, match="Authentication token not found"):
-        await get_user_id_from_refresh_token(request)
+        await get_session_id_from_refresh_token(request)
 
 
 @pytest.mark.asyncio
-async def test_get_user_id_from_refresh_token_success(
+async def test_get_session_id_from_refresh_token_success(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     payload = build_refresh_payload("user-1")
@@ -528,17 +555,17 @@ async def test_get_user_id_from_refresh_token_success(
     get_redis_mock = AsyncMock(return_value=fake_redis)
     monkeypatch.setattr(core_auth_dependencies, "get_redis_client", get_redis_mock)
 
-    result = await get_user_id_from_refresh_token(request)
+    result = await get_session_id_from_refresh_token(request)
 
-    assert result == "user-1"
+    assert result == payload["session_id"]
 
 
 @pytest.mark.asyncio
-async def test_get_user_id_from_refresh_token_rejects_an_access_token(
+async def test_get_session_id_from_refresh_token_rejects_an_access_token(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The route refuses an access token anyway; counted here first, a leaked one
-    would spend the subject's refresh budget."""
+    would spend the session's refresh budget."""
     payload = build_access_payload("user-1")
     token = encode_token(payload, config.jwt.JWT_USER_SECRET_KEY)
     await fake_redis.set(
@@ -552,13 +579,13 @@ async def test_get_user_id_from_refresh_token_rejects_an_access_token(
     )
 
     with pytest.raises(UnauthorizedException):
-        await get_user_id_from_refresh_token(request)
+        await get_session_id_from_refresh_token(request)
 
 
 ENTRY_POINTS = [
     "authenticate",
     "access_by_refresh",
-    "principal_id_from_refresh_token",
+    "session_id_from_refresh_token",
     "principal_id_from_access_token",
 ]
 
@@ -567,7 +594,7 @@ async def _enter(
     name: str, auth: RealmAuth[User], token: str, redis_client: InMemoryRedis
 ) -> object:
     request = build_request(headers={"Authorization": token})
-    if name.startswith("principal_id"):
+    if "_id_from_" in name:
         return await getattr(auth, name)(request)
     if name == "authenticate":
         return await auth.authenticate(
@@ -638,12 +665,12 @@ async def test_a_replay_of_an_ended_session_is_not_reported(
     callback = AsyncMock()
     auth = _realm_auth(on_refresh_reuse=callback)
     with pytest.raises(RefreshTokenReuseError):
-        await auth.principal_id_from_refresh_token(
+        await auth.session_id_from_refresh_token(
             build_request(headers={"Authorization": token})
         )
 
     with pytest.raises(UnauthorizedException) as again:
-        await auth.principal_id_from_refresh_token(
+        await auth.session_id_from_refresh_token(
             build_request(headers={"Authorization": token})
         )
 
@@ -659,7 +686,7 @@ async def test_a_realm_without_a_reuse_callback_answers_the_same_401(
     )
 
     with pytest.raises(RefreshTokenReuseError):
-        await _realm_auth().principal_id_from_refresh_token(
+        await _realm_auth().session_id_from_refresh_token(
             build_request(headers={"Authorization": token})
         )
 
@@ -676,7 +703,7 @@ async def test_a_failed_reuse_record_keeps_the_401_and_is_reported_without_its_r
     callback = AsyncMock(side_effect=refused)
 
     with pytest.raises(RefreshTokenReuseError):
-        await _realm_auth(on_refresh_reuse=callback).principal_id_from_refresh_token(
+        await _realm_auth(on_refresh_reuse=callback).session_id_from_refresh_token(
             build_request(headers={"Authorization": token})
         )
 
@@ -699,7 +726,7 @@ async def test_a_hanging_reuse_record_is_cut_off_and_reported(
 
     async with asyncio.timeout(WAIT_SECONDS):
         with pytest.raises(RefreshTokenReuseError):
-            await _realm_auth(on_refresh_reuse=hang).principal_id_from_refresh_token(
+            await _realm_auth(on_refresh_reuse=hang).session_id_from_refresh_token(
                 build_request(headers={"Authorization": token})
             )
 
@@ -746,7 +773,7 @@ async def test_the_user_realm_records_reuse_from_its_limiter(
     )
 
     with pytest.raises(RefreshTokenReuseError):
-        await get_user_id_from_refresh_token(
+        await get_session_id_from_refresh_token(
             build_request(headers={"Authorization": token})
         )
 
@@ -861,7 +888,6 @@ def _refresh_responder() -> TokenCookieResponder:
     return TokenCookieResponder(
         realm=USER_AUTH_REALM,
         cookie_config=CookieConfig(CSRF_SECRET_KEY=CSRF_SECRET),
-        refresh_token_expire_minutes=60,
     )
 
 
@@ -1078,24 +1104,4 @@ async def test_get_logout_identity_ignores_an_access_token_rotated_out_of_a_live
             redis_client=fake_redis, token=encode_access_payload(payload)
         )
         is None
-    )
-
-
-@pytest.mark.asyncio
-async def test_get_logout_identity_still_ends_a_session_issued_before_latest_access(
-    fake_redis: InMemoryRedis,
-) -> None:
-    """Sessions live when the key was introduced have none until their next
-    refresh; logout must still revoke them rather than only clear cookies."""
-    await fake_redis.set(USER_AUTH_REALM.keys.refresh("user-1", "session-1"), "jti")
-    token = encode_access_payload(
-        build_access_payload("user-1", session_id="session-1", jti="any-jti")
-    )
-
-    identity = await dependencies.get_logout_identity(
-        redis_client=fake_redis, token=token
-    )
-
-    assert identity == dependencies.SessionIdentity(
-        subject_id="user-1", session_id="session-1"
     )

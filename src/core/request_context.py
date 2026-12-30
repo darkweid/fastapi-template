@@ -2,9 +2,9 @@ from contextvars import ContextVar
 import re
 import uuid
 
-# Set by the request-id middleware for the lifetime of one request, read by
-# the logging filter so every log line emitted while handling it carries the
-# same id. None outside a request (worker tasks, startup code).
+# Set by the request-id middleware for the lifetime of one request, and by the
+# worker's receiver to the task id for one task; read by the logging filter so
+# every log line emitted meanwhile carries the same id. None outside both.
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 
 # Inbound X-Request-ID is client-controlled and lands in logs verbatim, so it
@@ -15,7 +15,7 @@ _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 
 
 def get_request_id() -> str | None:
-    """Return the id of the request currently being handled, if any."""
+    """Return the id of the request or task currently being handled, if any."""
     return request_id_var.get()
 
 

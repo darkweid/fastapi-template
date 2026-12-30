@@ -4,6 +4,8 @@ import math
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.core.database.bounded_connection import BoundedConnection
+
 _UINT64_MAX = 2**64
 _INT64_MAX = 2**63
 # statement_timeout is an int GUC in milliseconds; PostgreSQL refuses anything above.
@@ -80,3 +82,7 @@ async def set_local_statement_timeout(session: AsyncSession, seconds: float) -> 
     await session.execute(
         select(func.set_config("statement_timeout", str(milliseconds), True))
     )
+    # The client gives up on a silent server a little after the server's own limit.
+    raw_connection = await (await session.connection()).get_raw_connection()
+    if isinstance(raw_connection.dbapi_connection, BoundedConnection):
+        raw_connection.dbapi_connection.allow_statement_timeout(milliseconds / 1000)

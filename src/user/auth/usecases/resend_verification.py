@@ -8,7 +8,7 @@ from src.core.database.uow import ApplicationUnitOfWork
 from src.core.errors.exceptions import InstanceProcessingException
 from src.core.schemas import SuccessResponse
 from src.core.utils.security import mask_email
-from src.user.auth.realm import USER_AUTH_REALM
+from src.user.auth.realm import USER_AUTH_REALM, VERIFICATION_PURPOSE
 from src.user.auth.schemas import ResendVerificationModel
 from src.user.auth.services.email_notifier import (
     EmailNotifier,
@@ -25,7 +25,7 @@ class SendVerificationUseCase:
 
     Answers success whether or not anything was sent: an unknown address, an
     already verified one and a blocked account must look identical from outside,
-    or the endpoint confirms who has an account. The notifier's throttle key is
+    or the endpoint confirms who has an account. The notifier's throttle slot is
     released when the transaction fails to commit, so a failed attempt does not
     lock the address out of a retry.
     """
@@ -60,8 +60,8 @@ class SendVerificationUseCase:
                 )
                 return SuccessResponse(success=True)
 
-            throttle_key = USER_AUTH_REALM.keys.throttle(
-                "resend_verification", user.email
+            throttle_key = USER_AUTH_REALM.keys.link_sends(
+                VERIFICATION_PURPOSE, user.email
             )
             try:
                 slot = await self.notifier.send(
@@ -78,10 +78,7 @@ class SendVerificationUseCase:
 
             try:
                 await uow.commit()
-            except Exception:
-                # The rollback discards the outbox row, but the throttle key in
-                # Redis survives it: release it so a retry is not locked out
-                # for the full TTL with no email queued.
+            except BaseException:
                 if slot:
                     await self.notifier.release_throttle(slot)
                 raise

@@ -194,3 +194,27 @@ async def test_cache_invalidation_ignores_uuid_spelling_in_the_url(
 
     assert after.headers["X-Cache-Status"] == "MISS"
     assert after.json()["first_name"] == "Grace"
+
+
+async def test_sign_in_leaves_the_cache_alone(
+    async_client_with_fakes: httpx2.AsyncClient,
+    dependency_overrides: DependencyOverrides,
+    cache: InMemoryCache,
+) -> None:
+    """It writes nothing the cached summary shows, and a cache that refuses an
+    invalidation would turn every sign-in away."""
+    user = build_user(password="StrongPass1!")
+    uow = FakeUnitOfWork(
+        session=FakeAsyncSession(), repositories={"users": FakeUsersRepository(user)}
+    )
+    dependency_overrides.set(get_unit_of_work, ProvideValue(uow))
+    key = user_cache_keys.summary(user.id)
+    await cache.set(key, {"username": user.username}, ttl=60)
+
+    response = await async_client_with_fakes.post(
+        "/v1/users/auth/login",
+        json={"email": user.email, "password": "StrongPass1!"},
+    )
+
+    assert response.status_code == 200
+    assert await cache.get(key) == {"username": user.username}

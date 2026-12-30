@@ -3,10 +3,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.services import BaseService
 from src.note.models import Note
 from src.note.repositories import NoteRepository
-from src.note.schemas import NoteCreateModel, NoteViewModel
+from src.note.schemas import NoteViewModel
 
 
-class NoteService(BaseService[Note, NoteCreateModel, NoteRepository, NoteViewModel]):
+class NoteService(BaseService[Note, NoteRepository, NoteViewModel]):
     def __init__(
         self,
         repository: NoteRepository,

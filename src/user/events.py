@@ -1,5 +1,6 @@
 from src.event_log.enums import ObjectType
 from src.event_log.events import DomainEvent
+from src.user.enums import UserRole
 
 
 class UserRegistered(DomainEvent):
@@ -72,6 +73,13 @@ class UserPasswordResetRequested(DomainEvent):
 class UserPasswordReset(DomainEvent):
     code = "user.password_reset"
     object_type = ObjectType.USER
+
+
+class UserRoleGranted(DomainEvent):
+    code = "user.role_granted"
+    object_type = ObjectType.USER
+
+    role: UserRole
 
 
 class UserProfileUpdated(DomainEvent):

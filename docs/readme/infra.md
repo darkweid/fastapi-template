@@ -25,8 +25,8 @@ Configs live in `infra/` (compose, nginx, dockerfiles, redis/postgres, requireme
 ## Containers
 - **Postgres:** `infra/postgres/Dockerfile`, stores data in volume. The image carries `infra/postgres/postgresql.conf` and the server reads it at every start (`-c config_file=`), so a changed setting reaches an existing database on the next deploy, which rebuilds the image with `--pull` and recreates the container. The file ends with `include_dir '/etc/postgresql/conf.d'`; a deploy builds the image with its resource profile's sizing in that directory (see *Resource profiles* below), and built without one the directory is empty.
 - **App:** Uvicorn/Gunicorn serving FastAPI under a non-root runtime user.
-- **Worker:** Runs two taskiq worker processes (`--workers 2`, each with its own database pools) consumed from Redis Streams, with `IdempotencyReceiver` for worker-side dedup (a running task holds a claim it renews every 20 seconds, so a second delivery of the same task id is skipped however long the first one runs) and `--max-async-tasks 20` concurrency per process (mirrored by the `tasks_engine` pool in `src/core/database/engine.py`).
-- **Scheduler:** Fires periodic tasks (`schedule=[{"cron": "..."}]` on the task decorator) into the stream, including the outbox sweeper (every minute, taking only rows older than `SWEEPER_GRACE` so it does not race a row's own after-commit publish) and purge (daily) tasks, and fires delayed retries written by `SmartRetryMiddleware`; exactly one instance runs. Its healthcheck asserts a heartbeat the scheduler loop writes to Redis at every schedule update, once a minute, under a key named after the container (`taskiq_worker/heartbeat.py`), so a wedged loop turns the container unhealthy even while Redis answers.
+- **Worker:** Runs `WORKER_PROCESSES` taskiq worker processes (2, set in `infra/docker-compose.yml`; each has its own database pools) consumed from Redis Streams, with `IdempotencyReceiver` for worker-side dedup (a running task holds a claim it renews every 20 seconds, so a second delivery of the same task id is skipped however long the first one runs) and `--max-async-tasks 20` concurrency per process (mirrored by the `tasks_engine` pool in `src/core/database/engine.py` and by `STREAM_READ_COUNT` in `taskiq_worker/broker.py`). A message of a task the process does not know, as when the old worker receives a task of the new release during a deploy, stays unacked and is handed out again after at least ten minutes, to any process; at the twelfth delivery (`MAX_UNKNOWN_TASK_DELIVERIES`) it is dropped and reported. A consumer group is created at the first message of the stream, so nothing sent before the first worker started, or after Redis lost its data, is skipped; a group deleted or renamed by hand replays whatever the stream still holds. A Redis outage does not stop running tasks: the process logs one line at its start and one at its end, and creates the consumer group again if Redis came back without its data. A task that finishes while Redis is away can store neither its completion marker nor its ack, so its message comes back about ten minutes after it was delivered and the task runs again: a mail sent in that window may go out twice. After an outage longer than 60 seconds the claims of running tasks have expired, so another process can also start a task that has already been running for over ten minutes, until its claim is renewed (up to 20 seconds after Redis is back). Whatever a process never acked is reclaimed the same way, by a scan (`ReconnectingStreamBroker`) that continues where the last one ended, so messages left pending do not hide the ones behind them.
+- **Scheduler:** Fires periodic tasks (`schedule=[{"cron": "..."}]` on the task decorator) into the stream, including the outbox sweeper (every minute, taking only rows older than `SWEEPER_GRACE` so it does not race a row's own after-commit publish; one run drains the backlog batch by batch and stops at a Redis that is unreachable or refuses writes, which costs a row no attempt) and purge (daily) tasks, and fires delayed retries written by `RetryMiddleware`; exactly one instance runs. Its healthcheck asserts a heartbeat the scheduler loop writes to Redis at every schedule update, once a minute, under a key named after the container (`taskiq_worker/heartbeat.py`), so a wedged loop turns the container unhealthy even while Redis answers.
 - **Nginx:** Reverse proxy to app with template security headers.
 - **Backup (optional):** the `backup` compose service, profile `backup`, switched on by `BACKUP_ENABLED=true` (`deploy.sh` adds the profile). It runs the postgres image under supercronic with `infra/backup/crontab` (full backup Sundays, differential the other days, 22:00 UTC; an archive check at minute 17 of every hour; expire at 00:00 UTC), sharing the `postgres-data` volume and the `postgres-socket` volume (the unix socket pgBackRest connects through) with the server. Repository keys live in `.env.backup`, loaded into postgres and the sidecar only. The server archives WAL with `archive_command` `pgbackrest-archive-push`; the volume `postgres-data` also holds pgBackRest's spool, log and state under `/var/lib/postgresql/pgbackrest`. Operations: [backups.md](backups.md).
 - **Redis:** Cache backend with password; also the taskiq broker (Streams), the retry schedule source for delayed retries, and storage for `IdempotencyReceiver` dedup markers — no task result backend.
@@ -40,7 +40,8 @@ infra/resources/<profile>/
                        # scheduler, nginx, redis and the backup sidecar;
                        # postgres shm_size and the
                        # RESOURCE_PROFILE build arg; the app's WEB_CONCURRENCY
-                       # (gunicorn workers); redis --maxmemory
+                       # (gunicorn workers); redis --maxmemory; optionally
+                       # the worker's WORKER_PROCESSES
   postgres/sizing.conf # shared_buffers, effective_cache_size, work_mem,
                        # maintenance_work_mem, max_connections, max_wal_size,
                        # parallel workers
@@ -53,7 +54,7 @@ The Makefile does the same for every target built on its plain compose command (
 Adding a profile for a new box size:
 1. Copy the closest profile directory to `infra/resources/<name>/` and set the postgres `build.args.RESOURCE_PROFILE` in its `compose.yml` to `<name>` (`tests/unit/test_docker_compose_config.py` checks it).
 2. Size the limits so the memory limits, with **two** app containers (a deploy runs both during the roll), stay under the box's RAM with room for the host.
-3. Size PostgreSQL from its container limit: `shared_buffers` about 25%, `effective_cache_size` about 75%. `max_connections` covers every pool that can be open at once: 2 app containers x `WEB_CONCURRENCY` x the API pool (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`), the worker's `--workers` processes x (its tasks pool, `DB_TASKS_POOL_SIZE` + `DB_TASKS_MAX_OVERFLOW`, which equals `--max-async-tasks`, + the API pool), the scheduler's two pools, one migration and one operator's `psql`, and leaves about ten more as headroom. `tests/unit/test_docker_compose_config.py` checks the sum without the headroom.
+3. Size PostgreSQL from its container limit: `shared_buffers` about 25%, `effective_cache_size` about 75%. `max_connections` covers every pool that can be open at once: 2 app containers x `WEB_CONCURRENCY` x the API pool (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`), the worker's `WORKER_PROCESSES` x (its tasks pool, `DB_TASKS_POOL_SIZE` + `DB_TASKS_MAX_OVERFLOW`, which equals `--max-async-tasks`, + the API pool), the scheduler's two pools, one migration and one operator's `psql`, and leaves about ten more as headroom. `tests/unit/test_docker_compose_config.py` checks the sum without the headroom.
 4. Keep the redis `command` the base one with `--maxmemory` appended, about half the redis memory limit (an RDB/AOF rewrite forks).
 5. Set `RESOURCE_PROFILE=<name>` in that box's `.env`.
 
@@ -106,13 +107,28 @@ The rate limiter runs on the application client: `lifespan` hands it to
 
 - API: the application client and the broker (`.kiq()`), plus the cache client
   with `CACHE_REDIS_URL`.
-- Worker: the broker, the retry schedule source (`SmartRetryMiddleware` writes
-  retries onto it) and the tasks client (`get_tasks_redis_singleton`), plus the
-  cache client with `CACHE_REDIS_URL`.
+- Worker: the broker, the retry schedule source (`RetryMiddleware` writes
+  retries onto it), the tasks client (`get_tasks_redis_singleton`) and the
+  deduplication client (`get_marker_redis_singleton`), plus the cache client with
+  `CACHE_REDIS_URL`.
 - Scheduler: the broker, the retry schedule source and the heartbeat client.
 
 Size `maxclients` of each instance from that count, not from one pool per
-process; the cache clients count against the cache instance only.
+process; the cache clients count against the cache instance only. The
+application, tasks, deduplication and cache clients come from `create_redis_client`
+and hold at most `REDIS_MAX_CONNECTIONS` (50) connections each per process. The
+broker, the retry source and the scheduler's heartbeat client have pools of their
+own, and the scheduler healthcheck opens one connection per probe.
+
+A command that finds no free connection waits up to 5 seconds. The queue is not
+fair: a caller that has just arrived may take a freed connection before one that
+waits. None of these clients runs a blocking command (the broker reads its stream on
+its own pool), so a full pool means a burst or a Redis that answers slowly. When the
+wait runs out the call fails with `MaxConnectionsError`: the cache and the rate
+limiter fall back as in an outage and report `Redis connection pool is full` to
+Sentry instead of `Redis is degraded`, a cache invalidation answers 503 and
+everything else 500. Code that needs a blocking command or a subscription opens a
+client of its own.
 
 - Keep `maxmemory-policy noeviction` (`infra/redis.conf`). One instance holds
   sessions and refresh-token state, OTP and one-time challenges, rate-limit
@@ -198,6 +214,7 @@ it exists. The other services keep Docker's default driver (`local`, rotated, se
 ```bash
 sudo journalctl COM_DOCKER_COMPOSE_SERVICE=app --since "2 hours ago"   # every app container, before and after a roll
 sudo journalctl COM_DOCKER_COMPOSE_SERVICE=worker --since today -f
+sudo journalctl COM_DOCKER_COMPOSE_SERVICE=worker --since today -g <task-id>   # every line of one task
 sudo journalctl COM_DOCKER_COMPOSE_SERVICE=scheduler -p err --since "2026-01-10 14:00" --until "2026-01-10 15:00"
 sudo journalctl CONTAINER_NAME=fastapi-template-app-2 -n 50          # one container
 sudo journalctl -o json COM_DOCKER_COMPOSE_SERVICE=worker -n 1        # every field
@@ -236,7 +253,31 @@ disk. `/etc/rsyslog.d/10-docker-containers.conf` keeps these lines out of
 - `.env` must be filled (ports, DB/Redis credentials). `.env.test` used for local test runs `make test` / `make test-cov`.
 - The integration suite (`make test-integration`) brings up its own throwaway PostgreSQL and Redis from `infra/docker-compose.test.yml` and overrides the connection settings itself — it needs Docker, but not a running dev stack.
 - Use `make logs` or service-specific logs to inspect errors.
-- If migrations fail, check Postgres health first.
+- If migrations fail, check Postgres health first; for `lock timeout` see the next section.
+
+## A Migration That Hit a Lock Timeout
+A migration waits at most 5 seconds for a table lock (`LOCK_TIMEOUT` in `migrations/env.py`).
+While it waits behind a long transaction, for example a `pg_dump`, every later query on that
+table waits behind it, so it gives up with `canceling statement due to lock timeout` instead.
+The deploy stops and the previous containers keep serving.
+
+Each migration commits on its own: the ones before the failed one stay applied and
+`alembic_version` names the last of them. Nothing has to be undone.
+
+1. Find what holds the table, the longest transaction first:
+
+   ```sql
+   SELECT pid, usename, state, now() - xact_start AS age, left(query, 80) AS query
+   FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start;
+   ```
+
+2. Wait for it to end, or end it with `SELECT pg_terminate_backend(<pid>);`.
+3. Run the deploy again (`make migrate` outside a deploy). It continues from the failed migration.
+
+`CREATE INDEX CONCURRENTLY` waits for older transactions without blocking anyone. Give it no
+limit, `op.execute("SET lock_timeout = 0")` before it and `op.execute("SET lock_timeout = '5s'")`
+after it, both inside `op.get_context().autocommit_block()`: cut short, it leaves an `INVALID`
+index that has to be dropped before the next try.
 
 ## Deployment Notes
 - `infra/deploy/deploy.sh` is the single deploy path, run on the server: it validates `.env`, loads the resource profile `RESOURCE_PROFILE` names (see *Resource profiles*), tests the nginx configuration it ships in a throwaway container (`nginx -t` with the new mounts), brings up Postgres and Redis, applies migrations, then rolls the app, then `worker` and `scheduler`. Migrations run before any new code serves traffic, and a failed one aborts the deploy with the previous containers still up; so does a failed nginx test.
@@ -264,4 +305,4 @@ disk. `/etc/rsyslog.d/10-docker-containers.conf` keeps these lines out of
 - `client_max_body_size 20m` is the current default, kept in sync with `S3_MAX_UPLOAD_SIZE_BYTES`. Change both together if the project needs larger uploads. It is the limit for uploads only: the application refuses any other body over 1 MiB (`src/core/body_limit.py`). Nginx answers some errors itself - 400 (a malformed request line such as `/%00`, oversized headers), 405 (a method outside GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS, TRACE included), 413, 414, 421, 502 and 504 - so `error_pages.inc` rewrites those into the same `{"code", "message"}` JSON the app returns. Every server includes it, the default ones too: a request line nginx cannot parse is refused before the Host is read, by the default server.
 - Probes: `/live/` has no dependencies and is what the `app` container healthcheck polls. Plain Compose never restarts a container on a failed healthcheck — what an `unhealthy` app used to cost was `depends_on: service_healthy`, which kept nginx from starting, plus a misleading `docker ps`; under an orchestrator or an autoheal sidecar it costs the container. `/ready/` returns 503 while Postgres is unreachable or the connection pool cannot hand out a connection within two seconds — the gate to put in front of a load balancer. `/health/` is the detailed report for monitoring and always answers 200, with `"status": "degraded"` and a per-dependency breakdown, precisely so the body survives the outage it describes. `/live/` is public; nginx serves `/ready/` and `/health/` only to loopback and private networks (`infra/nginx/proxy.inc`) and answers everyone else the JSON 404 of a missing route, since each call costs a Postgres query and a Redis ping and logs a warning per call during an outage. The `app-network` gateway is denied even though it is private: Docker forwards published-port connections it proxies from there, every IPv6 client included. None of them reports to Sentry: they run on a timer, and a single outage would file one event per poll.
 - Liveness independence covers a running process, not a restarting one: `verify_redis_client` (`src/core/redis/lifecycle.py`) pings Redis at startup and raises, so a container restarted during a Redis outage never reaches `/live/` at all.
-- `worker` has no HTTP surface, so its healthcheck pings the broker Redis from inside the container. It catches an unreachable broker or a wrong password — the container-level failure that otherwise looks fine. It does **not** prove the consumer is still pulling from the stream: a deadlocked worker with a healthy Redis still reports `healthy`. Catching that needs a heartbeat key the worker itself refreshes. The `scheduler` already has one: its healthcheck (`python -m taskiq_worker.heartbeat`) asserts the heartbeat its schedule loop writes once a minute.
+- `worker` has no HTTP surface. taskiq restarts a crashed process for ever, so the container stays up even when no process survives its start; its healthcheck (`python -m taskiq_worker.worker_heartbeat`) therefore asserts a heartbeat of every one of the `WORKER_PROCESSES` processes. A process touches a file in `/dev/shm` every 5 seconds from its event loop, first after 15 seconds of listening, and a heartbeat older than 30 seconds is stale. So a crash loop, one process that keeps dying and a blocked event loop all turn the container `unhealthy`, about two minutes after the start or the block, and a deploy rolls back. The file, unlike a Redis key, does not depend on Redis: a listening process that loses Redis keeps running, tries again every second and stays `healthy` however long the outage lasts, so `healthy` means the processes are alive, not that tasks are being taken - look at the `redis` healthcheck and the `[worker] Redis is degraded` Sentry report for that. A process that starts while Redis is away exits and is restarted until it answers, which does turn the container `unhealthy`. `WORKER_PROCESSES` below 1 is `unhealthy` too. A process that survives longer than 15 seconds before each crash still looks alive. The `scheduler` check (`python -m taskiq_worker.heartbeat`) asserts the heartbeat its schedule loop writes to Redis once a minute.

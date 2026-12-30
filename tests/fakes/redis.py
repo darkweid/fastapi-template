@@ -9,8 +9,11 @@ from typing import Any
 import redis.exceptions as redis_exc
 
 from src.core.auth.redis_scripts import (
+    CLAIM_SEND_SLOT_SCRIPT,
     CONSUME_CHALLENGE_SCRIPT,
+    GIVE_BACK_LOGIN_SLOT_SCRIPT,
     ROTATE_REFRESH_TOKEN_SCRIPT,
+    TAKE_LOGIN_SLOT_SCRIPT,
 )
 from src.core.cache.redis_scripts import (
     CACHE_DELETE_SCRIPT,
@@ -70,6 +73,14 @@ class InMemoryTransaction:
 
     def zrem(self, key: str | bytes, *members: str | bytes) -> InMemoryTransaction:
         self._commands.append(lambda: self._redis._zrem(key, *members))
+        return self
+
+    def incr(self, key: str | bytes) -> InMemoryTransaction:
+        self._commands.append(lambda: self._redis._incr(key))
+        return self
+
+    def expire(self, key: str | bytes, seconds: int) -> InMemoryTransaction:
+        self._commands.append(lambda: self._redis._expire(_normalize_key(key), seconds))
         return self
 
     async def execute(self) -> list[Any]:
@@ -225,6 +236,9 @@ class InMemoryRedis:
 
     async def incr(self, key: str | bytes) -> int:
         await _round_trip()
+        return self._incr(key)
+
+    def _incr(self, key: str | bytes) -> int:
         key_norm = _normalize_key(key)
         self._purge_expired(key_norm)
         # Writes the store directly: set() would drop the TTL, but Redis INCR
@@ -375,6 +389,16 @@ class InMemoryRedis:
             return self._eval_rotate_refresh_token(numkeys, *keys_and_args)
         if normalized == CONSUME_CHALLENGE_SCRIPT.strip():
             return self._eval_consume_challenge(numkeys, *keys_and_args)
+        if normalized == TAKE_LOGIN_SLOT_SCRIPT.strip():
+            return self._eval_take_login_slot(*keys_and_args)
+        if normalized == GIVE_BACK_LOGIN_SLOT_SCRIPT.strip():
+            key = _normalize_key(keys_and_args[0])
+            taken = int(self._read(key) or 0)
+            if taken > 0:
+                self._write(key, str(taken - 1))
+            return 0
+        if normalized == CLAIM_SEND_SLOT_SCRIPT.strip():
+            return self._eval_claim_send_slot(*keys_and_args)
         if normalized == RELEASE_CLAIM_SCRIPT.strip():
             key = _normalize_key(keys_and_args[0])
             if self._read(key) != _normalize_value(keys_and_args[1]):
@@ -382,8 +406,10 @@ class InMemoryRedis:
             return self._drop(key)
         if normalized == RENEW_CLAIM_SCRIPT.strip():
             key = _normalize_key(keys_and_args[0])
-            if self._read(key) != _normalize_value(keys_and_args[1]):
+            token = _normalize_value(keys_and_args[1])
+            if self._read(key) not in (None, token):
                 return 0
+            self._write(key, token)
             self._expire(key, int(keys_and_args[2]))
             return 1
 
@@ -464,7 +490,7 @@ class InMemoryRedis:
 
     def _eval_cache_set(self, counters: list[str], *args: Any) -> int:
         self.cache_eval_calls += 1
-        reserved = [_normalize_value(version) for version in args[5:]]
+        reserved = [_normalize_value(version) for version in args[4:]]
         if self._cache_versions(counters) != reserved:
             return 0
         self._refuse_write_when_full()
@@ -473,7 +499,8 @@ class InMemoryRedis:
         )
         self._write(key, _normalize_value(args[2]), ttl_seconds=int(args[3]))
         for counter in counters:
-            self._expire(counter, int(args[4]))
+            if self._expires[counter] < _now() + int(args[3]):
+                self._expire(counter, int(args[3]))
         return 1
 
     def _eval_cache_delete(self, counters: list[str], *args: Any) -> int:
@@ -488,19 +515,55 @@ class InMemoryRedis:
     def _eval_cache_invalidate(self, counters: list[str], *args: Any) -> int:
         return sum(self._drop(counter) for counter in counters)
 
-    def _eval_consume_challenge(self, numkeys: int, *keys_and_args: Any) -> str:
-        if numkeys != 1:
-            raise ValueError("CONSUME_CHALLENGE_SCRIPT expects 1 key.")
+    def _eval_take_login_slot(self, key: str, limit: str, window: str) -> int:
+        taken = int(self._read(key) or 0)
+        admitted = taken < int(limit)
+        if admitted:
+            self._write(key, str(taken + 1))
+        if key not in self._expires:
+            self._expire(key, int(window))
+        return 0 if admitted else max(round(self._expires[key] - _now()), 1)
 
-        challenge_key = _normalize_key(keys_and_args[0])
-        presented_value = _normalize_value(keys_and_args[1])
+    def _eval_claim_send_slot(
+        self,
+        key: str,
+        owner: str,
+        interval: str,
+        busy_interval: str,
+        busy_after: str,
+        day: str,
+    ) -> int:
+        now_ms = int(self.wall_clock() * 1000)
+        self._purge_expired(key)
+        sends = {
+            member: score
+            for member, score in self._zsets.get(key, {}).items()
+            if score > now_ms - int(day) * 1000
+        }
+        if sends:
+            wait = busy_interval if len(sends) >= int(busy_after) else interval
+            if now_ms - max(sends.values()) < int(wait) * 1000:
+                return 0
+        self._zsets[key] = {**sends, owner: float(now_ms)}
+        self._expire(key, int(day))
+        return 1
+
+    def _eval_consume_challenge(self, numkeys: int, *keys_and_args: Any) -> str:
+        if numkeys not in (1, 2):
+            raise ValueError("CONSUME_CHALLENGE_SCRIPT expects 1 or 2 keys.")
+
+        keys = [_normalize_key(key) for key in keys_and_args[:numkeys]]
+        challenge_key = keys[0]
+        presented_value = _normalize_value(keys_and_args[numkeys])
 
         self._purge_expired(challenge_key)
         if self._store.get(challenge_key) != presented_value:
             return "INVALID"
 
-        self._store.pop(challenge_key, None)
-        self._expires.pop(challenge_key, None)
+        for key in keys:
+            self._store.pop(key, None)
+            self._zsets.pop(key, None)
+            self._expires.pop(key, None)
         return "OK"
 
     def _eval_rotate_refresh_token(
@@ -515,64 +578,55 @@ class InMemoryRedis:
             _normalize_key(key) for key in keys_and_args[:5]
         )
         expected_jti = _normalize_value(keys_and_args[5])
-        used_ttl_seconds = int(keys_and_args[6])
-        grace_seconds = int(keys_and_args[7])
-        session_id = _normalize_value(keys_and_args[8])
-        new_refresh_jti = _normalize_value(keys_and_args[9])
-        refresh_ttl_seconds = int(keys_and_args[10])
-        new_access_jti = _normalize_value(keys_and_args[11])
-        access_ttl_seconds = int(keys_and_args[12])
-        new_refresh_expires_at = int(keys_and_args[13])
-        new_access_expires_at = int(keys_and_args[14])
-        new_issued_at = int(keys_and_args[15])
+        grace_seconds = int(keys_and_args[6])
+        session_id = _normalize_value(keys_and_args[7])
+        new_refresh_jti = _normalize_value(keys_and_args[8])
+        refresh_ttl_seconds = int(keys_and_args[9])
+        new_access_jti = _normalize_value(keys_and_args[10])
+        access_ttl_seconds = int(keys_and_args[11])
+        new_refresh_expires_at = int(keys_and_args[12])
+        new_access_expires_at = int(keys_and_args[13])
+        new_issued_at = int(keys_and_args[14])
 
         now = int(self.wall_clock())
 
-        marker = self._read(used_key)
-        if marker is not None:
-            try:
-                used = json.loads(marker)
-            except ValueError:
-                used = None
-            if isinstance(used, dict):
+        live_jti = self._read(refresh_key)
+        if live_jti is None:
+            return "INVALID"
+        if live_jti != expected_jti:
+            marker = self._read(used_key)
+            if marker is not None:
                 try:
-                    used_at: int | None = int(used.get("at"))
-                except (TypeError, ValueError):
-                    used_at = None
-                if (
-                    used_at is not None
-                    and grace_seconds > 0
-                    and (now - used_at) <= grace_seconds
-                    and isinstance(used.get("refresh_jti"), str)
-                    and self._read(refresh_key) == used["refresh_jti"]
-                ):
-                    return ["REPLAY", marker]
+                    used = json.loads(marker)
+                except ValueError:
+                    used = None
+                if isinstance(used, dict) and used.get("refresh_jti") == live_jti:
+                    try:
+                        used_at = int(used["at"])
+                    except (KeyError, TypeError, ValueError):
+                        return "REUSED"
+                    if now - used_at <= grace_seconds:
+                        return ["REPLAY", marker]
             return "REUSED"
 
-        if self._read(refresh_key) != expected_jti:
-            return "INVALID"
-
-        self._write(
-            used_key,
-            json.dumps(
-                {
-                    "at": now,
-                    "refresh_jti": new_refresh_jti,
-                    "refresh_expires_at": new_refresh_expires_at,
-                    "access_jti": new_access_jti,
-                    "access_expires_at": new_access_expires_at,
-                    "issued_at": new_issued_at,
-                }
-            ),
-            ttl_seconds=used_ttl_seconds,
-        )
+        if grace_seconds > 0:
+            self._write(
+                used_key,
+                json.dumps(
+                    {
+                        "at": now,
+                        "refresh_jti": new_refresh_jti,
+                        "refresh_expires_at": new_refresh_expires_at,
+                        "access_jti": new_access_jti,
+                        "access_expires_at": new_access_expires_at,
+                        "issued_at": new_issued_at,
+                    }
+                ),
+                ttl_seconds=grace_seconds,
+            )
         self._write(refresh_key, new_refresh_jti, ttl_seconds=refresh_ttl_seconds)
         self._write(access_key, new_access_jti, ttl_seconds=access_ttl_seconds)
-        self._write(
-            latest_access_key,
-            new_access_jti,
-            ttl_seconds=max(refresh_ttl_seconds, access_ttl_seconds),
-        )
+        self._write(latest_access_key, new_access_jti, ttl_seconds=refresh_ttl_seconds)
 
         self._purge_expired(sessions_key)
         index = self._zsets.setdefault(sessions_key, {})

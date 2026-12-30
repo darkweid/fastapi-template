@@ -7,22 +7,44 @@ values meant to be edited afterwards through the application itself.
 """
 
 import asyncio
+from contextlib import AsyncExitStack
 import os
 import sys
 
 from pydantic import EmailStr, ValidationError
+from redis.asyncio import Redis
+from sqlalchemy.exc import IntegrityError
 
 from loggers import get_logger
+from src.core.auth.send_throttle import retire_mailed_link
+from src.core.auth.token_helpers import invalidate_all_sessions
+from src.core.cache.interface import Cache
+from src.core.cache.lifecycle import (
+    on_cache_shutdown,
+    on_cache_startup,
+    open_cache_redis_client,
+)
+from src.core.cache.runtime import get_cache_instance
 from src.core.database.session import tasks_async_session
 from src.core.database.uow import ApplicationUnitOfWork
-from src.core.errors.exceptions import InstanceNotFoundException
+from src.core.redis.core import create_redis_client
 from src.core.schemas import (
     Base,
     EmailNormalizationMixin,
     StrongPasswordValidationMixin,
 )
 from src.core.utils.security import hash_password, mask_email
+from src.event_log.actor import Actor
+from src.main.config import config
+from src.user.auth.realm import (
+    RESET_PASSWORD_PURPOSE,
+    USER_AUTH_REALM,
+    VERIFICATION_PURPOSE,
+)
+from src.user.auth.schemas import CreateUserModel
+from src.user.cache_invalidation import invalidate_cached_user
 from src.user.enums import UserRole
+from src.user.events import UserPasswordReset, UserRoleGranted
 
 logger = get_logger(__name__)
 
@@ -52,6 +74,8 @@ class _AdminCredentialsModel(
 
 async def ensure_admin(
     uow: ApplicationUnitOfWork,
+    redis_client: Redis,
+    cache: Cache,
     *,
     email: str,
     password: str,
@@ -63,59 +87,98 @@ async def ensure_admin(
     """
     Create the first admin account, or promote an existing one.
 
-    An account that already carries this email is forced to role=ADMIN, active
-    and verified with its stored password hash left alone, so re-running the
-    script never resets someone's password. The profile arguments therefore
-    apply to a newly created account only.
-
-    Email and password are validated with the same rules as self-registration,
-    before any repository call: an address that login would reject must not
-    become an account nobody can sign into.
-
-    Raises InstanceNotFoundException when the account is deleted between the
-    read and the promotion; running again creates it.
+    An account that is already an admin is left alone, so running again never
+    resets a password. Any other account with this email gets `password` and
+    loses its sessions and mailed links: whoever registered the address first,
+    even with a click on the verification mail, is not proved to be the operator.
+    The profile arguments apply to a new account only, which must satisfy the
+    rules of self-registration.
     """
     credentials = _AdminCredentialsModel(email=email, password=password)
     normalized_email = credentials.email
+    masked_email = mask_email(normalized_email)
 
-    # Hashed even when the account turns out to exist: this keeps Argon2 out of
-    # the transaction.
+    # Hashed even when nothing will be written: this keeps Argon2 out of the
+    # transaction.
     password_hash = await hash_password(password)
     async with uow:
-        existing_user = await uow.users.get_single(uow.session, email=normalized_email)
-        if existing_user:
-            promoted = await uow.users.update(
-                uow.session,
-                {"role": UserRole.ADMIN, "is_active": True, "is_verified": True},
-                id=existing_user.id,
-            )
-            if not promoted:
-                raise InstanceNotFoundException(
-                    f"{mask_email(normalized_email)} was deleted during the run."
-                )
-            await uow.commit()
-            logger.info(
-                "[Create Admin] %s already exists, ensured admin role.",
-                mask_email(normalized_email),
+        # Locked: a second run waits here and finds the admin the first one made,
+        # and a sign-in holding the row has its session in Redis before the wipe.
+        existing_user = await uow.users.get_single(
+            uow.session, for_update=True, email=normalized_email
+        )
+        if existing_user and existing_user.role == UserRole.ADMIN:
+            logger.warning(
+                "[Create Admin] %s is already an admin: nothing changed, "
+                "ADMIN_PASSWORD was not applied.",
+                masked_email,
             )
             return
 
-        await uow.users.create(
+        if existing_user:
+            await uow.users.update(
+                uow.session,
+                {
+                    "role": UserRole.ADMIN,
+                    "password_hash": password_hash,
+                    "is_active": True,
+                    "is_verified": True,
+                },
+                id=existing_user.id,
+            )
+            await uow.flush()
+            # Before the first change in Redis: a refused invalidation then changes
+            # nothing there.
+            await invalidate_cached_user(uow, cache, existing_user.id)
+            await invalidate_all_sessions(
+                str(existing_user.id), redis_client, keys=USER_AUTH_REALM.keys
+            )
+            await redis_client.delete(
+                USER_AUTH_REALM.keys.login_failures(normalized_email)
+            )
+            for purpose in (VERIFICATION_PURPOSE, RESET_PASSWORD_PURPOSE):
+                await retire_mailed_link(
+                    USER_AUTH_REALM, purpose, normalized_email, redis_client
+                )
+            await uow.publish(
+                Actor.system(), UserPasswordReset(object_id=existing_user.id)
+            )
+            await uow.publish(
+                Actor.system(),
+                UserRoleGranted(object_id=existing_user.id, role=UserRole.ADMIN),
+            )
+            await uow.commit()
+            logger.info(
+                "[Create Admin] %s already existed: promoted to admin with "
+                "ADMIN_PASSWORD, its sessions and mailed links ended.",
+                masked_email,
+            )
+            return
+
+        profile = CreateUserModel(
+            first_name=first_name,
+            last_name=last_name,
+            email=normalized_email,
+            username=username,
+            phone_number=phone_number,
+            password=password,
+        )
+        user = await uow.users.create(
             uow.session,
             {
-                "first_name": first_name,
-                "last_name": last_name,
-                "email": normalized_email,
-                "username": username,
-                "phone_number": phone_number,
+                **profile.model_dump(exclude={"password"}),
                 "password_hash": password_hash,
                 "role": UserRole.ADMIN,
                 "is_active": True,
                 "is_verified": True,
             },
         )
+        await uow.flush()
+        await uow.publish(
+            Actor.system(), UserRoleGranted(object_id=user.id, role=UserRole.ADMIN)
+        )
         await uow.commit()
-        logger.info("[Create Admin] %s created as admin.", mask_email(normalized_email))
+        logger.info("[Create Admin] %s created as admin.", masked_email)
 
 
 async def main() -> None:
@@ -131,11 +194,17 @@ async def main() -> None:
     username = os.environ.get("ADMIN_USERNAME") or local_part
     phone_number = os.environ.get("ADMIN_PHONE") or DEFAULT_PHONE_NUMBER
 
-    async with tasks_async_session() as session:
+    async with AsyncExitStack() as stack, tasks_async_session() as session:
+        redis_client = create_redis_client(config.redis.dsn)
+        stack.push_async_callback(redis_client.aclose)
+        stack.push_async_callback(on_cache_shutdown)
+        await on_cache_startup(await open_cache_redis_client(stack, redis_client))
         uow: ApplicationUnitOfWork = ApplicationUnitOfWork(session)
         try:
             await ensure_admin(
                 uow,
+                redis_client,
+                get_cache_instance(),
                 email=email,
                 password=password,
                 first_name=first_name,
@@ -149,8 +218,19 @@ async def main() -> None:
             # password back on a validation failure.
             for error in exc.errors():
                 field = str(error["loc"][0]).upper() if error["loc"] else "INPUT"
+                # `phone_number` is read from ADMIN_PHONE.
+                field = field.removesuffix("_NUMBER")
                 print(f"Invalid ADMIN_{field}: {error['msg']}", file=sys.stderr)
             raise SystemExit(2) from exc
+        except IntegrityError:
+            # The driver's text quotes the row, so it is neither printed nor chained.
+            print(
+                "ADMIN_USERNAME or ADMIN_EMAIL is already taken; nothing was "
+                "created. Set another ADMIN_USERNAME, or run again if the address "
+                "was registered a moment ago.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
-from src.core.database.engine import session_timeouts
+from src.core.database.engine import engine, session_timeouts, tasks_engine
 from src.core.database.transactions import set_local_statement_timeout
 from src.main.config import get_settings
 from tests.helpers.races import WAIT_SECONDS
@@ -63,6 +63,29 @@ async def test_connection_starts_with_the_configured_limits(
 
     assert statement_timeout == "30s"
     assert idle_timeout == "1min"
+
+
+@pytest.mark.parametrize(
+    ("application_engine", "statement_timeout", "idle_timeout"),
+    [(engine, "30s", "1min"), (tasks_engine, "0", "5min")],
+    ids=["api", "tasks"],
+)
+async def test_the_application_engines_send_their_limits(
+    database_template: str,
+    application_engine: AsyncEngine,
+    statement_timeout: str,
+    idle_timeout: str,
+) -> None:
+    await application_engine.dispose()
+    try:
+        async with AsyncSession(application_engine) as session:
+            assert await _show(session, "statement_timeout") == statement_timeout
+            assert (
+                await _show(session, "idle_in_transaction_session_timeout")
+                == idle_timeout
+            )
+    finally:
+        await application_engine.dispose()
 
 
 async def test_a_transaction_still_sets_its_own_statement_cap(

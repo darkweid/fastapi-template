@@ -7,6 +7,7 @@ from src.core.auth.credentials import SessionIdentity
 from src.core.auth.jwt_payload_schema import JWTPayload
 from src.core.auth.token_transport import TokenTransport, get_token_transport
 from src.core.auth.usecases.refresh_access import RefreshAccessUseCase
+from src.core.errors.exceptions import UnauthorizedException
 from src.core.limiter.depends import RateLimiter
 from src.core.request_ip import get_client_ip
 from src.core.schemas import SuccessResponse, TokenModel
@@ -14,8 +15,9 @@ from src.main.config import config
 from src.user.auth.dependencies import (
     get_access_by_refresh_token,
     get_logout_identity,
+    get_refresh_transport,
+    get_session_id_from_refresh_token,
     get_token_cookie_responder,
-    get_user_id_from_refresh_token,
     verify_csrf,
 )
 from src.user.auth.schemas import (
@@ -97,9 +99,9 @@ async def send_verification_email(
     "/verify",
     status_code=200,
     # POST, not GET: the token is a credential, and a GET would spread it into
-    # access logs, proxy caches and the Referer header. The limiter bounds an
-    # unauthenticated flood into JWT decode plus a DB round-trip (the signed
-    # token itself is not brute-forceable at any rate a limiter could stop);
+    # access logs, proxy caches and the Referer header. Without a live link a
+    # request costs a JWT decode and one Redis read; a password is checked only
+    # beside one, and its holder can set a new password through a reset anyway.
     # 30 per window keeps an office behind one NAT able to onboard a team.
     dependencies=[Depends(RateLimiter(times=30, minutes=15))],
 )
@@ -109,9 +111,14 @@ async def verify_email(
     use_case: Annotated[VerifyEmailUseCase, Depends(get_verify_email_use_case)],
 ) -> SuccessResponse:
     """
-    Verifies the user's email using the token from the verification link.
+    Verifies the user's email using the token from the verification link and the
+    password chosen at registration.
+
+    A wrong password answers `invalid_credentials` and leaves the link usable, so the
+    user can try again. A user who does not know the password can reset it: that
+    verifies the email too.
     """
-    return await use_case.execute(token=data.token, ip=get_client_ip(request))
+    return await use_case.execute(data=data, ip=get_client_ip(request))
 
 
 @router.post(
@@ -147,21 +154,22 @@ async def login_user(
     dependencies=[
         Depends(  # IP-based rate limiting: bounds an unauthenticated flood
             RateLimiter(
-                times=20,
+                times=300,
                 minutes=15,
             )
         ),
-        # The CSRF gate must precede the user-scoped limiter: its identifier reads the
-        # refresh cookie and verifies it, so a forged cross-site request would
+        # The CSRF gate must precede the session-scoped limiter: its identifier reads
+        # the refresh cookie and verifies it, so a forged cross-site request would
         # otherwise burn the victim's refresh budget (and reach reuse detection)
         # before being rejected. FastAPI caches get_refresh_credentials, so the token
         # is still resolved only once per request.
         Depends(verify_csrf),
-        Depends(  # User-based rate limiting
+        # A page that keeps its access token in memory refreshes on every reload.
+        Depends(
             RateLimiter(
-                times=5,
+                times=30,
                 minutes=15,
-                identifier=get_user_id_from_refresh_token,
+                identifier=get_session_id_from_refresh_token,
             )
         ),
     ],
@@ -172,7 +180,7 @@ async def get_access_by_refresh(
     user_and_payload: Annotated[
         tuple[User, JWTPayload], Depends(get_access_by_refresh_token)
     ],
-    transport: Annotated[TokenTransport, Depends(get_token_transport)],
+    transport: Annotated[TokenTransport, Depends(get_refresh_transport)],
     responder: Annotated[TokenCookieResponder, Depends(get_token_cookie_responder)],
     use_case: Annotated[
         RefreshAccessUseCase[User], Depends(get_refresh_access_use_case)
@@ -181,8 +189,10 @@ async def get_access_by_refresh(
     """
     Refresh the access token using a valid refresh token.
 
-    Browser clients send the refresh cookie together with the `X-CSRF-Token` header.
-    Native clients send the refresh token in the Authorization header.
+    Browser clients send the refresh cookie together with the `X-CSRF-Token` header
+    and always get the new refresh token as a cookie. Native clients send the refresh
+    token in the Authorization header and can ask for the new one in the response body
+    with `X-Token-Transport: body`.
     """
     current_user, old_payload = user_and_payload
     tokens = await use_case.execute(
@@ -215,16 +225,21 @@ async def logout_user(
     """
     Invalidate the current session or all user sessions and clear the auth cookies.
 
-    Works with an expired access token, so a client can always log out.
+    Works with an expired access token, so a client can always log out. An access token
+    that is not the session's newest one clears the cookies and leaves the session
+    alive, so refresh before logging out. Ending all sessions needs the newest access
+    token of a live session: with any other the answer is 401 and the cookies stay, so
+    the client can refresh and try again.
     """
+    terminate_all_sessions = data is not None and data.terminate_all_sessions
     if identity is not None:
         await use_case.execute(
             identity=identity,
-            terminate_all_sessions=(
-                data.terminate_all_sessions if data is not None else False
-            ),
+            terminate_all_sessions=terminate_all_sessions,
             ip=get_client_ip(request),
         )
+    elif terminate_all_sessions:
+        raise UnauthorizedException("Could not validate credentials")
     responder.clear(response, transport)
     return SuccessResponse(success=True)
 

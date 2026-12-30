@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, get_type_hints
 from unittest.mock import AsyncMock
 
 from fastapi import Depends, FastAPI, routing
@@ -7,11 +7,14 @@ from httpx2 import ASGITransport, AsyncClient
 import pytest
 
 from src.core.auth.cookies import CSRF_HEADER_NAME
+from src.core.auth.csrf import build_csrf_token
 from src.core.auth.jwt_payload_schema import JWTPayload
 from src.core.auth.token_transport import TokenTransport, get_token_transport
+from src.core.auth.tokens import decode_token
 from src.core.database.session import get_session
 from src.core.redis.dependencies import get_redis_client
 from src.core.schemas import TokenModel
+from src.main.config import config
 from src.system import routers as system_routers
 from src.user import routers as user_routers
 from src.user.auth import routers as user_auth_routers
@@ -155,16 +158,20 @@ async def test_refresh_from_cookie_without_csrf_header_is_forbidden(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("signature", [b"not-the-right-signature", b"\xe9"])
 async def test_refresh_from_cookie_with_wrong_csrf_header_is_forbidden(
     async_client,
+    signature: bytes,
 ) -> None:
+    """A byte outside ASCII once reached `compare_digest` as text: an
+    unauthenticated 500."""
     async_client.cookies.set(
         REFRESH_COOKIE_NAME, "cookie-refresh-token", path=REFRESH_COOKIE_PATH
     )
 
     response = await async_client.post(
         "/v1/users/auth/login/refresh",
-        headers={CSRF_HEADER_NAME: "not-the-right-signature"},
+        headers={CSRF_HEADER_NAME.encode(): signature},
     )
 
     assert response.status_code == 403
@@ -214,6 +221,50 @@ async def test_refresh_with_body_transport_returns_both_tokens_and_sets_no_cooki
         "csrf_token": None,
     }
     assert response.headers.get_list("set-cookie") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_header_token", [False, True])
+async def test_a_refresh_by_cookie_never_puts_the_refresh_token_in_the_body(
+    async_client,
+    dependency_overrides: DependencyOverrides,
+    fake_redis: InMemoryRedis,
+    monkeypatch: pytest.MonkeyPatch,
+    with_header_token: bool,
+) -> None:
+    """A script injected into the page can read the CSRF cookie and ask for the
+    body transport; answered in the body, the httponly token would be its own."""
+    user = build_user()
+    cookie_token = await build_refresh_token({"sub": str(user.id)}, fake_redis)
+    dependency_overrides.set(get_redis_client, ProvideValue(fake_redis))
+    monkeypatch.setattr(
+        "src.core.auth.dependencies.load_principal", AsyncMock(return_value=user)
+    )
+    async_client.cookies.set(
+        REFRESH_COOKIE_NAME, cookie_token, path=REFRESH_COOKIE_PATH
+    )
+    headers = {
+        "X-Token-Transport": "body",
+        CSRF_HEADER_NAME: build_csrf_token(cookie_token, config.cookie.CSRF_SECRET_KEY),
+    }
+    if with_header_token:
+        # The cookie wins over the header, so the answer follows the cookie.
+        headers["Authorization"] = await build_refresh_token(
+            {"sub": str(user.id)}, fake_redis
+        )
+
+    response = await async_client.post("/v1/users/auth/login/refresh", headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["refresh_token"] is None
+    refresh_cookie = next(
+        header
+        for header in response.headers.get_list("set-cookie")
+        if header.startswith(f"{REFRESH_COOKIE_NAME}=")
+    )
+    rotated = refresh_cookie.split(";")[0].partition("=")[2]
+    session_id = decode_token(cookie_token, USER_AUTH_REALM.secret)["session_id"]
+    assert decode_token(rotated, USER_AUTH_REALM.secret)["session_id"] == session_id
 
 
 @pytest.mark.asyncio
@@ -357,3 +408,21 @@ def test_cached_route_decorator_order_is_preserved(app: FastAPI) -> None:
             "registered as any route's endpoint - @cached_route must sit inside "
             "@router.get, otherwise the router registers the undecorated function"
         )
+
+
+def test_a_cached_route_declares_its_response_model_as_its_return_type(
+    app: FastAPI,
+) -> None:
+    """A hit is checked against the return type. A response model that differs from
+    it can still reject an old payload, and the route then answers 500."""
+    cached_routes = [
+        route_context.original_route
+        for route_context in routing.iter_route_contexts(app.routes)
+        if isinstance(route_context.original_route, APIRoute)
+        and getattr(route_context.original_route.endpoint, "__cached_route__", False)
+    ]
+    assert cached_routes
+
+    for route in cached_routes:
+        returned = get_type_hints(route.endpoint)["return"]
+        assert route.response_model == returned, route.path

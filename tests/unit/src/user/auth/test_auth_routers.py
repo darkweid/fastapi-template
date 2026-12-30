@@ -11,12 +11,14 @@ from src.core.auth.session_issuance import issue_session_pair
 from src.core.auth.tokens import rotate_session_tokens
 from src.core.database.session import get_unit_of_work
 from src.core.errors.exceptions import UnauthorizedException
+from src.core.limiter import default_identifier
 from src.core.limiter.depends import RateLimiter
 from src.core.redis.dependencies import get_redis_client
 from src.core.schemas import SuccessResponse, TokenModel
 from src.user.auth.dependencies import (
     get_access_by_refresh_token,
     get_logout_identity,
+    get_session_id_from_refresh_token,
     verify_csrf,
 )
 from src.user.auth.realm import USER_AUTH_REALM
@@ -378,7 +380,9 @@ async def test_verify_email_endpoint(
         ProvideValue(FakeUseCase(SuccessResponse(success=True))),
     )
 
-    response = await async_client.post("/v1/users/auth/verify", json={"token": "t"})
+    response = await async_client.post(
+        "/v1/users/auth/verify", json={"token": "t", "password": "p"}
+    )
 
     assert response.status_code == 200
     assert response.json() == {"success": True}
@@ -445,6 +449,22 @@ def test_login_route_rate_limit_tolerates_shared_ips() -> None:
     assert len(rate_limiters) == 1
     assert rate_limiters[0].times == 5
     assert rate_limiters[0].milliseconds == 60_000
+
+
+def test_refresh_route_rate_limits_tolerate_reloads_and_shared_ips() -> None:
+    """A single-page app that keeps its access token in memory refreshes on every
+    reload, and an office of them shares one address."""
+    route = _get_auth_route(path="/login/refresh", method="POST")
+
+    limits = {
+        limiter.identifier: (limiter.times, limiter.milliseconds)
+        for limiter in _get_route_rate_limiters(route)
+    }
+
+    assert limits == {
+        default_identifier: (300, 15 * 60_000),
+        get_session_id_from_refresh_token: (30, 15 * 60_000),
+    }
 
 
 @pytest.mark.asyncio
@@ -569,6 +589,19 @@ async def test_logout_without_credentials_clears_cookies_and_revokes_nothing(
 
 
 @pytest.mark.asyncio
+async def test_logout_everywhere_without_credentials_is_refused(
+    async_client_with_fakes,
+) -> None:
+    """A success here told the user that their other devices were signed out."""
+    response = await async_client_with_fakes.post(
+        "/v1/users/auth/logout", json={"terminate_all_sessions": True}
+    )
+
+    assert response.status_code == 401
+    assert response.headers.get_list("set-cookie") == []
+
+
+@pytest.mark.asyncio
 async def test_logout_everywhere_with_a_token_of_an_ended_session_wipes_nothing(
     async_client_with_fakes,
     fake_redis: InMemoryRedis,
@@ -579,7 +612,6 @@ async def test_logout_everywhere_with_a_token_of_an_ended_session_wipes_nothing(
     live = await issue_session_pair(
         realm=USER_AUTH_REALM,
         subject_id=subject_id,
-        claims={},
         redis_client=fake_redis,
         session_id="session-live",
     )
@@ -593,9 +625,8 @@ async def test_logout_everywhere_with_a_token_of_an_ended_session_wipes_nothing(
         json={"terminate_all_sessions": True},
     )
 
-    assert response.status_code == 200
-    set_cookie = response.headers.get_list("set-cookie")
-    assert any(h.startswith(f"{REFRESH_COOKIE_NAME}=") for h in set_cookie)
+    assert response.status_code == 401
+    assert response.headers.get_list("set-cookie") == []
     await verify_jti(live.refresh_token, fake_redis, realm=USER_AUTH_REALM)
     await verify_jti(live.access_token, fake_redis, realm=USER_AUTH_REALM)
 
@@ -609,14 +640,12 @@ async def test_logout_everywhere_with_an_expired_token_of_a_live_session_wipes_a
     current = await issue_session_pair(
         realm=USER_AUTH_REALM,
         subject_id=subject_id,
-        claims={},
         redis_client=fake_redis,
         session_id="session-current",
     )
     other = await issue_session_pair(
         realm=USER_AUTH_REALM,
         subject_id=subject_id,
-        claims={},
         redis_client=fake_redis,
         session_id="session-other",
     )
@@ -651,12 +680,12 @@ async def test_logout_everywhere_with_a_rotated_out_access_token_wipes_nothing(
     fake_redis: InMemoryRedis,
 ) -> None:
     """The session is live, but a refresh has replaced this access token: a copy
-    leaked before that refresh must not log the subject out everywhere."""
+    leaked before that refresh must not log the subject out everywhere. Nor may a
+    client holding it be told that every session ended: it refreshes and retries."""
     subject_id = str(build_user().id)
     first = await issue_session_pair(
         realm=USER_AUTH_REALM,
         subject_id=subject_id,
-        claims={},
         redis_client=fake_redis,
         session_id="session-live",
     )
@@ -673,7 +702,8 @@ async def test_logout_everywhere_with_a_rotated_out_access_token_wipes_nothing(
         json={"terminate_all_sessions": True},
     )
 
-    assert response.status_code == 200
+    assert response.status_code == 401
+    assert response.headers.get_list("set-cookie") == []
     await verify_jti(rotated.refresh_token, fake_redis, realm=USER_AUTH_REALM)
     await verify_jti(rotated.access_token, fake_redis, realm=USER_AUTH_REALM)
 
@@ -687,7 +717,6 @@ async def test_logout_with_the_rotated_access_token_ends_the_session(
     first = await issue_session_pair(
         realm=USER_AUTH_REALM,
         subject_id=subject_id,
-        claims={},
         redis_client=fake_redis,
         session_id="session-live",
     )
@@ -728,7 +757,6 @@ async def test_a_refresh_retried_after_a_lost_answer_gets_the_same_pair(
     first = await issue_session_pair(
         realm=USER_AUTH_REALM,
         subject_id=str(user.id),
-        claims={},
         redis_client=fake_redis,
         session_id="session-live",
     )

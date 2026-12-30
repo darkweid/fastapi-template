@@ -7,9 +7,10 @@ from src.core.database.session import get_unit_of_work
 from src.core.database.uow import ApplicationUnitOfWork
 from src.core.errors.exceptions import InstanceProcessingException
 from src.core.schemas import SuccessResponse
+from src.core.utils.datetime_utils import get_utc_now
 from src.core.utils.security import mask_email
 from src.event_log.actor import Actor
-from src.user.auth.realm import USER_AUTH_REALM
+from src.user.auth.realm import RESET_PASSWORD_PURPOSE, USER_AUTH_REALM
 from src.user.auth.schemas import SendResetPasswordRequestModel
 from src.user.auth.services.email_notifier import (
     EmailNotifier,
@@ -27,8 +28,8 @@ class ResetPasswordRequestUseCase:
 
     Answers success whether or not anything was sent, the unelapsed throttle
     window included: a caller must not be able to tell an unknown address from
-    one that was mailed a minute ago. A blocked account is answered the same
-    way and claims, sends and records nothing. The throttle key is released
+    one that was mailed minutes ago. A blocked account is answered the same
+    way and claims, sends and records nothing. The throttle slot is released
     when anything after the claim fails, the commit included.
 
     Side effects:
@@ -63,12 +64,15 @@ class ResetPasswordRequestUseCase:
                 )
                 return SuccessResponse(success=True)
 
-            throttle_key = USER_AUTH_REALM.keys.throttle("password-reset", user.email)
+            throttle_key = USER_AUTH_REALM.keys.link_sends(
+                RESET_PASSWORD_PURPOSE, user.email
+            )
             try:
                 slot = await self.notifier.send(
                     uow=uow,
                     user=user,
                     throttle_key=throttle_key,
+                    requested_at=get_utc_now(),
                 )
             except InstanceProcessingException:
                 logger.debug(
@@ -87,10 +91,7 @@ class ResetPasswordRequestUseCase:
                     UserPasswordResetRequested(object_id=user.id),
                 )
                 await uow.commit()
-            except Exception:
-                # The rollback discards the outbox row, but the throttle key in
-                # Redis survives it: release it so a retry is not locked out
-                # for the full TTL with no email queued.
+            except BaseException:
                 if slot:
                     await self.notifier.release_throttle(slot)
                 raise

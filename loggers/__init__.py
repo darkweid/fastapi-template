@@ -30,11 +30,11 @@ LOG_JSON = os.environ.get("LOG_JSON", "false").strip().lower() in {
 
 
 class RequestIDFilter(logging.Filter):
-    """Stamps every record with the id of the request being handled.
+    """Stamps every record with the id of the request or worker task being handled.
 
-    Outside a request (worker tasks, startup/shutdown code) there is no
-    contextvar value, so records fall back to "-" rather than being missing
-    the field entirely - formats reference %(request_id)s unconditionally.
+    Outside both (startup/shutdown code) there is no contextvar value, so
+    records fall back to "-" rather than being missing the field entirely -
+    formats reference %(request_id)s unconditionally.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:

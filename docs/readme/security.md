@@ -22,20 +22,20 @@ Key compromise is isolated: leaking the reset-password key does not allow forgin
 `src/core/auth/rotate_refresh_token.lua`, `src/core/auth/token_helpers.py`
 
 Every refresh request atomically (via Lua script):
-1. Checks if the presented JTI was already consumed. Within `REFRESH_TOKEN_REUSE_GRACE_SECONDS` (default 30, at most 60) of the rotation that consumed it, while the refresh token that rotation handed out is still the session's live one (not rotated yet), the replay is a client that lost the answer (`REPLAY`): it gets that same pair again, signed byte for byte, and nothing in Redis changes. Otherwise it is `REUSED`.
-2. Validates the JTI matches the stored active token (`INVALID`).
-3. Marks the old JTI as used, stamped with the rotation instant and the new pair's JTIs, issue instant and expiry instants, with a TTL equal to the refresh token lifetime.
+1. Reads the session's live refresh JTI. With none the session has ended (`INVALID`): nothing is written and nothing is recorded as reuse.
+2. A presented JTI other than the live one was rotated out. Within `REFRESH_TOKEN_REUSE_GRACE_SECONDS` (default 30, at most 60) of the rotation that consumed it, while the refresh token that rotation handed out is still the session's live one (not rotated yet), the replay is a client that lost the answer (`REPLAY`): it gets that same pair again, signed byte for byte, and nothing in Redis changes. Otherwise it is `REUSED`.
+3. Marks the old JTI as used, stamped with the rotation instant and the new pair's JTIs, issue instant and expiry instants. The marker lives for the grace window only, since past it the live JTI alone tells a reuse; with a window of 0 none is written.
 4. Stores the new refresh and access JTIs in place of the old pair, records the access JTI as the session's `latest-access` (the one token logout accepts), and refreshes the session's entry in the per-subject index, so a concurrent wipe of every session (password change, logout everywhere) cannot miss the new pair.
 
 A consumed token presented again in any other case **ends its session immediately** - that session only. This detects stolen refresh tokens: an attacker replaying a token the legitimate client already rotated, or the client replaying one the attacker rotated, kills the session both hold. The subject's other sessions stay: a stolen refresh token reaches no other session, and ending them all would let anyone holding an old token sign the subject out everywhere.
 
 A late network retry of a token the client itself already rotated on also counts as reuse and ends the session, even inside the window: the pair it would answer is gone.
 
-The call that ends the session raises `RefreshTokenReuseError`, and the realm's `on_refresh_reuse` callback runs before the 401 goes out. The user realm's appends `user.refresh_reuse_detected` (the account, the session id, the caller's address) to the event log on a session of its own. A failure there, or no answer within 5 seconds (plus up to 2 to drop a database connection that does not respond), is reported and the answer stays 401. A replay of a session that has already ended and an `INVALID` token record nothing.
+The call that ends the session raises `RefreshTokenReuseError`, and the realm's `on_refresh_reuse` callback runs before the 401 goes out. The user realm's appends `user.refresh_reuse_detected` (the account, the session id, the caller's address) to the event log on a session of its own. A failure there, or no answer within 5 seconds (plus up to 2 to drop a database connection that does not respond), is reported and the answer stays 401. A token of a session that has already ended records nothing.
 
-The window has a cost: a thief who replays inside it gets the same pair as the owner. The theft is caught only if both go on refreshing, when one of the two presents a token the other already rotated; a thief who stops after the replay keeps the access token until it expires - hence the hard cap on the window.
+The window has a cost. A thief who holds the session's current refresh token and replays it inside the window gets the same pair as the owner, the next refresh token included. Repeating that after every rotation - the stolen access token going dead shows each one - the thief shares the session for as long as it lasts, undetected. Reuse detection catches only a thief who misses a window or rotates more than a window ahead of the owner. The cap on the window shortens the time a thief has after each rotation; `REFRESH_TOKEN_REUSE_GRACE_SECONDS=0` closes the hole, at the price of signing out a client that lost one answer. What ends a shared session for certain is a logout that presents the session's newest access token, or a password change.
 
-**Why it matters:** Without reuse detection, a stolen refresh token grants indefinite access. Rotation-chain tracking turns a silent compromise into a detectable event.
+**Why it matters:** Without reuse detection, a stolen refresh token grants indefinite access. Rotation turns most silent compromises into a detectable event; the paragraph above names the one it does not.
 
 ## Password Hashing
 
@@ -45,18 +45,20 @@ The window has a cost: a thief who replays inside it gets the same pair as the o
 - Parameters: 64 MB memory, 3 iterations, 2 threads.
 - Hashing and verification run off the event loop on a dedicated bounded executor (4 workers), capping concurrent Argon2 memory under request bursts.
 - `needs_password_rehash()` detects outdated hash parameters; `LoginUserUseCase._rehash_if_needed()` upgrades the hash on a successful sign-in. Hashing runs outside the transaction, and the new hash is written only over the one that was verified.
-- A self-service password change retires a reset link that is live at that moment. It does not stop a reset mail still queued, whose link is issued later, or a confirm already past its link check.
+- A self-service password change retires a reset link that is live at that moment. It does not stop a reset mail whose first attempt is still queued, since its link is issued later (a retry of that mail does stop), or a confirm already past its link check.
 
 **Why it matters:** Argon2's memory-hardness makes GPU/ASIC brute-force impractical. Auto-rehash ensures that strengthening parameters takes effect without requiring users to reset passwords.
 
 ## Anti-Enumeration
 
-`src/user/auth/usecases/login.py`, `reset_password_request.py`, `resend_verification.py`
+`src/user/auth/usecases/login.py`, `reset_password_request.py`, `resend_verification.py`, `verify_email.py`
 
-All authentication endpoints return **identical responses** regardless of whether a user exists:
+Sign-in, password reset and resend verification return **identical responses** regardless of whether a user exists. Registration does not: a taken email or username answers 409 `already_exists`, limited per IP. For the others:
 - Login: verifies the password against a pre-computed dummy hash (`DUMMY_PASSWORD_HASH`) when the user is not found, producing constant execution time.
 - Password reset and resend verification: return `success=True` even if the email is not registered or the account is blocked. A blocked account is refused before the throttle claim: nothing is claimed, sent or recorded.
 - Confirming either link for a blocked account answers like an invalid token. The password reset decides on the locked row, after hashing the new password, and leaves the sessions and the login-failure counter alone.
+- A password reset also verifies an unverified account, since its link reached the same mailbox a verification mail would. A blocked one stays blocked.
+- Email verification takes the mailed link and the password chosen at registration. Anyone can register someone else's address with a password of their own; if the link alone were enough, the owner's click would activate an account the stranger can sign in to. The owner resets the password instead. A wrong password answers `invalid_credentials` and leaves the link usable. A token that is not live, a missing or a blocked account and an already verified one are answered before any password is hashed.
 
 **Why it matters:** Timing and response differences let attackers enumerate valid accounts. Dummy-hash verification eliminates the timing side-channel; uniform responses eliminate the content side-channel.
 
@@ -64,7 +66,7 @@ All authentication endpoints return **identical responses** regardless of whethe
 
 `src/core/utils/security.py` — `mask_email()`
 
-All authentication flows log emails in masked form: `ab***@cd***`. Used across the login, password-reset, resend-verification and email-verification flows; registration logs the username, and token refresh logs the subject id and never sees an email.
+All authentication flows log emails in masked form: `ab***@cd***`. Used across the login, password-reset, resend-verification and email-verification flows; registration logs the user id, and token refresh logs the subject id and never sees an email.
 
 **Why it matters:** Unmasked emails in logs create a secondary data breach vector. Log aggregation systems, crash reporters, and monitoring dashboards are often less strictly access-controlled than the primary database.
 
@@ -75,13 +77,31 @@ All authentication flows log emails in masked form: `ab***@cd***`. Used across t
 Redis-backed **fixed window** counter via Lua script:
 - Configurable per-endpoint limits (requests, time window); the counter and its
   TTL are set together, so a window never outlives its own limit.
-- Key structure: `{prefix}:{identifier}:{endpoint_module}.{endpoint_qualname}`. The identifier is the client IP by default, or a user id for a user-scoped limiter; the request path is deliberately not part of the key, since it carries ids and would give a caller a fresh budget per object.
+- Key structure: `{prefix}:{identifier}:{endpoint_module}.{endpoint_qualname}`. The identifier is the client IP by default, a user id (`get_user_id_from_access_token`) or, on the refresh route, a session id; the request path is deliberately not part of the key, since it carries ids and would give a caller a fresh budget per object.
 - Lua script ensures atomic increment-or-reject.
 - Sensitive auth routes carry their own budgets — login is a loose 5/min per IP
   (CGNAT puts many users behind one address) backed by a per-email soft throttle
-  inside the use case (25 failures / 15 min, cleared by a successful login or a
-  password reset); email verification accepts `POST /verify` (the token never
-  enters URLs or logs) at 30 / 15 min per IP.
+  inside the use case (25 attempts / 15 min, cleared by a successful login, a
+  password reset or a promotion by `make create-admin`). An attempt takes its slot
+  before the password is hashed, so parallel guesses share the limit, and gives it
+  back when no password was refused (a blocked account, an outage).
+- Email verification accepts `POST /verify` (the token never enters URLs or logs) at
+  30 / 15 min per IP. It needs no throttle per account: a password is checked only
+  beside a live link, and whoever reads that mailbox can set a new password anyway.
+- Refresh allows 300 / 15 min per IP and 30 / 15 min per session: a single-page app
+  that keeps its access token in memory refreshes on every reload, and a whole office
+  may share one address.
+- Reset and verification mails are limited per address, each kind on its own
+  (`src/core/auth/send_throttle.py`): one per 15 minutes, and from the fifth within
+  24 hours on, one per lifetime of the mailed link. Every new link retires the
+  previous one, so without the longer wait anyone could keep the owner of an
+  address from using any link. A request inside the wait answers `success=True`,
+  sends nothing and leaves the live link usable. The count starts over once the
+  link is spent or retired: a reset or verification with a valid link, a password
+  change by the signed-in owner, a promotion by `make create-admin`. Each needs the
+  mailbox, the password or the server, so asking for mails never resets the count.
+  The cleanup of unverified accounts resets it too, but only after 3 days, longer
+  than the 24 hours the count covers.
 
 **In-memory fallback** activates on Redis failure:
 - Thread-safe dictionary with lock.
@@ -109,7 +129,7 @@ another realm's session invalidation.
 - Each login creates a unique `session_id` (UUID4), enabling multi-device support.
 - `invalidate_session()` — single device logout.
 - `invalidate_all_sessions()` — full account logout by walking the `sessions:{user_id}` index (a ZSET scored by refresh expiry), no keyspace `SCAN`.
-- Logout endpoint supports both modes via `terminate_all_sessions` flag. It accepts an expired access token, but only the newest one of a live session: its JTI must match the session's `latest-access` key, which lives as long as either token and goes with every wipe. An access token a refresh has replaced, or one from an ended session, identifies nothing, so a leaked copy cannot log its subject out everywhere. A live session issued before the key existed has none until its next refresh and is identified by liveness alone until then.
+- Logout endpoint supports both modes via `terminate_all_sessions` flag. It accepts an expired access token, but only the newest one of a live session: its JTI must match the session's `latest-access` key, which lives as long as the refresh token and goes with every wipe. An access token a refresh has replaced, or one from an ended session, identifies nothing, so a leaked copy cannot log its subject out everywhere. Logout everywhere with such a token, or with none, answers 401 and leaves the cookies: the client refreshes and tries again. A plain logout answers 200 and clears the cookies, but the session stays alive, so a client refreshes before it logs out.
 
 **Why it matters:** Stateless JWT alone cannot be revoked. Redis-backed JTI tracking adds revocation capability while preserving JWT's stateless verification for normal requests.
 
@@ -186,8 +206,8 @@ Nginx additionally sets `server_tokens off` (hides version) and `client_max_body
 `src/core/middleware.py`, `src/core/errors/exceptions.py`, `src/core/errors/describe.py`
 
 - All domain code raises project-specific exceptions (`UnauthorizedException`, `AccessForbiddenException`, etc.) — never raw `HTTPException`.
-- PostgreSQL errors are mapped to safe HTTP responses: unique violation to 409, foreign key to 400, others to generic 500.
-- An unreachable database answers 503 `service_unavailable`: a connection that could not be opened (`do_connect` listener in `src/core/database/engine.py`), an exhausted pool, a connection lost later, or SQLSTATE `08*` (`08P01` is how PgBouncer reports a failed server login and a full pool), `57P0x` (shutdown, `pg_terminate_backend`) and `53300` (no slot left). A session the server ended for idling in a transaction looks the same as a lost one. A wrong password (`28P01`), a missing (`3D000`) or dropped (`57P04`) database, a server certificate that does not verify and a statement timeout (`57014`) stay 500: retrying does not help them. An `OSError` or `TimeoutError` from SMTP or HTTP is never read as a database outage.
+- PostgreSQL errors are mapped to safe HTTP responses: unique violation to 409 `already_exists`; a foreign key to 400 `invalid_reference` when the row it points at is missing and to 409 `in_use` when a deleted row is still referenced; others to generic 500. A deferred key fails at `COMMIT`, where the two cannot be told apart, and answers 400 with a text that names both.
+- An unreachable database answers 503 `service_unavailable`: a connection that could not be opened (`do_connect` listener in `src/core/database/engine.py`), an exhausted pool, a connection lost later or silent past its limit, or SQLSTATE `08*` (`08P01` is how PgBouncer reports a failed server login and a full pool), `57P0x` (shutdown, `pg_terminate_backend`) and `53300` (no slot left). A session the server ended for idling in a transaction looks the same as a lost one. A wrong password (`28P01`), a missing (`3D000`) or dropped (`57P04`) database, a server certificate that does not verify and a statement timeout (`57014`) stay 500: retrying does not help them. An `OSError` or `TimeoutError` from SMTP or HTTP is never read as a database outage.
 - An exception whose text echoes input never reaches a log or Sentry as itself: `describe_error`, `scrub` and `reportable` in `src/core/errors/describe.py` name it by class, SQLSTATE and schema objects. asyncpg quotes the refused value in its own message, which `hide_parameters` does not touch. A validation error's location prints only declared field names. A task whose error can quote an address raises a stand-in `from None`, and lets an error that echoes nothing through as it is (`DELIVERY_ECHOING_ERRORS` in `src/core/email_service/tasks.py`); a `types_of_exceptions` on such a task would see `ScrubbedError`.
 - Tracebacks a library logs itself are scrubbed in the log record (`src/core/errors/log_scrubbing.py`): taskiq's receiver in the worker, `uvicorn.error` in the API. An error raised once the response has started (a `yield` dependency's teardown, a background task, a streaming body) is past every middleware, so that log line and the event Sentry makes of it are the only traces: `init_sentry()` always installs a `before_send` that scrubs the event, after the caller's own, log message and `extra` included.
 - Caller mistakes (400 filtering, 401) are logged at `debug`, 403 and an exceeded rate limit at `info`; a reused refresh token stays a `warning`. Rate-limit log lines name the endpoint, never the key.
@@ -340,6 +360,19 @@ pickle path anywhere in this layer. A compromised or untrusted Redis instance ca
 hand back malformed JSON, which fails to decode, but it cannot make the process
 execute arbitrary code the way a pickle payload could.
 
+The declared type is the return annotation of an `@cached` function or a
+`@cached_route` endpoint, where it must equal the route's `response_model`. A payload
+it does not accept, such as one stored by the previous release, is a miss, and the
+value computed next replaces it. A type whose dump is not its value - one with a
+`SecretStr`, a `SecretBytes`, a `Secret[...]` or a field declared with `exclude` - is
+refused when the decorator runs, at import. Two more cases are not detected there:
+- A `field_serializer` runs twice, on the dump and on the response built from it. One
+  that is not idempotent (`cents * 100`) changes the body; compute such a value in
+  the endpoint instead.
+- An infinite or NaN `float` is dumped as `null`, which a `float` field rejects, so
+  the route answers 500. JSON has no such number: declare the field `float | None`,
+  which is what a client receives without the cache too.
+
 Invalidation deletes a version counter over Lua, not a key scan or a tag registry —
 there is no `KEYS`/`SCAN` call and no set of members to enumerate. An entry answers
 to its namespace (`cache.invalidate(namespace)`) and to every tag its key declares
@@ -354,25 +387,43 @@ three round trips: read, reserve, write. When the reservation fails, the value i
 computed and not stored; nor is a value that took longer than
 `RESERVATION_TTL_SECONDS` (five minutes) to compute, once the counters its
 reservation started have expired. `get_or_set`, `@cached` and `@cached_route` do
-this; other code calls `reserve` before it reads and `set_reserved` after.
+this; other code calls `read_or_reserve` first and `set_reserved` after computing.
 
-**Fail-open, and what it costs:** a lost connection, a timeout or an `OOM` refusal
-from a full Redis is swallowed — so a Redis outage degrades the API instead of
-breaking it. An unreachable Redis turns reads into misses and drops writes and
-counter deletions; a full one refuses only the writes, so hits keep serving and
-invalidation keeps working. The outage is reported once per cooldown, and the
-recovery only at a stored value, since under `OOM` a read proves nothing and a
-reservation of existing counters reads and extends them at most, and only after a
+**Fail-open, and what it costs:** a read, a reservation or a write swallows an
+outage, so a Redis failure degrades the API instead of breaking it. An outage is a
+lost connection, a timeout, a full connection pool, or a Redis that refuses writes:
+out of memory (`OOM`), unable to persist (`MISCONF`), demoted to a replica
+(`READONLY`) or short of replicas (`NOREPLICAS`). Each of these calls has half a second
+(`CALL_DEADLINE_SECONDS`), the wait for a connection included, and a read that
+failed is not followed by a reservation, so a hung Redis costs a request one
+deadline. A Redis that only refuses writes keeps serving hits, with one exception:
+under `MISCONF` it refuses `PING` as well, so a read on a connection due for its
+health check (idle for 30 seconds) is a miss.
+
+`invalidate`, `invalidate_tags` and `delete` swallow only an unreachable Redis.
+While Redis answers, the value they failed to retire is still being served, so they
+report the refusal to Sentry and raise a 503. Deletions have the client's own
+timeouts instead of the deadline. `OOM` never refuses one.
+
+A flow invalidates before its commit and before it ends a session or spends a link,
+so a refusal leaves both the row and Redis as they were, and a mailed link stays
+usable. The flow invalidates once more after the commit, for what a reader stored in
+between. A refusal then cannot undo the commit: the after-commit runner swallows it,
+and the stored value keeps serving until its TTL runs out.
+
+The outage is reported once per cooldown. The recovery is reported only at a stored
+value, since a Redis that refuses writes still answers reads, and only after a
 minute without a failure, so a Redis at the edge of `maxmemory` that refuses a write
-more often than once a minute stays one incident. Everything
-else Redis can raise (a
+more often than once a minute stays one incident. Everything else Redis can raise (a
 malformed command, a broken script) propagates, because that is a bug and hiding
 it would also burn the degradation reporter's cooldown and mute the report of a
-genuine outage. The price of failing open is on the write path: if the invalidation
-of a mutation is the call that gets swallowed, the transaction still commits and a
-value cached before the outage keeps serving until its TTL runs out. Route TTLs are
-the bound on that staleness; a project that needs a hard guarantee routes
-invalidation through the outbox instead.
+genuine outage.
+
+The price of failing open is on the write path: an invalidation that finds Redis
+unreachable is swallowed, the transaction still commits, and a value cached before
+the outage keeps serving until its TTL runs out. Route TTLs are the bound on that
+staleness; a project that needs a hard guarantee routes invalidation through the
+outbox instead.
 
 **Key hygiene:** a cache key's `suffix` (`CacheKey(namespace, suffix, tags)`) must
 never carry an email address, phone number, token, or other identifying value that
@@ -384,7 +435,7 @@ enforce, instead of every call site assembling its own key string.
 
 **`CacheScope.PRIVATE` vs `CacheScope.PUBLIC`:** `@cached_route` requires an explicit
 `scope`, and the two are not interchangeable safety-wise.
-- `PRIVATE` requires an `identity` callback and emits `Cache-Control: private`. Use
+- `PRIVATE` requires an `identity` callback and emits `Cache-Control: private, no-cache`. Use
   it whenever the response body differs by caller — the response for user A must
   never satisfy a request from user B's browser or a shared proxy sitting between
   them. If the identity callback returns `None` for a given request (caller cannot
@@ -392,16 +443,17 @@ enforce, instead of every call site assembling its own key string.
   than risk collapsing distinct callers onto one entry. The identity is appended to
   the cache key by the decorator itself, not by the key builder — a builder is free
   to ignore who is asking, and a `PRIVATE` entry is still per-caller.
-- `PUBLIC` emits `Cache-Control: public, max-age=<ttl>`. Under RFC 9111 §3.5, a
+- `PUBLIC` emits `Cache-Control: public, no-cache`. Under RFC 9111 §3.5, a
   shared cache (a CDN, a corporate proxy, any intermediary between the client and
   this API) is normally forbidden from storing a response to a request that carried
   an `Authorization` header — unless the response explicitly says `public`. Setting
   `PUBLIC` on an authenticated endpoint is exactly that override: it tells every
   intermediary on the path that it is allowed to cache and replay this
-  authorization-gated response to other clients. Every `PUBLIC` response therefore
-  also carries `Vary: Authorization`, so a shared cache must key its entry by the
-  credential that produced it and cannot serve a stored response to a request that
-  arrived with a different `Authorization` header, or with none at all.
+  authorization-gated response to other clients. Two headers narrow that. `no-cache`
+  makes a cache ask the API before each reuse, so the permission check runs again;
+  `client_max_age` gives that up for as long as it says. `Vary: Authorization`, which
+  `PRIVATE` responses carry too because a browser outlives a sign-in, keys the stored
+  entry by the credential that produced it.
 
   `Vary` narrows the blast radius; it does not make `PUBLIC` safe by itself. It
   says nothing about callers who share one token, and it does not apply to this
@@ -437,14 +489,15 @@ another" once a shared cache sits on the request path.
 
 - Tasks receive only email addresses, not full user objects or tokens — tokens are created inside the task.
 - The worker's Redis client (`get_tasks_redis_client`) is one per worker process, shared across task runs and closed at worker shutdown (`close_tasks_redis_client`).
-- A failed run takes back only what it holds: it retires its own challenge and releases the throttle slot it owns, both by compare-and-delete, then re-raises. That covers a challenge whose store failed, since Redis may have applied it and lost the reply. A newer send to the same address keeps its slot and its link.
+- A failed run takes back only what it holds: it retires its own challenge and releases the throttle slot it owns, which also takes its mail out of the daily count, then re-raises. That covers a challenge whose store failed, since Redis may have applied it and lost the reply. A newer send to the same address keeps its slot and its link.
 - A retry that finds a challenge live sends nothing: a newer send reached the same mailbox. If the failed run could not retire its own challenge (Redis unreachable), the retry stops at that one too and the user asks for a new link. The retry cannot tell the two apart, so a skip is logged as a warning.
-- Registration claims the same per-address window as a resend. A busy window skips the email and the registration still succeeds.
-- `SmartRetryMiddleware` retries tasks opted in via `retry_on_error=True` (the email tasks) up to 3 times, about 60 s apart with jitter: each retry is written to a Redis schedule source (`ListRedisScheduleSource`, `taskiq_worker/broker.py`) and fired by the scheduler process, so delayed retries need the scheduler running; idempotence-free tasks stay out.
+- A retry re-reads the account first and sends nothing once the mail has no use: the account is blocked or deleted, the address is already verified (verification mail), or the password was reset or changed after the request (reset mail). The last one is read from the event log against the `requested_at` argument of the task.
+- Registration claims the same per-address slot as a resend. A busy address skips the email and the registration still succeeds.
+- `RetryMiddleware` (`taskiq_worker/middlewares.py`) retries tasks opted in via `retry_on_error=True`. By default a task runs at most 3 times, about 60 s apart. A `max_retry_delay` label doubles the delay before each retry up to that many seconds: the email tasks (`DELIVERY_RETRY_LABELS`, `src/core/email_service/tasks.py`) run up to 8 times over about 90 minutes, the longest delay 30 minutes. Each retry is written as JSON to a Redis schedule source (`ListRedisScheduleSource`, `taskiq_worker/broker.py`; its default serializer is pickle, which would run the code of anyone able to write to Redis) and fired by the scheduler process. A `NotRetryableError` ends a task at once: a mail whose every recipient the SMTP server refused as a wrong address (a 5xx code with enhanced status `5.1.x`, except `5.1.7` and `5.1.8`, which refuse the sender) is reported once, by its codes. Any other refusal, a quota or a blocklist included, is retried. Delayed retries need the scheduler running, and idempotence-free tasks stay out.
 - Redis Streams delivery is at-least-once: a worker XACKs a message only after the task finishes, so a worker crash between sending the email and acking can redeliver the task and duplicate the send — an accepted trade-off, not a defect.
 - `infra/redis.conf` enables AOF (`appendfsync everysec`) alongside the RDB snapshots, since this Redis now also holds the task stream: an RDB-only setup can lose queued jobs written since the last snapshot on a crash.
 - `taskiq_worker/broker.py`'s `STREAM_MAXLEN` bounds stream growth (acked entries are never otherwise removed), sized well above any realistic backlog for this workload — `XADD MAXLEN` trims oldest-first regardless of ack state, so a cap sized too close to real traffic could discard unacknowledged work.
-- PII lifecycle: task payloads (email addresses, etc.) persist in the Redis stream until `STREAM_MAXLEN` trims them and live on disk in the AOF/RDB volume until then. Outbox rows keep the same task args in Postgres for 7 days after publishing, and for 30 days once they are `FAILED` (`outbox_purge`, `src/core/outbox/tasks.py`). Worker-side dedup keys (`taskiq:done:{task_id}`, 1-hour TTL, and the running claim `taskiq:running:{task_id}`, held while the task runs) carry no payload.
+- PII lifecycle: task payloads (email addresses, etc.) persist in the Redis stream until `STREAM_MAXLEN` trims them and live on disk in the AOF/RDB volume until then. Outbox rows keep the same task args in Postgres for 7 days after publishing, and for 30 days once they are `FAILED` (`outbox_purge`, `src/core/outbox/tasks.py`). Worker-side dedup keys (`taskiq:done:{task_id}`, 1-hour TTL, and the running claim `taskiq:running:{task_id}`, held while the task runs) and the delivery counter of an unknown task (`taskiq:unknown:{task_id}`, 1-day TTL) carry no payload.
 - `send_email_with_s3_attachments_task` (`src/core/email_service/tasks.py`) carries S3 object keys, never file bytes or local paths — the attachment content itself never touches the Redis stream or the outbox row, only the key string does. The task deletes the objects only after a confirmed send and only when called with `cleanup=True`, so a retry can re-download and re-send the same keys; a task picked up after S3 was disabled fails with `InfrastructureException` instead of silently dropping the attachment.
 
 **Why it matters:** taskiq serializes task arguments onto the Redis stream. Passing tokens or sensitive objects through it expands the attack surface. Creating tokens inside the task keeps sensitive material within the application boundary.

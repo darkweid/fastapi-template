@@ -73,6 +73,7 @@ class FakeAsyncSession:
         self.flush = AsyncMock()
         self.refresh = AsyncMock()
         self.execute = AsyncMock()
+        self.connection = AsyncMock()
         # Rows handed to `add()`, in order: the event log inserts through the
         # session instead of a repository method.
         self.added: list[Any] = []

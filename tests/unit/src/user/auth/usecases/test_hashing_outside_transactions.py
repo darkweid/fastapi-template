@@ -12,9 +12,19 @@ from src.user.auth.schemas import (
     LoginUserModel,
     ResetPasswordModel,
     UserNewPassword,
+    VerifyEmailRequestModel,
 )
-from src.user.auth.usecases import login, register, reset_password_confirm
+from src.user.auth.usecases import (
+    login,
+    register,
+    reset_password_confirm,
+    verify_email,
+)
 from src.user.usecases import update_password
+from tests.factories.token_factory import (
+    build_reset_password_token,
+    build_verification_token,
+)
 from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
@@ -23,7 +33,9 @@ OLD = "CurrentPass1!"
 NEW = "StrongPass1!"
 
 
-@pytest.mark.parametrize("flow", ["login", "register", "reset", "change", "admin"])
+@pytest.mark.parametrize(
+    "flow", ["login", "register", "reset", "change", "admin", "verify"]
+)
 async def test_argon2_runs_with_no_transaction_open(
     flow: str,
     monkeypatch: pytest.MonkeyPatch,
@@ -33,7 +45,7 @@ async def test_argon2_runs_with_no_transaction_open(
 ) -> None:
     """Argon2 waits for a bounded executor; a connection held through that wait
     lets a burst of sign-ins drain the pool."""
-    user = build_user(password=OLD)
+    user = build_user(password=OLD, is_verified=flow != "verify")
     repo = AsyncMock()
     repo.get_single.return_value = user
     repo.update.return_value = user
@@ -55,9 +67,10 @@ async def test_argon2_runs_with_no_transaction_open(
         reset_password_confirm,
         update_password,
         create_admin,
+        verify_email,
     )
     for module in modules:
-        monkeypatch.setattr(module, "hash_password", hash_)
+        monkeypatch.setattr(module, "hash_password", hash_, raising=False)
         monkeypatch.setattr(module, "verify_password", verify, raising=False)
     monkeypatch.setattr(login, "needs_password_rehash", lambda _: True)
     monkeypatch.setattr(
@@ -65,14 +78,9 @@ async def test_argon2_runs_with_no_transaction_open(
         "issue_session_pair",
         AsyncMock(return_value=TokenModel(access_token="a")),
     )
-    monkeypatch.setattr(
-        reset_password_confirm,
-        "decode_one_time_token",
-        AsyncMock(return_value=user.email),
-    )
 
     if flow == "login":
-        await login.LoginUserUseCase(uow, fake_redis, cache).execute(
+        await login.LoginUserUseCase(uow, fake_redis).execute(
             LoginUserModel(email=user.email, password=OLD)
         )
     elif flow == "register":
@@ -87,13 +95,21 @@ async def test_argon2_runs_with_no_transaction_open(
             )
         )
     elif flow == "reset":
+        token = await build_reset_password_token({"email": user.email}, fake_redis)
         await reset_password_confirm.ResetPasswordConfirmUseCase(
             uow, fake_redis, cache
-        ).execute(ResetPasswordModel(token="t", password=NEW))
+        ).execute(ResetPasswordModel(token=token, password=NEW))
+    elif flow == "verify":
+        token = await build_verification_token({"email": user.email}, fake_redis)
+        await verify_email.VerifyEmailUseCase(uow, fake_redis, cache).execute(
+            VerifyEmailRequestModel(token=token, password=OLD)
+        )
     elif flow == "admin":
         repo.get_single.return_value = None
         await create_admin.ensure_admin(
             uow,
+            fake_redis,
+            cache,
             email=user.email,
             password=NEW,
             first_name="Admin",
