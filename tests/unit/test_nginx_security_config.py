@@ -77,7 +77,10 @@ def test_every_error_location_includes_the_security_headers() -> None:
     error page has the security headers only through this include."""
     locations = _location_blocks(_read("error_pages.inc"))
 
-    assert SECURITY_HEADERS_INCLUDE in _read("error_headers.inc")
+    shared = _read("error_headers.inc")
+    assert SECURITY_HEADERS_INCLUDE in shared
+    assert "default_type application/json;" in shared
+    assert "add_header Access-Control-Allow-Origin $http_origin always;" in shared
     assert locations
     for location in locations:
         assert "include /etc/nginx/conf.d/error_headers.inc;" in location, location

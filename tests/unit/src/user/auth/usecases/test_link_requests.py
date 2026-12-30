@@ -15,12 +15,14 @@ from src.user.auth.schemas import (
     ResendVerificationModel,
     SendResetPasswordRequestModel,
 )
+from src.user.auth.usecases import reset_password_request as reset_request_module
 from src.user.auth.usecases.resend_verification import SendVerificationUseCase
 from src.user.auth.usecases.reset_password_request import ResetPasswordRequestUseCase
 from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession
 from tests.fakes.email_notifier import SLOT, FakeEmailNotifier
 from tests.fakes.users import FakeUsersRepository, users_uow
+from tests.helpers.logs import capture_logger
 from tests.helpers.providers import ProvideValue
 
 
@@ -267,3 +269,20 @@ async def test_a_request_cancelled_at_its_commit_releases_the_throttle(
             )
 
     notifier.release_throttle.assert_awaited_once_with(SLOT)
+
+
+@pytest.mark.parametrize("known", [True, False])
+async def test_a_reset_request_logs_no_full_address(
+    fake_session: FakeAsyncSession, caplog: pytest.LogCaptureFixture, known: bool
+) -> None:
+    user = build_user(email="someone@example.com")
+    users_repo = FakeUsersRepository(*([user] if known else []))
+    use_case = ResetPasswordRequestUseCase(
+        uow=users_uow(fake_session, users_repo), notifier=FakeEmailNotifier()
+    )
+
+    with capture_logger(caplog, reset_request_module.logger):
+        await use_case.execute(SendResetPasswordRequestModel(email=user.email))
+
+    assert "[ResetPasswordRequest]" in caplog.text
+    assert user.email not in caplog.text

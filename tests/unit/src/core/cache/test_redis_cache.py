@@ -478,3 +478,11 @@ async def test_a_failed_operation_logs_no_command(
 
     assert caplog.text.count("ConnectionError") == 2
     assert "hunter2" not in caplog.text
+
+
+async def test_a_value_without_a_ttl_gets_the_configured_one(
+    cache: RedisCache, fake_redis: InMemoryRedis
+) -> None:
+    await cache.set(KEY, {"a": 1})
+
+    assert await fake_redis.ttl(await _value_key(fake_redis, KEY)) == 60
