@@ -10,6 +10,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SecretStr,
+    StringConstraints,
     field_validator,
     model_validator,
 )
@@ -404,7 +405,9 @@ class AppConfig(Section):
     # env file; parse_list below accepts a comma/semicolon list too.
     CORS_ALLOWED_ORIGINS: Annotated[list[str], NoDecode] = Field([])
     CORS_ALLOWED_CREDENTIALS: bool = True
-    CORS_ALLOWED_METHODS: Annotated[list[str], NoDecode] = Field(["*"])
+    CORS_ALLOWED_METHODS: Annotated[
+        list[Annotated[str, StringConstraints(to_upper=True)]], NoDecode
+    ] = Field(["*"])
     CORS_ALLOWED_HEADERS: Annotated[list[str], NoDecode] = Field(["*"])
     # A browser reads "*" as a literal name on a request with credentials.
     CORS_EXPOSE_HEADERS: Annotated[list[str], NoDecode] = Field(

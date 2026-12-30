@@ -82,6 +82,14 @@ def test_parse_cors_list_semicolon_delimiter() -> None:
     assert app_config.CORS_ALLOWED_METHODS == ["GET", "POST", "PUT"]
 
 
+def test_cors_methods_are_read_in_any_case() -> None:
+    """Starlette compares them as text, and a browser sends `GET`."""
+    data = _base_app_config_data()
+    data["CORS_ALLOWED_METHODS"] = "get,Patch,*"
+
+    assert AppConfig(**data).CORS_ALLOWED_METHODS == ["GET", "PATCH", "*"]
+
+
 def test_parse_trust_proxy_hosts_json_string() -> None:
     data = _base_app_config_data()
     data["TRUST_PROXY_HOSTS"] = '["127.0.0.1", "::1", "10.0.0.0/8"]'
