@@ -127,7 +127,9 @@ migration: ## Create an Alembic revision: make migration m="add users table"
 .PHONY: backup
 backup: ## Dump the database to backups/<UTC timestamp>.dump
 	@mkdir -p backups
-	$(DOCKER_COMPOSE_EXEC) -T postgres sh -c 'pg_dump -U $$POSTGRES_USER -Fc $$POSTGRES_DB' > backups/$$(date -u +%Y%m%d-%H%M%S).dump
+	file=backups/$$(date -u +%Y%m%d-%H%M%S).dump; \
+	$(DOCKER_COMPOSE_EXEC) -T postgres sh -c 'pg_dump -U $$POSTGRES_USER -Fc $$POSTGRES_DB' > $$file.part && mv $$file.part $$file \
+	  || { rm -f $$file.part; exit 1; }
 
 .PHONY: restore
 restore: ## Restore the database from f=<backups/file.dump>

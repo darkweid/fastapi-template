@@ -1518,6 +1518,27 @@ def test_the_drill_proves_the_backup_named(tmp_path: Path) -> None:
     assert '"--set=$RESTORE_BACKUP" --no-checksum-page-error' in inner
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_dump_that_fails_leaves_no_file(tmp_path: Path, fails: bool) -> None:
+    """An empty file with the newest name would be the one restored."""
+    shutil.copy(PROJECT_ROOT / "Makefile", tmp_path / "Makefile")
+    (tmp_path / ".env").write_text("")
+    docker = tmp_path / "docker"
+    docker.write_text(f"#!/bin/sh\necho dump\nexit {int(fails)}\n")
+    docker.chmod(0o755)
+    result = subprocess.run(
+        ["make", "backup"],
+        cwd=tmp_path,
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode != 0) is fails
+    dumps = list((tmp_path / "backups").iterdir())
+    assert [path.suffix for path in dumps] == ([] if fails else [".dump"])
+
+
 def test_the_drill_checks_the_repository_by_the_text_of_verify() -> None:
     """verify exits 0 over a damaged object and a missing manifest."""
     inner = VERIFY_SCRIPTS[1].read_text()

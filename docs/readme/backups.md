@@ -448,9 +448,10 @@ to step 8: practise on a copy first and time it.
 
 The change itself is a pull request with the new major in every place
 `tests/unit/test_postgres_image_pins.py` checks. Disable the deploy workflow before you merge it
-(*In an emergency*). On the box, in the checkout, still at the old version:
+(*In an emergency*). With `BACKUP_ENABLED=false` skip every `make backup-now`, the marker in step 5
+and step 7. On the box, in the checkout, still at the old version:
 
-1. Define the compose command with the box's profile, and take a backup:
+1. Define the compose command with the box's profile, and, with backups on, take a backup:
 
    ```bash
    dc() { docker compose --env-file .env -f infra/docker-compose.yml \
@@ -460,11 +461,15 @@ The change itself is a pull request with the new major in every place
 
 2. Check the free disk: `df -h /var/lib/docker .` must have room for a second copy of the database
    and for the dump.
-3. Stop what writes, then dump and stop the old server:
+3. Stop what writes, then dump and stop the old server. The dump of the database holds no roles, so
+   they get a file of their own; it carries password hashes:
 
    ```bash
    dc stop app worker scheduler backup
    make backup
+   (umask 077; dc exec -T postgres sh -c 'pg_dumpall --roles-only -U "$POSTGRES_USER"' > backups/roles.part) \
+     && mv backups/roles.part backups/roles.sql
+   ls -l backups            # both files, neither of them empty
    dc stop postgres
    ```
 
@@ -475,29 +480,47 @@ The change itself is a pull request with the new major in every place
    make backup-image
    ```
 
-5. Remove the marker that lets the server archive, or the new cluster cannot finish its first
-   start, and start it:
+5. With backups on, remove the marker that lets the server archive, or the new cluster cannot finish
+   its first start. WAL is skipped until the next deploy, so mark the hole:
 
    ```bash
-   dc run --rm --no-deps -T -u postgres postgres rm -f /var/lib/postgresql/pgbackrest/state/stanza-ready
+   dc run --rm --no-deps -T -u postgres postgres sh -c \
+     'cd /var/lib/postgresql/pgbackrest/state && rm -f stanza-ready && touch gap-open'
+   ```
+
+   Start the new cluster. From here to the end of step 6 do not deploy: the new directory is no
+   longer empty, so the deploy would not refuse, and the app would serve an empty database.
+
+   ```bash
    dc up -d --no-deps --wait postgres
    ```
 
-6. Load the dump: `make restore f=backups/<file>.dump`. In `make psql` compare the row counts of
-   the main tables with what you expect, and run `ANALYZE;`.
-7. Tell the repository about the new cluster:
+6. Load the roles, then the dump. `role "<POSTGRES_USER>" already exists` is expected:
+
+   ```bash
+   dc exec -T postgres sh -c 'psql -X -q -U "$POSTGRES_USER" -d postgres' < backups/roles.sql
+   make restore f=backups/<file>.dump
+   ```
+
+   In `make psql` compare the row counts of the main tables with what you expect, and run `ANALYZE;`.
+7. With backups on, tell the repository about the new cluster:
 
    ```bash
    dc exec -T -u postgres postgres pgbackrest --stanza=main stanza-upgrade
    ```
 
-8. Deploy (`make deploy-prod`, or enable the workflow and rerun it), then
-   `make backup-now type=full`. Until that backup is done the archive heartbeat is red.
-9. After a week without trouble remove the old cluster:
-   `dc exec -T postgres rm -rf /var/lib/postgresql/<old major>`.
+8. Deploy (`make deploy-prod`, or enable the workflow and rerun it). With backups on, then
+   `make backup-now type=full`; until that backup is done the archive heartbeat is red.
+9. After a week without trouble remove `backups/roles.sql` and the old cluster. Its files belong to
+   `postgres`, the directory above them to root:
 
-To go back before step 7: `dc stop postgres`, check out the old commit, deploy it, and take a full
-backup. The old cluster is untouched; what was written to the new one stays there.
+   ```bash
+   dc exec -T -u postgres postgres find /var/lib/postgresql/<old major>/main -mindepth 1 -delete
+   dc exec -T postgres rmdir /var/lib/postgresql/<old major>/main /var/lib/postgresql/<old major>
+   ```
+
+To go back before step 7: `dc stop postgres`, check out the old commit, deploy it, and, with backups
+on, take a full backup. The old cluster is untouched; what was written to the new one stays there.
 
 To restore a moment from before the upgrade, from the backups of the old version, use the old
 version: check out the old commit, and
