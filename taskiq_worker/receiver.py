@@ -33,9 +33,8 @@ IDEMPOTENCY_MARKER_TTL_SECONDS = 3600
 RUNNING_CLAIM_TTL_SECONDS = 60
 CLAIM_RENEW_INTERVAL_SECONDS = 20
 
-# An unacked message comes back at every reclaim, ten minutes apart at the
-# least, so this gives a deploy, or a release rolled back and shipped again,
-# about two hours.
+# Reclaims are at least ten minutes apart, so a deploy, or a release rolled back
+# and shipped again, has about two hours.
 MAX_UNKNOWN_TASK_DELIVERIES = 12
 UNKNOWN_TASK_COUNTER_TTL_SECONDS = 86400
 
@@ -74,8 +73,7 @@ class IdempotencyReceiver(Receiver):
     async def prefetcher(
         self, queue: asyncio.Queue[Any], finish_event: asyncio.Event
     ) -> None:
-        # Runs until this process stops taking messages: as long as it may call
-        # itself alive.
+        # Returns when this process stops taking messages, and is not alive then.
         heartbeat = asyncio.create_task(keep_heartbeat())
         try:
             await super().prefetcher(queue, finish_event)
@@ -89,8 +87,7 @@ class IdempotencyReceiver(Receiver):
         if task is None:
             await super().callback(message, raise_err)
             return
-        # Every line logged from here on, taskiq's own included, carries the
-        # task id.
+        # Puts the task id on every log line, taskiq's own included.
         token = request_id_var.set(task.task_id)
         try:
             if self.broker.find_task(task.task_name) is None:
@@ -201,14 +198,11 @@ class IdempotencyReceiver(Receiver):
                 await self._mark_done(message.task_id)
         finally:
             heartbeat.cancel()
-            # After the marker: in between, a duplicate would find neither and
-            # run.
+            # After the marker: in between, a duplicate would find neither and run.
             await self._release_claim(message.task_id, claim_token)
         return result
 
     async def _keep_claim(self, task_id: str, token: str) -> None:
-        """Renew the claim until cancelled. It lapses only if renewals fail for a whole
-        TTL."""
         while True:
             await asyncio.sleep(CLAIM_RENEW_INTERVAL_SECONDS)
             try:
@@ -274,8 +268,7 @@ class IdempotencyReceiver(Receiver):
                 build_running_claim_key(task_id), token, self._marker_client
             )
         except Exception:
-            # The claim still expires on its own; a retry arriving before that
-            # is skipped.
+            # It still expires on its own; a retry arriving before that is skipped.
             logger.warning("Failed to release running claim for task %s", task_id)
 
 

@@ -42,8 +42,7 @@ register_event_subscribers()
 @broker.on_event(TaskiqEvents.WORKER_STARTUP)
 async def on_worker_startup(_: TaskiqState) -> None:
     cache_client = get_cache_redis_singleton()
-    # A wrong URL fails the worker at startup, or every invalidation is a silent
-    # no-op.
+    # Or a wrong URL would make every invalidation a silent no-op.
     if config.cache.dedicated_redis_url is not None:
         await verify_redis_client(cache_client)
     await on_cache_startup(cache_client)

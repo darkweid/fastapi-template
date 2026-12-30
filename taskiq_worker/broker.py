@@ -14,13 +14,11 @@ STREAM_MAXLEN = 100_000
 
 RETRY_DELAY_SECONDS = 60
 
-# How long a delivered, unacked message waits before another worker reclaims it.
 # The receiver's running claim is sized against it.
 STREAM_IDLE_TIMEOUT_SECONDS = 600
 
-# --max-async-tasks of the worker command. A larger read leaves the rest waiting
-# in the process that made it, out of reach of an idle one until the reclaim
-# above.
+# --max-async-tasks of the worker command. A larger read leaves the rest waiting in
+# the process that made it, out of reach of an idle one until the reclaim above.
 STREAM_READ_COUNT = 20
 
 
@@ -32,12 +30,10 @@ class RetryScheduleSource(ListRedisScheduleSource):
 
 
 def create_retry_schedule_source() -> RetryScheduleSource:
-    # taskiq_redis defaults to pickle, which runs code of whoever can write to
-    # Redis.
+    # The default is pickle, which runs code of whoever can write to Redis.
     return RetryScheduleSource(config.redis.tasks_dsn, serializer=JSONSerializer())
 
 
-# RetryMiddleware writes retries to it and the scheduler fires them when due.
 retry_schedule_source: RetryScheduleSource | None = (
     None if config.app.TESTING else create_retry_schedule_source()
 )
@@ -52,9 +48,8 @@ def create_production_broker() -> AsyncBroker:
         approximate=True,
         idle_timeout=STREAM_IDLE_TIMEOUT_SECONDS * 1000,
         xread_count=STREAM_READ_COUNT,
-        # Where a new group starts. The default is the newest message, which
-        # skips all that was sent before the first worker started or after Redis
-        # lost its data.
+        # A new group starts at the newest message by default, which skips all that
+        # was sent before the first worker started or after Redis lost its data.
         consumer_id="0",
     )
     # Without a schedule source the broker ignores the `delay` label and every

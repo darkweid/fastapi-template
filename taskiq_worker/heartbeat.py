@@ -1,10 +1,6 @@
-"""Scheduler liveness: a heartbeat the scheduler writes and its healthcheck reads.
-
-The scheduler asks every source for its schedules once a minute, so a source that
-writes a key on each ask proves that the loop runs. `python -m
-taskiq_worker.heartbeat` exits 0 while the key is fresh. It names the container, so
-a new scheduler cannot pass on its predecessor's.
-"""
+"""Scheduler liveness: `python -m taskiq_worker.heartbeat` exits 0 while the key that
+the scheduler loop refreshes once a minute is fresh. The key names the container, so a
+new scheduler cannot pass on its predecessor's."""
 
 import asyncio
 import socket
@@ -26,8 +22,7 @@ def heartbeat_key(hostname: str | None = None) -> str:
 
 
 class HeartbeatScheduleSource(ScheduleSource):
-    """Contributes no schedules; each ask for them refreshes the heartbeat. taskiq logs
-    a failed write and goes on."""
+    """Has no schedules; each ask for them refreshes the heartbeat."""
 
     def __init__(self, redis_url: str) -> None:
         self._redis_url = redis_url

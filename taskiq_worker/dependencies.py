@@ -22,8 +22,7 @@ def is_retry(context: Annotated[Context, TaskiqDepends()]) -> bool:
 
 
 class _ProcessRedis:
-    """One Redis client per worker process, opened on first use; the broker shutdown
-    hook closes it."""
+    """One client per worker process; the broker shutdown hook closes it."""
 
     def __init__(self) -> None:
         self.client: Redis | None = None
@@ -45,7 +44,6 @@ _cache_redis = _ProcessRedis()
 
 close_tasks_redis_client = _tasks_redis.close
 close_marker_redis_client = _marker_redis.close
-# A borrowed tasks client is left alone.
 close_cache_redis_client = _cache_redis.close
 
 
