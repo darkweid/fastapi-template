@@ -375,8 +375,8 @@ def test_response_replaces_invalid_inbound_request_id() -> None:
 
 
 def test_error_response_still_carries_request_id() -> None:
-    # unexpected_error_middleware converts the exception into a response
-    # before request_id_middleware sees it - the header must still be set.
+    # UnexpectedErrorMiddleware answers inside RequestIdMiddleware, so the
+    # header must be on its response too.
     app = _make_app(lambda: RuntimeError("boom"))
     client = TestClient(app)
 
@@ -389,8 +389,8 @@ def test_error_response_still_carries_request_id() -> None:
 def test_timing_log_record_carries_the_response_request_id(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # Pins middleware registration order: request_id_middleware must wrap
-    # request_timing_middleware so the id is still set in the contextvar
+    # Pins middleware registration order: RequestIdMiddleware must wrap
+    # RequestTimingMiddleware so the id is still set in the contextvar
     # when the timing log line is emitted.
     app = _make_app(lambda: None)
     client = TestClient(app)
