@@ -418,7 +418,6 @@ redis_runs_shipped_conf() {
 redis_conf_starts() {
   local result=0
   REDIS_TRIAL="${PROJECT}-redis-trial"
-  docker rm -f -v "$REDIS_TRIAL" >/dev/null 2>&1 || true
   if ! "${COMPOSE[@]}" run -d --no-deps --name "$REDIS_TRIAL" -v /data redis >/dev/null \
     || ! wait_until_healthy "$REDIS_TRIAL" "$REDIS_TRIAL"; then
     result=1
@@ -431,8 +430,19 @@ redis_conf_starts() {
 
 remove_redis_trial() {
   if [ -n "$REDIS_TRIAL" ]; then
-    docker rm -f -v "$REDIS_TRIAL" >/dev/null || true
+    remove_redis_container "$REDIS_TRIAL"
     REDIS_TRIAL=""
+  fi
+}
+
+# No such container is not a failure.
+remove_redis_container() {
+  local output
+  if ! output="$(docker rm -f -v "$1" 2>&1)"; then
+    case "$output" in
+      *"No such container"*) ;;
+      *) echo "[deploy] could not remove the container $1: ${output}" ;;
+    esac
   fi
 }
 
@@ -566,6 +576,10 @@ else
   echo "[deploy] pulling ${APP_IMAGE}"
   "${COMPOSE[@]}" pull app
 fi
+
+# A killed deploy or a failed removal leaves the trial container behind, and a deploy
+# with an unchanged file tries nothing that would take it away.
+remove_redis_container "${PROJECT}-redis-trial"
 
 # Before `up`, which recreates Redis on the new file as well when its service changed.
 if ! redis_runs_shipped_conf; then

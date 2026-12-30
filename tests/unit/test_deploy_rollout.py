@@ -350,7 +350,7 @@ def test_redis_restarts_only_on_a_changed_configuration(running: DeployBox) -> N
     [redis] = running.ids("redis")
     assert running.deploy("v2").returncode == 0
     assert running.ids("redis") == [redis]
-    assert not [call for call in running.state["calls"] if "redis-trial" in call]
+    assert not [call for call in running.state["calls"] if "run -d" in call]
     with (running.root / "infra/redis.conf").open("a") as conf:
         conf.write("maxclients 500\n")
 
@@ -394,6 +394,35 @@ def test_an_interrupted_trial_of_redis_does_not_block_the_next_one(
 
     assert result.returncode == 0, result.stdout
     assert len(running.ids("redis")) == 1
+
+
+def test_a_leftover_trial_of_redis_goes_with_an_unchanged_configuration(
+    running: DeployBox,
+) -> None:
+    """The next deploy tries nothing then, so nothing else would remove it."""
+    conf = running.root / "infra/redis.conf"
+    shipped = conf.read_text()
+    conf.write_text(f"{shipped}maxclients 500\n")
+    running.plan("kill", "run -d")
+    running.deploy("v2")
+    assert len(running.ids("redis")) == 2
+    conf.write_text(shipped)
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 0, result.stdout
+    assert len(running.ids("redis")) == 1
+
+
+def test_a_leftover_trial_of_redis_that_stays_does_not_fail_the_deploy(
+    running: DeployBox,
+) -> None:
+    running.plan("fail", "redis-trial")
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 0, result.stdout
+    assert "could not remove the container" in result.stdout
 
 
 @pytest.mark.parametrize(
