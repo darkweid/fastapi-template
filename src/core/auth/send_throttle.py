@@ -47,8 +47,10 @@ async def claim_send_slot(
 
 
 async def recount_send(slot: ThrottleSlot, redis_client: Redis) -> None:
-    """Count again a send whose failed run was released, now that a retry mails
-    it. No wait applies: the wait is for new requests."""
+    """Count a send that is about to be mailed, whose claim may be gone: a failed
+    run or a cancelled request released it, or the previous link was spent. A
+    claim still there is not counted twice. No wait applies: it is for new
+    requests."""
     await _count(slot, redis_client, interval_seconds=0, busy_interval_seconds=0)
 
 

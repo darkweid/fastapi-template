@@ -587,11 +587,12 @@ async def test_a_mail_refused_for_good_gives_its_slot_back_and_is_not_retried(
 
 
 @pytest.mark.parametrize(("task", "purpose"), TASKS)
-async def test_a_mail_a_retry_delivers_counts_against_the_address(
-    task: Any, purpose: str, mailer: MockMailer, fake_redis: InMemoryRedis
+@pytest.mark.parametrize("retry", [False, True])
+async def test_a_delivered_mail_counts_even_when_its_claim_is_gone(
+    task: Any, purpose: str, retry: bool, mailer: MockMailer, fake_redis: InMemoryRedis
 ) -> None:
-    """The failed run gave its claim back. Uncounted, the next request would be
-    mailed at once and retire the link that has just arrived."""
+    """Uncounted, the next request would be mailed at once and retire the link
+    that has just arrived."""
     key = USER_AUTH_REALM.keys.link_sends(purpose, EMAIL)
 
     await task(
@@ -599,7 +600,7 @@ async def test_a_mail_a_retry_delivers_counts_against_the_address(
         "John Doe",
         throttle_key=key,
         throttle_owner="owner",
-        retry=True,
+        retry=retry,
         redis_client=fake_redis,
         session=FakeAsyncSession(),
     )

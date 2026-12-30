@@ -1,5 +1,6 @@
 """The limit on mailed links once the live link is spent or retired."""
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -30,7 +31,9 @@ from tests.factories.token_factory import (
 )
 from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
+from tests.fakes.email import MockMailer
 from tests.fakes.redis import InMemoryRedis
+from tests.helpers.providers import ProvideValue
 
 CURRENT = "CurrentPass1!"
 NEW = "StrongPass1!"
@@ -68,6 +71,18 @@ class Mailbox:
             self.uow(), get_verification_notifier(self.dispatcher, self.redis)
         ).execute(ResendVerificationModel(email=self.user.email))
         return self.dispatcher.enqueue_transactional.await_count > queued
+
+    async def deliver_reset(self) -> None:
+        """First run of the reset mail queued last."""
+        call = self.dispatcher.enqueue_transactional.await_args
+        _, task, *arguments = call.args
+        await task(
+            *arguments,
+            **call.kwargs,
+            retry=False,
+            redis_client=self.redis,
+            session=FakeAsyncSession(),
+        )
 
     async def make_busy(self) -> None:
         started = self.redis.wall_clock()
@@ -186,3 +201,36 @@ async def test_a_promotion_retires_the_counts_with_both_links(
 
     assert await mailbox.request_reset()
     assert await mailbox.request_verification()
+
+
+async def test_a_mail_queued_before_the_old_link_is_spent_still_counts(
+    fake_redis: InMemoryRedis, cache: InMemoryCache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spending the link clears the claim of the queued mail with the rest."""
+    monkeypatch.setattr("src.user.auth.tasks.get_mailer", ProvideValue(MockMailer()))
+    mailbox = Mailbox(fake_redis, cache)
+    token = await build_reset_password_token({"email": mailbox.user.email}, fake_redis)
+    assert await mailbox.request_reset()
+    assert await mailbox.confirm(token)
+
+    await mailbox.deliver_reset()
+
+    assert not await mailbox.request_reset()
+
+
+async def test_a_mail_whose_request_is_cancelled_after_the_commit_still_counts(
+    fake_redis: InMemoryRedis, cache: InMemoryCache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request releases the claim, yet the mail is already in the outbox."""
+    monkeypatch.setattr("src.user.auth.tasks.get_mailer", ProvideValue(MockMailer()))
+    mailbox = Mailbox(fake_redis, cache)
+    uow = mailbox.uow()
+    uow.commit = AsyncMock(side_effect=asyncio.CancelledError)
+    with monkeypatch.context() as cancelled:
+        cancelled.setattr(mailbox, "uow", lambda: uow)
+        with pytest.raises(asyncio.CancelledError):
+            await mailbox.request_reset()
+
+    await mailbox.deliver_reset()
+
+    assert not await mailbox.request_reset()

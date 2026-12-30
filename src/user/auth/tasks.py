@@ -102,8 +102,8 @@ async def _deliver_tokenized_email(
     One exception: if the failed run could not retire its own challenge (Redis
     unreachable), the retry stops at that one and the user asks for a new link.
     The retry cannot tell the two apart, hence the warning. A retry also sends
-    nothing once the account no longer needs the mail. One that does send counts
-    against the address again, or the next request would retire its link at once.
+    nothing once the account no longer needs the mail. Every mail counts against
+    the address as it goes out, or the next request would retire its link at once.
 
     Token creation happens inside the cleanup scope on purpose: if it fails
     (for example a transient Redis error), the throttle slot must be released
@@ -138,7 +138,7 @@ async def _deliver_tokenized_email(
             redis_client=redis_client,
             only_if_absent=retry,
         )
-        if retry and slot:
+        if slot:
             await recount_send(slot, redis_client)
         link = build_public_url(config.app.PUBLIC_BASE_URL, link_path, token=token)
         await email_service.send_template_email(
