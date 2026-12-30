@@ -203,6 +203,7 @@ def test_an_error_goes_to_stderr_and_the_rest_to_stdout(
         ("a\u2028b\u2029", "a\\u2028b\\u2029"),
         ("a\ud800b", "a\\ud800b"),
         ("tab\there", "tab\\there"),
+        ("a\u202eb\u2066c\u200f", "a\\u202eb\\u2066c\\u200f"),
         ("Привет, 世界", "Привет, 世界"),
         ("ends with a break\n", "ends with a break"),
     ],
@@ -222,14 +223,14 @@ def test_a_traceback_keeps_its_lines_and_forges_none(
 ) -> None:
     logger = _make_test_logger("test.logger.traceback")
     try:
-        raise ValueError("a\n2026-01-01 [INFO]| forged \x1b[2J")
+        raise ValueError("a\n2026-01-01 [INFO]| forged \x1b[2J\u202e")
     except ValueError:
         logger.exception("failed", stack_info=True)
 
     first, *rest = capsys.readouterr().err.splitlines()
     assert first.endswith(": failed")
     assert "  Traceback (most recent call last):" in rest
-    assert "  2026-01-01 [INFO]| forged \\x1b[2J" in rest
+    assert "  2026-01-01 [INFO]| forged \\x1b[2J\\u202e" in rest
     assert "  Stack (most recent call last):" in rest
     assert all(line.startswith("  ") for line in rest)
 
@@ -298,6 +299,23 @@ def test_every_library_line_of_the_api_is_printed_once_in_one_format(
     assert [line.split("| ", 1)[1] for line in lines] == [
         f"{name}: from {name}" for name in names
     ]
+
+
+@pytest.mark.parametrize("name", ["httpx", "httpx2"])
+def test_the_url_of_a_request_httpx_makes_is_not_logged(
+    name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """At INFO they print every URL whole, and an API may take its token there."""
+    # The import of the application may have set it already.
+    logging.getLogger(name).setLevel(logging.NOTSET)
+    with bare_logging():
+        loggers.configure_unconfigured_root()
+        logging.getLogger(name).info("HTTP Request: GET https://api.invalid/?token=a")
+        logging.getLogger(name).warning("kept")
+
+    out = capsys.readouterr().out
+    assert "token" not in out
+    assert "kept" in out
 
 
 def test_a_configured_root_keeps_the_servers_loggers_too() -> None:

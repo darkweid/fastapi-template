@@ -35,13 +35,17 @@ LOG_JSON = os.environ.get("LOG_JSON", "false").strip().lower() in {
 _SERVER_LOGGERS = ("uvicorn", "uvicorn.error", "gunicorn.error")
 # SQLAlchemy gives this one a handler of its own when DB_ECHO is on.
 _SQL_ECHO_LOGGER = "sqlalchemy.engine.Engine"
+# At INFO they print the whole URL of every request, and it may hold a token.
+_URL_LOGGERS = ("httpx", "httpx2")
 
-# C0, DEL, C1, the two Unicode line breaks, and lone surrogates, which a UTF-8
-# stream refuses.
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
-_CONTROL_IN_TRACEBACK = re.compile(
-    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]"
+# DEL, C1, the two Unicode line breaks, the marks that reorder the text around them,
+# and lone surrogates, which a UTF-8 stream refuses.
+_UNSAFE = (
+    r"\x7f-\x9f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff"
 )
+# With all of C0, or all but the tab and the line break.
+_CONTROL = re.compile(rf"[\x00-\x1f{_UNSAFE}]")
+_CONTROL_IN_TRACEBACK = re.compile(rf"[\x00-\x08\x0b-\x1f{_UNSAFE}]")
 
 
 def _escaped(match: re.Match[str]) -> str:
@@ -166,6 +170,8 @@ def configure_unconfigured_root(*filters: logging.Filter) -> bool:
     root.addHandler(handler)
     # SQLAlchemy adds its own to a logger that has none.
     logging.getLogger(_SQL_ECHO_LOGGER).handlers = [logging.NullHandler()]
+    for name in _URL_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
     return True
 
 
