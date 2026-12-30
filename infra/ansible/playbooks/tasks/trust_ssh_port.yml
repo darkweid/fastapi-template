@@ -26,4 +26,6 @@
   throttle: 1
   # The inventory's connection settings would otherwise apply to localhost too.
   connection: local
-  become: false
+  # A variable, because an ansible_become in the inventory beats the become keyword.
+  vars:
+    ansible_become: false
