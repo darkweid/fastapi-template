@@ -96,6 +96,31 @@ async def test_an_error_the_caller_did_not_name_is_not_retried(
     assert counter.calls == 1
 
 
+@pytest.mark.parametrize("counter_class", [SyncCounter, AsyncCounter])
+@pytest.mark.parametrize(
+    ("random_value", "pauses"), [(0.0, [1.0, 2.0]), (0.5, [1.5, 3.0])]
+)
+async def test_the_pause_grows_and_is_spread(
+    counter_class: type[SyncCounter | AsyncCounter],
+    random_value: float,
+    pauses: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Callers that failed together must not all come back at the same moment."""
+    slept: list[float] = []
+    monkeypatch.setattr("src.core.utils.retry.time.sleep", slept.append)
+    monkeypatch.setattr(
+        "src.core.utils.retry.asyncio.sleep", AsyncMock(side_effect=slept.append)
+    )
+    counter = counter_class(fail_times=2, result=1)
+
+    outcome = with_retries(ValueError, delay=2, rng=lambda: random_value)(counter.run)()
+    if isinstance(outcome, Awaitable):
+        await outcome
+
+    assert slept == pauses
+
+
 async def test_a_cancelled_call_is_not_repeated() -> None:
     calls: list[int] = []
 

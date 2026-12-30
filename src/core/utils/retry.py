@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import Callable
 from functools import wraps
 import inspect
+import random
 import time
 from typing import Any, TypeVar, cast
 
@@ -19,11 +20,13 @@ def with_retries(
     *,
     max_attempts: int = 3,
     delay: float = 2,
+    rng: Callable[[], float] = random.random,
 ) -> Callable[[F], F]:
     """
     Call a sync or async function again when it raises one of `retry_on`, after a
-    pause of `delay * attempt` seconds. Any other exception propagates at once,
-    and the last one does when the attempts run out.
+    pause of `delay * attempt` seconds, of which a random part up to a half is
+    taken off so that callers that failed together spread out. Any other exception
+    propagates at once, and the last one does when the attempts run out.
 
     `max_attempts` counts the first call.
     """
@@ -47,7 +50,7 @@ def with_retries(
                         )
                         if attempt == max_attempts:
                             raise
-                        await asyncio.sleep(delay * attempt)
+                        await asyncio.sleep(delay * attempt * (0.5 + rng() / 2))
 
             return cast(F, async_wrapper)
 
@@ -65,7 +68,7 @@ def with_retries(
                     )
                     if attempt == max_attempts:
                         raise
-                    time.sleep(delay * attempt)
+                    time.sleep(delay * attempt * (0.5 + rng() / 2))
 
         return cast(F, sync_wrapper)
 
