@@ -13,6 +13,9 @@ from urllib.parse import urlparse
 # (PGBACKREST_REPO1_CIPHER_PASS).
 SECRET_KEY_PATTERN = re.compile(r"(PASSWORD|PASS|SECRET|TOKEN|DSN|KEY|KEY_ID)$")
 
+# A bare address: a display name or a list gives a broken From header.
+EMAIL_ADDRESS_PATTERN = re.compile(r"[^@\s<>,]+@[^@\s<>,]+")
+
 # Placeholder suffix .env.example uses, checked separately so an edited
 # .env.example cannot quietly turn the comparison above into a no-op.
 PLACEHOLDER_MARKER = "-not-real"
@@ -51,6 +54,17 @@ TEMPLATE_PROJECT_NAME = "fastapi-template"
 S3_KEY_PREFIX = "S3_"
 S3_VERIFY_SSL_KEY = "S3_VERIFY_SSL"
 EMAIL_TLS_KEYS = ("EMAIL_USE_TLS", "EMAIL_STARTTLS")
+ACCESS_LIFETIME_KEY = "ACCESS_TOKEN_EXPIRE_MINUTES"
+REFRESH_LIFETIME_KEY = "REFRESH_TOKEN_EXPIRE_MINUTES"
+TOKEN_LIFETIME_KEYS = (
+    ACCESS_LIFETIME_KEY,
+    REFRESH_LIFETIME_KEY,
+    "VERIFICATION_TOKEN_EXPIRE_MINUTES",
+    "RESET_PASSWORD_TOKEN_EXPIRE_MINUTES",
+)
+# What pydantic reads as an int from a string: single underscores between
+# digits and a fraction of zeros are fine, an exponent is not.
+WHOLE_NUMBER_PATTERN = re.compile(r"\+?([0-9]+(?:_[0-9]+)*)(?:\.0+)?")
 # The literals below are hostnames to match, not addresses to bind to, which is
 # what the linters read them as.
 LOCAL_HOSTNAMES = {"localhost", "::1", "0.0.0.0"}  # noqa: S104 # nosec B104
@@ -138,6 +152,12 @@ def as_bool(value: str) -> bool | None:
     if normalized in FALSY_VALUES:
         return False
     return None
+
+
+def as_positive_int(value: str) -> int | None:
+    """Parses a value the way pydantic would, or None when it is not a positive int."""
+    match = WHOLE_NUMBER_PATTERN.fullmatch(value.strip())
+    return int(match.group(1)) or None if match else None
 
 
 def points_at_localhost(value: str) -> bool:
@@ -244,6 +264,30 @@ def collect_problems(example: dict[str, str], actual: dict[str, str]) -> list[st
     email_tls = [as_bool(actual.get(key, "")) for key in EMAIL_TLS_KEYS]
     if email_tls in ([True, True], [False, False]):
         problems.append(f"Exactly one of {' and '.join(EMAIL_TLS_KEYS)} must be true")
+
+    sender = actual.get("EMAIL_FROM_ADDRESS") or actual.get("EMAIL_USER")
+    if sender is not None and not EMAIL_ADDRESS_PATTERN.fullmatch(sender):
+        problems.append(
+            "EMAIL_FROM_ADDRESS, or EMAIL_USER when it is blank, must be an email "
+            "address"
+        )
+
+    # The app refuses these at startup, which a deploy reaches only after it has
+    # migrated the database.
+    lifetimes = {
+        key: as_positive_int(actual[key])
+        for key in TOKEN_LIFETIME_KEYS
+        if key in actual
+    }
+    problems.extend(
+        f"{key} must be a positive whole number"
+        for key, minutes in lifetimes.items()
+        if minutes is None
+    )
+    access = lifetimes.get(ACCESS_LIFETIME_KEY)
+    refresh = lifetimes.get(REFRESH_LIFETIME_KEY)
+    if access is not None and refresh is not None and access > refresh:
+        problems.append(f"{ACCESS_LIFETIME_KEY} must not exceed {REFRESH_LIFETIME_KEY}")
 
     if s3_enabled and as_bool(actual.get(S3_VERIFY_SSL_KEY, "")) is False:
         problems.append(

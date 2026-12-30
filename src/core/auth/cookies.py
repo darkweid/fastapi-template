@@ -35,11 +35,10 @@ class TokenCookieResponder:
         self,
         realm: AuthRealm,
         cookie_config: CookieConfig,
-        refresh_token_expire_minutes: int,
     ) -> None:
         self._realm = realm
         self._config = cookie_config
-        self._max_age = refresh_token_expire_minutes * 60
+        self._max_age = realm.refresh_ttl_minutes() * 60
 
     def apply(
         self,

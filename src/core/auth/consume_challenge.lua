@@ -11,6 +11,7 @@ end
 
 -- Not GETDEL: that deletes on a mismatch too, so anyone presenting a
 -- superseded value would retire the challenge the owner is still waiting on.
-redis.call('DEL', challenge_key)
+-- A second key, when the caller names one, goes with the challenge.
+redis.call('DEL', unpack(KEYS))
 
 return 'OK'

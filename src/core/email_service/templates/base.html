@@ -11,8 +11,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>{% block title %} {% endblock title %}</title>
     <style type="text/css">
-      @import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&display=swap");
-
       table {
         border-spacing: 0;
         mso-cellspacing: 0;
@@ -29,7 +27,7 @@
 
       .team-text {
         font-style: italic;
-        font-family: Quicksand, Arial, Helvetica, sans-serif;
+        font-family: Arial, Helvetica, sans-serif;
         color: #183153;
         font-weight: 400;
       }
@@ -41,12 +39,6 @@
         }
       }
     </style>
-
-    <link
-      href="https://fonts.googleapis.com/css2?family=Quicksand:wght@500;700&amp;display=swap"
-      rel="stylesheet"
-      type="text/css"
-    />
   </head>
   <body style="margin: 0; padding: 0; min-width: 100%; background-color: #f0f1f3">
     <center style="width: 100%; table-layout: fixed; background-color: #f0f1f3">
@@ -64,7 +56,7 @@
           role="presentation"
           style="
             margin: 0;
-            font-family: Quicksand, Arial, Helvetica, sans-serif;
+            font-family: Arial, Helvetica, sans-serif;
             max-width: 546px;
             background-color: #ffffff;
             padding: 50px 50px 50px 50px;
@@ -72,6 +64,7 @@
             width: 100%;
           "
         >
+          {% if logo_url %}
           <tr>
             <td align="center" style="padding-bottom: 48px">
               <table align="center">
@@ -96,6 +89,7 @@
               </table>
             </td>
           </tr>
+          {% endif %}
 
           <tr>
             <td align="left">
@@ -122,7 +116,7 @@
           role="presentation"
           style="
             margin: 0;
-            font-family: Quicksand, Arial, Helvetica, sans-serif;
+            font-family: Arial, Helvetica, sans-serif;
             max-width: 546px;
             width: 100%;
             padding-top: 31px;
@@ -135,7 +129,7 @@
                   <td>
                     <p
                       style="
-                        font-family: Quicksand, Arial, Helvetica, sans-serif;
+                        font-family: Arial, Helvetica, sans-serif;
                         line-height: 24px;
                         font-weight: 500;
                         font-style: normal;

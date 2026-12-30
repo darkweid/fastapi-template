@@ -83,28 +83,6 @@ async def test_rotate_session_tokens_success(fake_redis: InMemoryRedis) -> None:
 
 
 @pytest.mark.asyncio
-async def test_used_marker_ttl_tracks_the_refresh_token_lifetime(
-    fake_redis: InMemoryRedis,
-) -> None:
-    # The marker must cover the rotated-out token's whole remaining lifetime:
-    # shorter, and a replayed copy after marker expiry reads as INVALID instead
-    # of REUSED; longer buys nothing because the token itself has expired.
-    payload = _base_payload()
-    await fake_redis.set(
-        AUTH_KEYS.refresh(str(payload["sub"]), str(payload["session_id"])),
-        str(payload["jti"]),
-        ex=config.jwt.REFRESH_TOKEN_EXPIRE_MINUTES * 60,
-    )
-
-    await rotate_session_tokens(payload, fake_redis, realm=USER_AUTH_REALM)
-
-    used_key = AUTH_KEYS.used(str(payload["sub"]), str(payload["jti"]))
-    assert (
-        await fake_redis.ttl(used_key) == config.jwt.REFRESH_TOKEN_EXPIRE_MINUTES * 60
-    )
-
-
-@pytest.mark.asyncio
 async def test_rotation_stamps_the_instant_and_the_new_pair_on_the_used_marker(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -303,12 +281,12 @@ async def test_zero_grace_disables_the_window(
 async def test_a_marker_without_a_readable_pair_is_reuse(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A marker that names no pair (corrupted, or written before markers carried
-    one) has nothing to answer with, and is never forgiven by default."""
+    """A corrupted marker names no pair to answer with, and is never forgiven by
+    default."""
     payload = _base_payload()
     await fake_redis.set(
         AUTH_KEYS.refresh(str(payload["sub"]), str(payload["session_id"])),
-        str(payload["jti"]),
+        "successor",
         ex=config.jwt.REFRESH_TOKEN_EXPIRE_MINUTES * 60,
     )
     await fake_redis.setex(
@@ -328,21 +306,21 @@ async def test_a_marker_without_a_readable_pair_is_reuse(
 
 
 @pytest.mark.asyncio
-async def test_rotate_session_tokens_invalid_state(
+async def test_a_token_a_live_session_no_longer_holds_is_reuse(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A jti the session does not hold was never minted for it; the session is
-    ended, and only that one."""
+    """The live jti alone proves the token was rotated out: no marker is needed,
+    so none has to outlast the grace window."""
     payload = _base_payload()
     await fake_redis.set(
         AUTH_KEYS.refresh(str(payload["sub"]), str(payload["session_id"])),
-        "wrong-jti",
+        "successor",
         ex=config.jwt.REFRESH_TOKEN_EXPIRE_MINUTES * 60,
     )
     invalidate_mock = AsyncMock()
     monkeypatch.setattr(token_helpers, "invalidate_session", invalidate_mock)
 
-    with pytest.raises(UnauthorizedException, match="invalidated or expired"):
+    with pytest.raises(UnauthorizedException, match="Token reuse detected"):
         await rotate_session_tokens(payload, fake_redis, realm=USER_AUTH_REALM)
 
     invalidate_mock.assert_awaited_once_with(
@@ -350,32 +328,10 @@ async def test_rotate_session_tokens_invalid_state(
     )
 
 
-@pytest.mark.asyncio
-async def test_rotate_session_tokens_missing_jti_invalidates(
-    fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """
-    Given: refresh payload misses jti field.
-    When: refresh token rotation is executed.
-    Then: UnauthorizedException is raised and all sessions for the user are invalidated.
-    """
-    invalidate_mock = AsyncMock()
-    monkeypatch.setattr(token_helpers, "invalidate_all_sessions", invalidate_mock)
-
-    payload = _base_payload()
-    payload.pop("jti")
-
-    with pytest.raises(UnauthorizedException):
-        await rotate_session_tokens(payload, fake_redis, realm=USER_AUTH_REALM)
-
-    invalidate_mock.assert_awaited_once_with(payload["sub"], fake_redis, keys=AUTH_KEYS)
-
-
 async def _live_session(fake_redis: InMemoryRedis) -> JWTPayload:
     tokens = await issue_session_pair(
         realm=USER_AUTH_REALM,
         subject_id="user-id",
-        claims={},
         redis_client=fake_redis,
         session_id="session-1",
     )
@@ -462,11 +418,10 @@ async def test_a_reuse_names_the_session_it_ended_only_once(
 
 
 @pytest.mark.asyncio
-async def test_an_invalid_verdict_is_not_a_reuse(fake_redis: InMemoryRedis) -> None:
+async def test_a_token_of_an_ended_session_is_not_a_reuse(
+    fake_redis: InMemoryRedis,
+) -> None:
     payload = _base_payload()
-    await fake_redis.set(
-        AUTH_KEYS.refresh(str(payload["sub"]), str(payload["session_id"])), "other"
-    )
 
     with pytest.raises(UnauthorizedException) as caught:
         await rotate_session_tokens(payload, fake_redis, realm=USER_AUTH_REALM)

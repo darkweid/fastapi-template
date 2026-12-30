@@ -114,7 +114,7 @@ async def test_cleanup_walks_batches_past_the_last_id(
     run.captured.assert_not_called()
 
 
-async def test_cleanup_retires_challenges_and_bumps_the_cache_after_the_commit(
+async def test_cleanup_retires_links_and_bumps_the_cache_after_the_commit(
     monkeypatch: pytest.MonkeyPatch, fake_redis: InMemoryRedis, cache: InMemoryCache
 ) -> None:
     (user_id,) = ids = _ids(1)
@@ -123,6 +123,9 @@ async def test_cleanup_retires_challenges_and_bumps_the_cache_after_the_commit(
     for purpose in (VERIFICATION_PURPOSE, RESET_PASSWORD_PURPOSE):
         await registry.store(purpose, email, "jti", 60, fake_redis)
         await registry.store(purpose, "kept@e.com", "jti", 60, fake_redis)
+        for address in (email, "kept@e.com"):
+            sends = USER_AUTH_REALM.keys.link_sends(purpose, address)
+            await fake_redis.zadd(sends, {"owner": 1})
     key = user_cache_keys.summary(user_id)
     await cache.set(key, {"id": "stale"})
     run = CleanupRun(monkeypatch, FakeUsersRepository(ids), fake_redis, cache)
@@ -132,8 +135,9 @@ async def test_cleanup_retires_challenges_and_bumps_the_cache_after_the_commit(
     assert await cache.get(key) is None
     for purpose in (VERIFICATION_PURPOSE, RESET_PASSWORD_PURPOSE):
         keys = USER_AUTH_REALM.keys
-        assert await fake_redis.exists(keys.one_time(purpose, email)) == 0
-        assert await fake_redis.exists(keys.one_time(purpose, "kept@e.com")) == 1
+        for key_of in (keys.one_time, keys.link_sends):
+            assert await fake_redis.exists(key_of(purpose, email)) == 0
+            assert await fake_redis.exists(key_of(purpose, "kept@e.com")) == 1
 
 
 async def test_cleanup_keeps_the_cache_when_the_batch_rolls_back(

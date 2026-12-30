@@ -206,7 +206,7 @@ async def test_worker_shutdown_closes_every_client_when_one_close_raises(
 ) -> None:
     """The cache client closes before the tasks client it may be borrowing, the
     receiver's after both, and
-    the retry schedule source - whose pool SmartRetryMiddleware writes every
+    the retry schedule source - whose pool RetryMiddleware writes every
     retry through - closes too, even when another close raises."""
     closed: list[str] = []
     retry_source = AsyncMock()

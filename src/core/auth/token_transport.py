@@ -8,9 +8,10 @@ class TokenTransport(StrEnum):
     """
     How the refresh token is delivered to the client.
 
-    This decides the shape of the response only. It never decides how an incoming
-    refresh token is read: a client must not be able to opt out of the CSRF check
-    by declaring a transport.
+    This decides the shape of the response only, and a refresh authenticated by the
+    cookie answers with the cookie whatever the client declares. It never decides
+    how an incoming refresh token is read: a client must not be able to opt out of
+    the CSRF check by declaring a transport.
     """
 
     COOKIE = "cookie"

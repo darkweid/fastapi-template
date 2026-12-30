@@ -33,11 +33,17 @@ def attach(principal: User) -> Session:
 FIRST_REALM = AuthRealm(
     name="first",
     session_secret=lambda: "first-realm-secret-not-real-32-chars",
+    access_ttl_minutes=lambda: 5,
+    refresh_ttl_minutes=lambda: 60,
+    reuse_grace_seconds=lambda: 30,
     refresh_cookie_path="/v1/first/auth/login/refresh",
 )
 SECOND_REALM = AuthRealm(
     name="second",
     session_secret=lambda: "second-realm-secret-not-real-32-char",
+    access_ttl_minutes=lambda: 5,
+    refresh_ttl_minutes=lambda: 60,
+    reuse_grace_seconds=lambda: 30,
     refresh_cookie_path="/v1/second/auth/login/refresh",
 )
 

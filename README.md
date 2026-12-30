@@ -64,15 +64,29 @@ Three settings govern the link (`src/main/config.py`, `AppConfig`):
   (default `/reset-password`) — the pages that receive `?token=...`.
 
 Those pages read the token out of the query string and call the API themselves:
-`POST /v1/users/auth/verify` with body `{"token": "..."}` and
-`PUT /v1/users/auth/password/reset/confirm`. Verification is a POST on purpose —
-the token is a credential, and a GET would copy it into access logs, proxy
-caches and the `Referer` header.
+`POST /v1/users/auth/verify` with body `{"token": "...", "password": "..."}` and
+`PUT /v1/users/auth/password/reset/confirm` with the same two fields. Verification
+is a POST on purpose — the token is a credential, and a GET would copy it into
+access logs, proxy caches and the `Referer` header.
+
+The verification page asks for the password chosen at registration: anyone can
+register someone else's address, so the link alone must not activate the account.
+- 400 `invalid_credentials` — wrong password. The link still works: let the user
+  try again.
+- 200 `{"success": false}` — the link is invalid, expired or already used. Offer a
+  new one through `POST /v1/users/auth/verification-email`.
+
+Link that page to the password reset as well. A reset verifies the account too, so
+it is the way in for a user who forgot the password, and for the owner of an address
+that a stranger registered.
 
 `scripts/ops/check_env.py` (run by the deploy workflow) rejects a `PUBLIC_BASE_URL`
 pointing at localhost, so the example value cannot reach a deploy unnoticed. It also
-rejects `TESTING=true`, `EMAIL_USE_TLS` and `EMAIL_STARTTLS` with the same value, and
-`S3_VERIFY_SSL=false` while S3 is enabled.
+rejects `TESTING=true`, `EMAIL_USE_TLS` and `EMAIL_STARTTLS` with the same value, a mail
+sender (`EMAIL_FROM_ADDRESS`, or `EMAIL_USER` when it is blank) that is not an address,
+`S3_VERIFY_SSL=false` while S3 is enabled, a `*_TOKEN_EXPIRE_MINUTES` that is not a
+positive whole number, and an `ACCESS_TOKEN_EXPIRE_MINUTES` above
+`REFRESH_TOKEN_EXPIRE_MINUTES`.
 
 ## Delayed Email Attachments
 `EmailService.send_file_to_email_with_delay` queues `send_email_with_s3_attachments_task`
@@ -348,8 +362,12 @@ for `app.conf` once the certificate is in place.
 ## Bootstrap the First Admin
 `make create-admin` runs `scripts/app/create_admin.py` inside the app container. It
 creates the first admin user, or — if an account with that email already
-exists — promotes it to `role=admin` and marks it active/verified without
-touching its stored password. Requires migrations applied first (`make migrate`).
+exists — promotes it: `role=admin`, active, verified, its password replaced by
+`ADMIN_PASSWORD`, its sessions and mailed links ended. Anyone may have registered
+the address before you, so its old password is not kept. An account that is
+already an admin is left unchanged, password included, and the script says so.
+Each grant is recorded as `user.role_granted` in the event log. Requires
+migrations applied first (`make migrate`).
 
 Required env:
 - `ADMIN_EMAIL`
@@ -366,9 +384,12 @@ ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD='StrongPass1!' make create-admin
 ```
 
 Exits with code `2` and a usage message if `ADMIN_EMAIL`/`ADMIN_PASSWORD` are
-missing or the password fails validation; exits with an error if the account is
-deleted while it is being promoted; the password itself is never logged
-or printed.
+missing or a value fails validation; the password itself is never logged or
+printed. A new account's name, username and phone follow the registration rules, so
+set `ADMIN_USERNAME` when the local part of the address is shorter than 4 characters
+or holds a `+`. Exits with code `1` when another account holds the username (compared
+without case) or registered the address during the run: set another
+`ADMIN_USERNAME`, or run it again.
 
 ## Manual Deploy Dispatch
 CD (prod) (`.github/workflows/prod_deploy.yml`) normally runs automatically

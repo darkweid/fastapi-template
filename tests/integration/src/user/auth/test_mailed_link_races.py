@@ -7,7 +7,6 @@ link's flow waiting on the row; the flow's own session has loaded the old row.
 import asyncio
 from collections.abc import AsyncGenerator
 from typing import Any
-from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -22,14 +21,20 @@ from src.core.database.uow import ApplicationUnitOfWork
 from src.event_log.models import EventLog
 from src.user.auth import refresh_reuse
 from src.user.auth.realm import USER_AUTH_REALM
-from src.user.auth.schemas import ResetPasswordModel
+from src.user.auth.schemas import ResetPasswordModel, VerifyEmailRequestModel
 from src.user.auth.usecases import reset_password_confirm, verify_email
 from src.user.models import User
+from tests.factories.token_factory import (
+    build_reset_password_token,
+    build_verification_token,
+)
 from tests.factories.user_factory import build_user
 from tests.fakes.redis import InMemoryRedis
-from tests.helpers.races import WAIT_SECONDS, wait_for_lock_wait
+from tests.helpers.races import WAIT_SECONDS, pause, wait_for_lock_wait
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+PASSWORD = "StrongPass1!"
 
 
 class Link:
@@ -43,24 +48,35 @@ class Link:
         self.redis = InMemoryRedis()
         self.sessions = async_sessionmaker(engine, expire_on_commit=False)
 
-    async def _spend(self, session: AsyncSession, flow: str) -> Any:
+    async def _spend(self, session: AsyncSession, flow: str, token: str) -> Any:
         uow = ApplicationUnitOfWork(session)
         if flow == "verify":
             return await verify_email.VerifyEmailUseCase(
                 uow, self.redis, self.cache
-            ).execute("token")
+            ).execute(VerifyEmailRequestModel(token=token, password=PASSWORD))
         return await reset_password_confirm.ResetPasswordConfirmUseCase(
             uow, self.redis, self.cache
-        ).execute(ResetPasswordModel(token="token", password="StrongPass1!"))
+        ).execute(ResetPasswordModel(token=token, password=PASSWORD))
+
+    async def token(self, flow: str) -> str:
+        build = (
+            build_verification_token if flow == "verify" else build_reset_password_token
+        )
+        return await build({"email": self.email}, self.redis)
+
+    async def verify(self, token: str) -> Any:
+        async with self.sessions() as session:
+            return await self._spend(session, "verify", token)
 
     async def spend_against(self, flow: str, change: UpdateBase) -> Any:
+        token = await self.token(flow)
         async with self.sessions() as holder, self.sessions() as session:
             # Held: the identity map is weak, and a collected row is not stale.
             stale = await session.get(User, self.user_id)
             assert stale is not None
             await session.commit()
             await holder.execute(change)
-            spending = asyncio.ensure_future(self._spend(session, flow))
+            spending = asyncio.ensure_future(self._spend(session, flow, token))
             try:
                 await wait_for_lock_wait(self.engine, "users")
             finally:
@@ -78,20 +94,17 @@ class Link:
 
 @pytest_asyncio.fixture(loop_scope="session")
 async def link(
-    integration_engine: AsyncEngine,
-    monkeypatch: pytest.MonkeyPatch,
-    cache: InMemoryCache,
+    integration_engine: AsyncEngine, cache: InMemoryCache
 ) -> AsyncGenerator[Link]:
     user = build_user(
-        email=f"{uuid4().hex}@example.com", username=uuid4().hex, is_verified=False
+        email=f"{uuid4().hex}@example.com",
+        username=uuid4().hex,
+        password=PASSWORD,
+        is_verified=False,
     )
     async with AsyncSession(integration_engine, expire_on_commit=False) as session:
         session.add(user)
         await session.commit()
-    for module in (verify_email, reset_password_confirm):
-        monkeypatch.setattr(
-            module, "decode_one_time_token", AsyncMock(return_value=user.email)
-        )
     yield Link(integration_engine, user.id, user.email, cache)
     async with AsyncSession(integration_engine) as session:
         await session.execute(delete(EventLog).where(EventLog.object_id == user.id))
@@ -120,6 +133,43 @@ async def test_a_link_is_refused_once_its_account_is_blocked_or_gone(
     assert await link.events() == []
     assert await link.redis.get(failures) == "5"
     assert await link.redis.zrange(sessions, 0, -1) == ["session"]
+
+
+async def test_two_parallel_verifications_verify_once(
+    link: Link, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both read a live link and a right password; the one that waited for the
+    row finds the account verified."""
+    token = await link.token("verify")
+    paused = pause(monkeypatch, verify_email, "password_still_matches", after=True)
+    first = asyncio.create_task(link.verify(token))
+    await asyncio.wait_for(paused.reached.wait(), WAIT_SECONDS)
+    second = asyncio.create_task(link.verify(token))
+    await wait_for_lock_wait(link.engine, "users")
+    paused.release.set()
+
+    assert (await first).success
+    assert (await second).success
+    assert [event.event_type for event in await link.events()] == [
+        "user.email_verified"
+    ]
+    assert not (await link.verify(token)).success
+
+
+async def test_no_transaction_is_open_while_a_verification_hashes(
+    link: Link, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a real session shows a lookup that left its transaction open."""
+    token = await link.token("verify")
+    paused = pause(monkeypatch, verify_email, "verify_password", after=False)
+    idle_before = link.engine.pool.checkedout()  # type: ignore[attr-defined]
+    task = asyncio.create_task(link.verify(token))
+    await asyncio.wait_for(paused.reached.wait(), WAIT_SECONDS)
+    held = link.engine.pool.checkedout() - idle_before  # type: ignore[attr-defined]
+    paused.release.set()
+
+    assert (await task).success
+    assert held == 0
 
 
 async def test_a_recorded_reuse_is_committed_on_a_session_of_its_own(

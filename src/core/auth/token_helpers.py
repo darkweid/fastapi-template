@@ -11,11 +11,10 @@ from redis.asyncio import Redis
 
 from loggers import get_logger
 from src.core.auth.errors import RefreshTokenReuseError
-from src.core.auth.jwt_payload_schema import JWTPayload
+from src.core.auth.realm import AuthRealm
 from src.core.auth.redis_keys import AuthRedisKeyBuilder
 from src.core.auth.redis_scripts import ROTATE_REFRESH_TOKEN_SCRIPT
 from src.core.errors.exceptions import UnauthorizedException
-from src.main.config import config
 
 logger = get_logger(__name__)
 
@@ -31,8 +30,8 @@ async def invalidate_all_sessions(
     keyspace SCAN, whose cost grows with the whole database rather than with
     this subject's sessions.
 
-    used:* markers are deliberately left to their TTL: the refresh keys are
-    gone after the wipe, so a replayed rotated-out token cannot rotate anyway.
+    used:* markers are left to their TTL of a grace window: with the refresh
+    keys gone, a replayed rotated-out token cannot rotate anyway.
     """
     index_key = keys.sessions(subject_id)
     # The shared client decodes responses, so members arrive as str; the cast
@@ -82,28 +81,6 @@ async def invalidate_session(
         pipe.zrem(keys.sessions(subject_id), session_id)
         deleted, _ = await pipe.execute()
     return bool(deleted)
-
-
-async def validate_token_structure(
-    payload: JWTPayload, redis_client: Redis, *, keys: AuthRedisKeyBuilder
-) -> tuple[str, str, str]:
-    """
-    Read the (subject, session, jti) triple a rotation needs.
-
-    A payload that names a subject but is missing a session or a jti is not a
-    token this system ever minted, so it costs that subject every session
-    before the generic 401 - the shape can only come from tampering.
-    """
-    subject_id = payload.get("sub")
-    session_id = payload.get("session_id")
-    jti = payload.get("jti")
-
-    if not subject_id or not session_id or not jti:
-        if subject_id:
-            await invalidate_all_sessions(subject_id, redis_client, keys=keys)
-        raise UnauthorizedException("Invalid token structure")
-
-    return subject_id, session_id, jti
 
 
 class SessionPair(NamedTuple):
@@ -156,12 +133,12 @@ def parse_used_marker(value: str) -> UsedMarker | None:
 
 
 async def is_replay_of_live_pair(
-    used_marker: str,
     subject_id: str,
-    session_id: str,
+    jti: str,
+    live_refresh_jti: str,
     redis_client: Redis,
     *,
-    keys: AuthRedisKeyBuilder,
+    realm: AuthRealm,
 ) -> bool:
     """Whether a rotated-out refresh token may still be answered with its pair.
 
@@ -169,19 +146,18 @@ async def is_replay_of_live_pair(
     out is still the session's live one: the client never received that pair.
     The rotation script applies the same rule atomically; this read is a
     pre-check, so a token that fails it is refused before any rotation runs.
+    `live_refresh_jti` is read before this call: a rotation writes both keys at
+    once, so in the other order one landing in between looks like a reuse.
     """
-    grace = config.jwt.REFRESH_TOKEN_REUSE_GRACE_SECONDS
-    marker = parse_used_marker(used_marker)
-    if grace <= 0 or marker is None:
+    stored = cast(str | None, await redis_client.get(realm.keys.used(subject_id, jti)))
+    marker = parse_used_marker(stored) if stored is not None else None
+    if marker is None or marker.successor.refresh_jti != live_refresh_jti:
         return False
 
     # The Redis server clock - the same one the rotation script stamped the
     # marker with, so the comparison needs no clock sync between app instances.
     seconds, _ = await redis_client.time()
-    if int(seconds) - marker.rotated_at > grace:
-        return False
-    live_refresh_jti = await redis_client.get(keys.refresh(subject_id, session_id))
-    return bool(live_refresh_jti == marker.successor.refresh_jti)
+    return int(seconds) - marker.rotated_at <= realm.reuse_grace_seconds()
 
 
 async def execute_token_rotation(
@@ -190,7 +166,7 @@ async def execute_token_rotation(
     jti: str,
     redis_client: Redis,
     *,
-    keys: AuthRedisKeyBuilder,
+    realm: AuthRealm,
     successor: SessionPair,
 ) -> SessionPair:
     """
@@ -200,25 +176,19 @@ async def execute_token_rotation(
     the session's live pair (the access jti also as the one logout accepts)
     together with its index entry, in the same unit as the check. On 'REPLAY'
     the token was rotated moments ago and its successor refresh token has not
-    been rotated yet, so the
-    answer is that earlier pair: the caller signs it again and nothing changes
-    in Redis.
+    been rotated yet, so the answer is that earlier pair: the caller signs it
+    again and nothing changes in Redis.
 
-    Every other verdict ends the token's session - only that one: a stolen
-    refresh token reaches no other session of the subject, and ending them all
-    would let anyone holding an old token sign the subject out everywhere.
-    All of them raise 401 under one error code. A detected reuse is
-    RefreshTokenReuseError, raised only by the call that ended the session: a
-    logout or a concurrent detection that got there first is not a new reuse.
+    Every other verdict raises 401 under one error code. 'INVALID' means the
+    session has ended. A token its live session has rotated out is a reuse and
+    ends that session - only that one: a stolen refresh token reaches no other
+    session of the subject, and ending them all would let anyone holding an old
+    token sign the subject out everywhere. It raises RefreshTokenReuseError only
+    in the call that ended the session: a logout or a concurrent detection that
+    got there first is not a new reuse.
     """
 
-    refresh_ttl_seconds = config.jwt.REFRESH_TOKEN_EXPIRE_MINUTES * 60
-    # The used marker lives exactly as long as a refresh token can: shorter and
-    # a late replay of a stolen token is no longer recognised as reuse - it
-    # reads INVALID, which says nothing about theft - longer buys nothing.
-    # There is no separate knob because no other value is correct.
-    used_ttl_seconds = refresh_ttl_seconds
-
+    keys = realm.keys
     result: str | list[str] = await cast(
         Awaitable[str | list[str]],
         redis_client.eval(
@@ -230,13 +200,12 @@ async def execute_token_rotation(
             keys.sessions(subject_id),
             keys.latest_access(subject_id, session_id),
             jti,
-            str(used_ttl_seconds),
-            str(config.jwt.REFRESH_TOKEN_REUSE_GRACE_SECONDS),
+            str(realm.reuse_grace_seconds()),
             session_id,
             successor.refresh_jti,
-            str(refresh_ttl_seconds),
+            str(realm.refresh_ttl_minutes() * 60),
             successor.access_jti,
-            str(config.jwt.ACCESS_TOKEN_EXPIRE_MINUTES * 60),
+            str(realm.access_ttl_minutes() * 60),
             str(successor.refresh_expires_at),
             str(successor.access_expires_at),
             str(successor.issued_at),
@@ -245,6 +214,8 @@ async def execute_token_rotation(
 
     if result == "OK":
         return successor
+    if result == "INVALID":
+        raise UnauthorizedException("Token invalidated or expired")
 
     if isinstance(result, list) and len(result) == 2 and result[0] == "REPLAY":
         marker = parse_used_marker(result[1])
@@ -267,7 +238,7 @@ async def execute_token_rotation(
     # means the script, the client or whatever sits between them is not what
     # this function thinks it is, and rotation is the one place where guessing
     # "probably fine" hands out a session against a token nothing verified.
-    if result != "REUSED" and result != "INVALID":
+    if result != "REUSED":
         logger.error(
             "[RotateRefreshToken] Unrecognised rotation verdict %r; "
             "treating it as a reuse and ending the session",
@@ -275,7 +246,7 @@ async def execute_token_rotation(
         )
 
     ended = await invalidate_session(subject_id, session_id, redis_client, keys=keys)
-    if result == "INVALID" or not ended:
+    if not ended:
         raise UnauthorizedException("Token invalidated or expired")
     raise RefreshTokenReuseError(
         REUSE_DETECTED_MESSAGE, subject_id=subject_id, session_id=session_id

@@ -49,7 +49,10 @@ def test_a_code_is_prefixed_with_the_module_that_declares_it() -> None:
 def test_every_declared_code_is_written_somewhere() -> None:
     """A code nothing records is a row the log will never hold."""
     sources = "\n".join(
-        path.read_text() for path in SRC_ROOT.rglob("*.py") if path.name != "events.py"
+        path.read_text()
+        for root in (SRC_ROOT, SRC_ROOT.parent / "scripts")
+        for path in root.rglob("*.py")
+        if path.name != "events.py"
     )
 
     for event in _catalog():

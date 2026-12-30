@@ -76,7 +76,7 @@ async def on_worker_shutdown(_: TaskiqState) -> None:
     async with AsyncExitStack() as stack:
         stack.push_async_callback(close_marker_redis_client)
         stack.push_async_callback(close_tasks_redis_client)
-        # SmartRetryMiddleware writes retries through this source's own pool;
+        # RetryMiddleware writes retries through this source's own pool;
         # the scheduler closes it through its sources, the worker here.
         if retry_schedule_source is not None:
             stack.push_async_callback(retry_schedule_source.shutdown)

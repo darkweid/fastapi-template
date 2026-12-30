@@ -22,7 +22,7 @@ class User(Base, UUID7IDMixin, TimestampMixin, SoftDeleteMixin):
         ),
         Index(
             "uq_users_username_not_deleted",
-            "username",
+            text("lower(username)"),
             unique=True,
             postgresql_where=text("is_deleted = false"),
         ),

@@ -45,6 +45,55 @@ async def test_a_wrong_value_consumes_nothing(redis_backend: Redis) -> None:
     await REGISTRY.consume(VERIFICATION_PURPOSE, identifier, value, redis_backend)
 
 
+async def test_a_match_deletes_the_second_key_with_the_challenge(
+    redis_backend: Redis,
+) -> None:
+    """Deleted by a call of its own, the key would survive a failure in between."""
+    identifier, value = await _issued(redis_backend)
+    beside = f"beside:{identifier}"
+    await redis_backend.zadd(beside, {"owner": 1})
+
+    await REGISTRY.consume(
+        VERIFICATION_PURPOSE, identifier, value, redis_backend, also_delete=beside
+    )
+
+    key = USER_AUTH_REALM.keys.one_time(VERIFICATION_PURPOSE, identifier)
+    assert await redis_backend.exists(key, beside) == 0
+
+
+async def test_a_mismatch_deletes_neither_key(redis_backend: Redis) -> None:
+    """A stale link must not reset what is counted against the address."""
+    identifier, _ = await _issued(redis_backend)
+    beside = f"beside:{identifier}"
+    await redis_backend.zadd(beside, {"owner": 1})
+
+    with pytest.raises(UnauthorizedException):
+        await REGISTRY.consume(
+            VERIFICATION_PURPOSE, identifier, "stale", redis_backend, also_delete=beside
+        )
+
+    key = USER_AUTH_REALM.keys.one_time(VERIFICATION_PURPOSE, identifier)
+    assert await redis_backend.exists(key, beside) == 2
+
+
+async def test_a_second_key_that_does_not_exist_changes_nothing(
+    redis_backend: Redis,
+) -> None:
+    """The count may have expired before its link."""
+    identifier, value = await _issued(redis_backend)
+
+    await REGISTRY.consume(
+        VERIFICATION_PURPOSE,
+        identifier,
+        value,
+        redis_backend,
+        also_delete=f"beside:{identifier}",
+    )
+
+    key = USER_AUTH_REALM.keys.one_time(VERIFICATION_PURPOSE, identifier)
+    assert await redis_backend.exists(key) == 0
+
+
 async def test_issuing_again_retires_the_previous_value(redis_backend: Redis) -> None:
     """Only the newest link a user received may work."""
     identifier, first = await _issued(redis_backend)
@@ -132,3 +181,22 @@ async def test_retiring_ends_only_the_named_challenge(redis_backend: Redis) -> N
 
     await REGISTRY.retire(VERIFICATION_PURPOSE, identifier, value, redis_backend)
     assert await redis_backend.exists(key) == 0
+
+
+async def test_only_the_live_value_is_live_and_asking_spends_nothing(
+    redis_backend: Redis,
+) -> None:
+    """A mistyped password beside a valid link must leave the link usable."""
+    identifier, value = await _issued(redis_backend)
+
+    assert await REGISTRY.is_live(
+        VERIFICATION_PURPOSE, identifier, value, redis_backend
+    )
+    assert not await REGISTRY.is_live(
+        VERIFICATION_PURPOSE, identifier, "stale", redis_backend
+    )
+
+    await REGISTRY.consume(VERIFICATION_PURPOSE, identifier, value, redis_backend)
+    assert not await REGISTRY.is_live(
+        VERIFICATION_PURPOSE, identifier, value, redis_backend
+    )

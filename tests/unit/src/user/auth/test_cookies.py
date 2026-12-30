@@ -29,6 +29,9 @@ REFRESH_COOKIE_PATH = USER_AUTH_REALM.refresh_cookie_path
 STAFF_REALM = AuthRealm(
     name="staff",
     session_secret=lambda: "staff-secret-not-real-value-32-chars",
+    access_ttl_minutes=lambda: 5,
+    refresh_ttl_minutes=lambda: 60,
+    reuse_grace_seconds=lambda: 30,
     refresh_cookie_path="/v1/staff/auth/login/refresh",
 )
 
@@ -38,7 +41,6 @@ def responder() -> TokenCookieResponder:
     return TokenCookieResponder(
         realm=USER_AUTH_REALM,
         cookie_config=CookieConfig(CSRF_SECRET_KEY=SECRET),
-        refresh_token_expire_minutes=60,
     )
 
 
@@ -64,7 +66,6 @@ def test_cookie_names_are_derived_from_the_realm_name() -> None:
     responder = TokenCookieResponder(
         realm=STAFF_REALM,
         cookie_config=config.cookie,
-        refresh_token_expire_minutes=60,
     )
     response = Response()
 

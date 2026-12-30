@@ -195,7 +195,14 @@ changing either later signs every session out and voids every emailed link.
   reset links are built from it, never from the request host. `check_env.py`
   refuses a localhost value in a deploy.
 - `EMAIL_VERIFY_PATH`, `PASSWORD_RESET_PATH` — the frontend routes those links
-  point at.
+  point at. Each page asks for a password: the one chosen at registration, or the
+  new one.
+- `EMAIL_FROM_ADDRESS` — the sender of every mail. Blank means `EMAIL_USER`; set
+  it when the SMTP login is not an address (SendGrid, Amazon SES).
+  `check_env.py` refuses a deploy whose sender is not an address.
+- `EMAIL_LOGO_URL` — the logo above every mail, as an absolute URL a mail client
+  can load. Blank sends mail without a logo. The team and service names are in
+  `src/core/email_service/templates/base.html`.
 - `CORS_ALLOWED_ORIGINS` — JSON list.
 - `COOKIE_DOMAIN`, `COOKIE_SAMESITE`, `COOKIE_SECURE` — see the README
   *Auth Cookie & CSRF Configuration* section for the cross-origin SPA case.
@@ -211,7 +218,9 @@ changing either later signs every session out and voids every emailed link.
 - `DEBUG=false`, `TESTING=false`, `VALIDATE_CERTS=true`, `COOKIE_SECURE=true`
   outside local development; `check_env.py` hard-blocks the other way round in a
   deploy. It also refuses `EMAIL_USE_TLS` and `EMAIL_STARTTLS` both true or both
-  false, and `S3_VERIFY_SSL=false` while S3 is enabled.
+  false, `S3_VERIFY_SSL=false` while S3 is enabled, a `*_TOKEN_EXPIRE_MINUTES`
+  that is not a positive whole number, and an
+  `ACCESS_TOKEN_EXPIRE_MINUTES` above `REFRESH_TOKEN_EXPIRE_MINUTES`.
 - `S3_ENABLED` is `false` by default. Turn it on and fill `S3_BUCKET_NAME`,
   `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_REGION_NAME` only if the
   project stores files; while it is off those credentials stay dormant and the
