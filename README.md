@@ -74,8 +74,8 @@ Docker; Python on your machine is for the tests and the hooks.
    ```
 
    Open http://localhost:8000/docs. The browser asks for `DOCS_USERNAME` and
-   `DOCS_PASSWORD` from `.env`; `DEBUG=true` there opens the page without them. Sign in with
-   `POST /v1/users/auth/login`.
+   `DOCS_PASSWORD` from `.env`; to open the page without them, set
+   `DEBUG=true` there and run `make run-dev` again. Sign in with `POST /v1/users/auth/login`.
 
 5. Add your first module: [new-module.md](docs/readme/new-module.md) copies the sample
    `src/note`, wires the copy in, and deletes the sample when you no longer need it.
@@ -93,7 +93,7 @@ and the first deploy.
 - Mails link to two pages of your front end, which call the API with the token.
   [What the pages do](docs/readme/client-contract.md#pages-the-mails-link-to)
 - A JSON body is at most 1 MiB. Rate limits answer 429 with `retry_after`; sign-in allows 5
-  attempts a minute per address. [Limits](docs/readme/security.md#rate-limiting)
+  attempts a minute per IP address. [Limits](docs/readme/security.md#rate-limiting)
 
 ## Daily commands
 

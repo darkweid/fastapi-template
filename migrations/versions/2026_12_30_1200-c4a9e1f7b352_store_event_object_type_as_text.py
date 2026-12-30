@@ -32,6 +32,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Fails on a row of any other type: delete those rows first, or add their types here.
     op.execute("CREATE TYPE objecttype AS ENUM ('USER', 'NOTE')")
     op.alter_column(
         "event_logs",

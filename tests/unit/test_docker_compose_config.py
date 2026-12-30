@@ -538,3 +538,5 @@ def test_dev_containers_that_mount_the_sources_run_as_their_owner() -> None:
 
     assert mounted == {"app", "worker", "scheduler"}
     assert {services[name].get("user") for name in mounted} == {"${DEV_USER:-appuser}"}
+    makefile = (PROJECT_ROOT / "Makefile").read_text(encoding="utf-8")
+    assert "\n\tDEV_USER=$(DEV_USER) $(DOCKER_COMPOSE_DEV) up " in makefile

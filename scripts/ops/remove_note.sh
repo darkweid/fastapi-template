@@ -10,8 +10,9 @@ if [ ! -d src/note ]; then
   exit 1
 fi
 
-rm -r src/note tests/unit/src/note tests/integration/src/note
-rm tests/factories/note_factory.py
+# A fork may have deleted a part of it by hand; stopping here would leave the rest wired.
+rm -rf src/note tests/unit/src/note tests/integration/src/note
+rm -f tests/factories/note_factory.py
 
 # perl, not sed: `sed -i` takes different arguments on macOS and Linux.
 perl -ni -e 'print unless /\bnote_routers\b/' src/main/presentation.py

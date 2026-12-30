@@ -20,7 +20,9 @@ Every error, from the application and from nginx alike, has one flat shape:
   [flood limits](security.md#nginx-hardening).
 - 413 `payload_too_large`: a request body is at most 1 MiB, a file upload 20 MiB by default
   (`S3_MAX_UPLOAD_SIZE_BYTES`).
-- 408: a body has to arrive in full within 10 seconds, an upload within 60.
+- A body that stalls for 60 seconds gets no answer: Nginx closes the connection. A client
+  that reaches the application directly gets 408 instead, when the body has not arrived in
+  full within 10 seconds, or an upload within 60.
 - 503 `service_unavailable`: with a `Retry-After` header the server is out of room for
   request bodies; send the request again after that many seconds.
 - 401 `token_expired` from the refresh endpoint means the session is over: send the user
