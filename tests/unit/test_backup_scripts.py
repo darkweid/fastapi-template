@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import pytest
 import yaml
@@ -76,6 +76,8 @@ def _repository(
 
 
 CLEAN = _repository(False)
+# Timeline 9 against 10: compared as decimal text, 9 is the higher.
+OLD_BOX_NEWEST = _repository(False, False, False, timelines=(9, 10, 9))
 READ_INFO = (
     "--stanza=main --output=json --log-level-console=off --log-level-stderr=warn info"
 )
@@ -360,6 +362,13 @@ def test_a_retried_backup_closes_a_gap_of_the_failed_attempt(
     assert not retrying.gap_open()
 
 
+def test_an_old_box_learns_that_its_backup_is_foreign(sandbox: Sandbox) -> None:
+    result = sandbox.run("run-backup", "diff", STUB_INFO=OLD_BOX_NEWEST)
+    assert result.returncode == 1
+    assert "an old box" in result.stderr
+    assert sandbox.pings()[-1] == f"{BACKUP_URL}/fail"
+
+
 def test_check_archive_pings_fail_when_check_fails(sandbox: Sandbox) -> None:
     result = sandbox.run("check-archive", STUB_FAIL_ON="check")
     assert result.returncode == 1
@@ -409,6 +418,37 @@ def test_a_gap_over_a_damaged_database_takes_no_differential(sandbox: Sandbox) -
     assert sandbox.run("run-backup", "full").returncode == 0
     assert sandbox.run("check-archive").returncode == 0
     assert sandbox.pings()[-1] == ARCHIVE_URL
+
+
+def test_an_old_box_that_came_back_is_red(sandbox: Sandbox) -> None:
+    """The restore to latest would start from its backup and fail with the services
+    stopped."""
+    result = sandbox.run("check-archive", STUB_INFO=OLD_BOX_NEWEST)
+    assert result.returncode == 1
+    assert "backup-3" in result.stderr
+    assert "an old box" in result.stderr
+    assert sandbox.pings() == [f"{ARCHIVE_URL}/fail"]
+
+
+@pytest.mark.parametrize(
+    "timelines", [(1, 1), (1, 2), (9, 10)], ids=["same", "restored", "hexadecimal"]
+)
+def test_the_backups_of_one_server_are_not_foreign(
+    sandbox: Sandbox, timelines: tuple[int, ...]
+) -> None:
+    result = sandbox.run(
+        "check-archive", STUB_INFO=_repository(False, False, timelines=timelines)
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_the_timelines_of_the_previous_major_do_not_count(sandbox: Sandbox) -> None:
+    """The cluster of the new major starts again from timeline 1."""
+    [stanza] = json.loads(_repository(False, False, current=2, timelines=(3, 1)))
+    stanza["backup"][1]["database"] = {"id": 2}
+    result = sandbox.run("check-archive", STUB_INFO=json.dumps([stanza]))
+    assert result.returncode == 0, result.stderr
+    assert _problem(stanza) is None
 
 
 def test_new_drops_open_a_gap_and_start_a_differential(sandbox: Sandbox) -> None:
@@ -883,6 +923,7 @@ done
 case " $* " in
   *" ps -q "*) echo container-id ;;
   *" --output=json info "*) echo "$STUB_INFO" ;;
+  *" printenv PG_MAJOR "*) echo 19 ;;
   *" repo-ls "*) echo '{}' ;;
   *pg_is_in_recovery*) echo f ;;
   *pg_last_wal_replay_lsn*) echo "$STUB_REPLAY" ;;
@@ -1103,12 +1144,45 @@ def test_a_named_backup_is_the_one_restored(tmp_path: Path) -> None:
     assert restore.has("--set=backup-2 --no-checksum-page-error")
 
 
+@pytest.mark.parametrize(
+    "info, env",
+    [
+        pytest.param(
+            _repository(False, current=2),
+            {"RESTORE_BACKUP": "backup-1"},
+            id="previous-major",
+        ),
+        pytest.param(OLD_BOX_NEWEST, {}, id="old-box"),
+    ],
+)
+def test_a_backup_this_server_cannot_start_from_stops_nothing(
+    tmp_path: Path, info: str, env: dict[str, str]
+) -> None:
+    restore = _restore(tmp_path, info=info, **env)
+    assert restore.returncode == 1
+    assert "nothing was stopped" in restore.stderr
+    assert not restore.has(" stop ")
+
+
 def test_a_restore_without_a_named_backup_leaves_the_choice_to_pgbackrest(
     tmp_path: Path,
 ) -> None:
     restore = _restore(tmp_path)
     assert not restore.has("--set")
     assert not restore.has("checksum-page-error")
+
+
+def _problem(
+    stanza: dict[str, Any],
+    target: str | None = None,
+    *,
+    label: str = "",
+    timeline: str = "",
+    major: str = MAJOR,
+) -> str | None:
+    return restore_problem(
+        stanza, target, datetime.now(UTC), major=major, label=label, timeline=timeline
+    )
 
 
 def _day(number: float) -> str:
@@ -1134,17 +1208,88 @@ def test_the_backup_a_restore_starts_from_decides(
     damaged: tuple[bool, ...], target: str | None, named: str, problem: str | None
 ) -> None:
     [stanza] = json.loads(_repository(*damaged))
-    found = restore_problem(stanza, target, datetime.now(UTC), named)
+    found = _problem(stanza, target, label=named)
     assert (problem in found) if problem and found else found == problem
 
 
 def test_a_backup_of_the_previous_major_is_not_restored() -> None:
-    """The stanza stays healthy after its upgrade, and the new server would find the
-    old data only once the old server is stopped."""
+    """The stanza stays healthy after its upgrade, and a named backup would be written
+    over the data of the new major. The old version still restores it."""
     [stanza] = json.loads(_repository(False, database=1, current=2))
-    now = datetime.now(UTC)
-    assert "major version" in (restore_problem(stanza, None, now) or "")
-    assert restore_problem(stanza, None, now, "backup-1") is None
+    for label in ("", "backup-1"):
+        assert "is of PostgreSQL 18" in (_problem(stanza, label=label) or "")
+    assert _problem(stanza, label="backup-1", major="18") is None
+    assert _problem(stanza, _day(1.5), label="backup-1", major="18") is None
+
+
+def test_a_backup_of_a_replaced_cluster_has_to_be_named() -> None:
+    [stanza] = json.loads(_repository(False, current=2, versions=(MAJOR, MAJOR)))
+    assert "before the last stanza-upgrade" in (_problem(stanza) or "")
+    assert _problem(stanza, label="backup-1") is None
+
+
+def test_the_clean_backup_named_is_the_newest_of_the_same_cluster() -> None:
+    """An older one replays more WAL; one of another cluster cannot be replayed at all."""
+    [stanza] = json.loads(_repository(False, False, False, True, current=2))
+    for number in (0, 1, 3):
+        stanza["backup"][number]["database"] = {"id": 2}
+    assert "backup=backup-2," in (_problem(stanza) or "")
+
+
+@pytest.mark.parametrize(
+    "timelines, damaged, target, env, problem",
+    [
+        pytest.param((1, 2, 1), (), None, {}, "backup=backup-2,", id="old-box"),
+        pytest.param(
+            (1, 2, 1), (2,), None, {}, "backup=backup-1,", id="own-newest-is-damaged"
+        ),
+        pytest.param(
+            (1, 2, 1, 1), (), None, {}, "backup=backup-2,", id="old-box-twice"
+        ),
+        pytest.param(
+            (1, 2, 1, 2), (4,), None, {}, "backup=backup-2,", id="damaged-after-old-box"
+        ),
+        pytest.param((1, 2, 1), (), 3.5, {}, "an old box", id="target-after-it"),
+        pytest.param((1, 2, 1), (), 2.5, {}, None, id="target-before-it"),
+        pytest.param((1, 2), (), 1.5, {}, None, id="target-before-the-restore"),
+        pytest.param((1, 1, 2), (), None, {}, None, id="restored-to-an-earlier-time"),
+        pytest.param(
+            (1, 2), (), None, {"label": "backup-1"}, None, id="label-before-the-restore"
+        ),
+        pytest.param(
+            (1, 2, 1), (), None, {"label": "backup-2"}, None, id="label-of-this-box"
+        ),
+        # Its end lies past the fork, so the newest timeline cannot be replayed onto it.
+        pytest.param(
+            (1, 2, 1), (), None, {"label": "backup-3"}, "timeline=1", id="its-label"
+        ),
+        pytest.param(
+            (1, 2, 1),
+            (),
+            None,
+            {"label": "backup-3", "timeline": "1"},
+            None,
+            id="its-label-and-timeline",
+        ),
+        pytest.param((1, 2, 1), (), 3.5, {"timeline": "1"}, None, id="its-timeline"),
+        pytest.param(
+            (1, 2, 1), (), None, {"timeline": "2"}, "an old box", id="own-timeline"
+        ),
+        pytest.param((9, 10), (), None, {}, None, id="hexadecimal"),
+        pytest.param((9, 10, 9), (), None, {}, "timeline 9", id="hexadecimal-old-box"),
+    ],
+)
+def test_a_backup_of_an_old_box_is_not_restored(
+    timelines: tuple[int, ...],
+    damaged: tuple[int, ...],
+    target: float | None,
+    env: dict[str, str],
+    problem: str | None,
+) -> None:
+    flags = [number in damaged for number in range(1, len(timelines) + 1)]
+    [stanza] = json.loads(_repository(*flags, timelines=timelines))
+    found = _problem(stanza, _day(target) if target else None, **env)
+    assert (problem in found) if problem and found else found == problem
 
 
 def test_the_size_is_that_of_the_backup_restored() -> None:
@@ -1346,9 +1491,8 @@ def test_info_reads_the_short_offset_pgbackrest_takes() -> None:
 
 def test_a_target_after_the_oldest_backup_is_accepted() -> None:
     stanza = json.loads(HEALTHY_INFO)[0]
-    now = datetime(2026, 11, 5, tzinfo=UTC)
-    assert restore_problem(stanza, None, now) is None
-    assert restore_problem(stanza, "2026-10-30 14:03:00+00", now) is None
+    assert _problem(stanza) is None
+    assert _problem(stanza, "2026-10-30 14:03:00+00") is None
 
 
 @pytest.mark.parametrize("command", ["check-restore", "archive-id", "newest-wal"])
@@ -1402,6 +1546,7 @@ case "$1 $2" in
       *repo-ls*) echo '{"00000002.history":{"time":4102444800}}' ;;
       *repo-get*) printf '1\\t0/1\\tbefore 2026-10-30 12:00:00+00\\n' ;;
       *--output=json*) echo "$DRILL_INFO" ;;
+      *"--entrypoint printenv "*) echo 19 ;;
       *" df "*) printf 'Filesystem 1024-blocks Used Available\\nx 1 1 %s\\n' "$FREE_KIB" ;;
     esac
     ;;
@@ -1610,6 +1755,27 @@ def test_the_drill_proves_the_backup_named(tmp_path: Path) -> None:
     assert "-e RESTORE_BACKUP=backup-1 " in drill
     inner = VERIFY_SCRIPTS[1].read_text()
     assert '"--set=$RESTORE_BACKUP" --no-checksum-page-error' in inner
+
+
+@pytest.mark.parametrize(
+    "info, args",
+    [
+        (_repository(False, current=2), ("--backup", "backup-1")),
+        (OLD_BOX_NEWEST, ()),
+    ],
+    ids=["previous-major", "old-box"],
+)
+def test_the_drill_refuses_a_backup_this_server_cannot_start_from(
+    tmp_path: Path, info: str, args: tuple[str, ...]
+) -> None:
+    result = _drill(tmp_path, *args, info=info)
+    assert result.returncode == 1
+    assert not _drill_container(tmp_path)
+
+
+def test_the_drill_follows_the_timeline_of_an_old_box(tmp_path: Path) -> None:
+    result = _drill(tmp_path, "--timeline", "9", info=OLD_BOX_NEWEST)
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize("fails", [False, True])

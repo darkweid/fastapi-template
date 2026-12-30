@@ -84,9 +84,16 @@ if [ -f "$STATE_DIR/gap-open" ]; then
     heartbeat /fail
     exit 1
 fi
-if [ -z "$newest" ]; then
-    echo "check-archive: no backup of this cluster in the repository: take one with make backup-now type=full" >&2
-    heartbeat /fail
-    exit 1
-fi
+case "$newest" in
+    "")
+        echo "check-archive: no backup of this cluster in the repository: take one with make backup-now type=full" >&2
+        heartbeat /fail
+        exit 1
+        ;;
+    *" foreign")
+        echo "check-archive: the newest backup, ${newest% *}, is from an old box that still writes into this repository: stop it, then make backup-now type=full here (docs/readme/backups.md, Full loss)" >&2
+        heartbeat /fail
+        exit 1
+        ;;
+esac
 heartbeat ""

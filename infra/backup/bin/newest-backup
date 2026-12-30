@@ -1,7 +1,7 @@
 #!/usr/bin/perl
-# Prints "<label> ok" or "<label> damaged" for the newest backup of the running
-# cluster, nothing when it has none. pgBackRest exits 0 over a page whose checksum is
-# wrong and tells only here. Perl because the image has no other JSON parser.
+# Prints "<label> ok", "<label> damaged" or "<label> foreign" for the newest backup of
+# the running cluster, nothing when it has none. pgBackRest exits 0 over a page whose
+# checksum is wrong and tells only here. Perl because the image has no other JSON parser.
 use strict;
 use warnings;
 use JSON::PP qw(decode_json);
@@ -15,4 +15,11 @@ my $stanza = decode_json($info)->[0];
 # After a stanza-upgrade the backups of the previous major version stay in the list.
 my $cluster = $stanza->{db}[-1]{id};
 my @backups = grep { $_->{database}{id} == $cluster } @{ $stanza->{backup} };
-print $backups[-1]{label}, $backups[-1]{error} ? " damaged\n" : " ok\n" if @backups;
+exit unless @backups;
+# A restore opens a timeline above every earlier one, so the backups of one server never
+# step down: a lower timeline is a server from before the restore, still writing here.
+# Eight hexadecimal digits, which sort as text.
+my $newest = $backups[-1];
+my ($highest) = sort { $b cmp $a } map { substr($_->{archive}{stop}, 0, 8) } @backups;
+my $foreign = substr($newest->{archive}{stop}, 0, 8) lt $highest;
+print $newest->{label}, $foreign ? " foreign\n" : $newest->{error} ? " damaged\n" : " ok\n";

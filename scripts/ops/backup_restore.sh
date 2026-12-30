@@ -16,7 +16,8 @@
 #   RESTORE_TIMELINE=N     follow timeline N instead of the newest, which skips the
 #                          refusal of a target past a fork
 #   RESTORE_BACKUP=LABEL   start from this backup instead of the newest before the
-#                          target, which skips the refusal of one with damaged pages
+#                          target, which skips the refusal of one with damaged pages.
+#                          One of an old box also needs RESTORE_TIMELINE
 #   RESTORE_STOP_SERVICES  what writes to the database (the smoke has none of them)
 set -euo pipefail
 
@@ -56,14 +57,15 @@ if ! info="$("${RUN[@]}" pgbackrest --stanza=main --output=json info)"; then
   echo "[restore] cannot read the repository: $info" >&2
   exit 1
 fi
-python3 "$SCRIPTS/backup_info.py" check-restore "$TARGET" "$BACKUP" <<< "$info"
+major="$("${RUN[@]}" printenv PG_MAJOR)"
+python3 "$SCRIPTS/backup_info.py" check-restore "$TARGET" "$BACKUP" "$TIMELINE" "$major" <<< "$info"
 if [ -n "$TARGET" ] && [ -z "$TIMELINE" ]; then
   "$SCRIPTS/backup_check_fork.sh" "$TARGET" "$info" "${RUN[@]}" pgbackrest
 fi
 # A target with a commit after it ahead of the hole is not affected; any later one stops
 # the server in recovery.
 if [ -z "$TARGET" ] && [ "${RESTORE_ACCEPT_GAP:-}" != 1 ] && "${RUN[@]}" test -e "$PGBACKREST_DIR/state/gap-open"; then
-  echo "[restore] the WAL has a hole no backup has closed: a restore to latest stops before it and older data replaces newer. Close it with make backup-now type=diff, or accept that with RESTORE_ACCEPT_GAP=1" >&2
+  echo "[restore] the WAL has a hole no backup has closed: a restore to latest stops before it and older data replaces newer. Close it with make backup-now type=diff, or accept that with RESTORE_ACCEPT_GAP=1." >&2
   exit 1
 fi
 newest_wal="$(python3 "$SCRIPTS/backup_info.py" newest-wal <<< "$info")"

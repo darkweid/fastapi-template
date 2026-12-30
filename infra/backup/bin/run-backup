@@ -72,6 +72,9 @@ while true; do
             *" damaged")
                 echo "run-backup: backup ${newest% *} holds damaged pages: the database itself is damaged. pgbackrest --stanza=main --set=${newest% *} info names the files after 'error list' (docs/readme/backups.md, Damaged pages)" >&2
                 ;;
+            *" foreign")
+                echo "run-backup: backup ${newest% *} is of a timeline older than the repository holds: an old box still writes into it (docs/readme/backups.md, Full loss)" >&2
+                ;;
             *) echo "run-backup: cannot tell whether the new backup is good" >&2 ;;
         esac
         # Another attempt would copy the same pages.
