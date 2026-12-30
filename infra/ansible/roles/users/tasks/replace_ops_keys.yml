@@ -15,7 +15,7 @@
 
 - name: Look for authorized_keys2
   ansible.builtin.stat:
-    path: /home/ops/.ssh/authorized_keys2
+    path: ~ops/.ssh/authorized_keys2
   register: users_ops_second_file
 
 # For this connection's addresses, so a Match block counts as it will at the next login.
@@ -54,7 +54,7 @@
     # sshd judges the directory as well as the file, in the login below and in every later one.
     - name: Make the key directory belong to ops
       ansible.builtin.file:
-        path: /home/ops/.ssh
+        path: ~ops/.ssh
         state: directory
         owner: ops
         group: ops
@@ -65,7 +65,7 @@
     # path as root, and whatever is there goes first.
     - name: Remove what an interrupted run left
       ansible.builtin.file:
-        path: "/home/ops/{{ users_ops_listed_keys_file }}"
+        path: "~ops/{{ users_ops_listed_keys_file }}"
         state: absent
       vars:
         ansible_become: false
@@ -73,7 +73,7 @@
     - name: Write the listed keys to a file of their own
       ansible.posix.authorized_key:
         user: ops
-        path: "/home/ops/{{ users_ops_listed_keys_file }}"
+        path: "~ops/{{ users_ops_listed_keys_file }}"
         key: "{{ users_ops_authorized_keys | join('\n') }}"
         exclusive: true
       vars:
@@ -120,7 +120,7 @@
           No login with a key in users_ops_authorized_keys alone. The keys on the
           server were not changed, so your current key still works. Check that your key
           is on the list, that the server accepts its type, and that nobody but ops can
-          write to /home/ops (sshd's StrictModes). A key with from= or
+          write to the home directory of ops (sshd's StrictModes). A key with from= or
           command= cannot pass even when the option is right, because this login comes
           through the server itself: run this with another listed key that has neither.
           A jump host in ansible_ssh_common_args must be written -o ProxyJump=<host>,
@@ -131,7 +131,7 @@
 
     - name: Make the proven file the authorized_keys of ops
       ansible.builtin.command:
-        argv: [mv, -fT, "/home/ops/{{ users_ops_listed_keys_file }}", /home/ops/.ssh/authorized_keys]
+        argv: [mv, -fT, "~ops/{{ users_ops_listed_keys_file }}", ~ops/.ssh/authorized_keys]
       changed_when: true
       vars:
         ansible_become: false
@@ -139,7 +139,7 @@
   always:
     - name: Remove the file of listed keys
       ansible.builtin.file:
-        path: "/home/ops/{{ users_ops_listed_keys_file }}"
+        path: "~ops/{{ users_ops_listed_keys_file }}"
         state: absent
       vars:
         ansible_become: false

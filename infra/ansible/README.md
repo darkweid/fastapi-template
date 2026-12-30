@@ -166,10 +166,10 @@ be touched.
 
 Three states of the server stop the run too, again with no key of `ops` changed. A
 `~/.ssh` or `authorized_keys` of `ops` or `deploy` that is a symbolic link: put a real
-directory or file with the same keys in its place. A `/home/ops` that
+directory or file with the same keys in its place. A home directory of `ops` that
 others can write to: sshd then ignores the keys in it, so close it with
-`sudo chmod go-w /home/ops`. And an `authorized_keys` with the immutable flag
-(`Operation not permitted`): clear it with `sudo chattr -i /home/ops/.ssh/authorized_keys`.
+`sudo chmod go-w ~ops`. And an `authorized_keys` with the immutable flag
+(`Operation not permitted`): clear it with `sudo chattr -i ~ops/.ssh/authorized_keys`.
 
 That login comes through the server itself, so a key with a `from=` or `command=`
 option never passes it, even when the option is right: run a change of the list with
@@ -203,7 +203,7 @@ key alone often have none, so set one before bootstrap if you want this way in),
 otherwise its rescue system.
 
 If sshd answers but refuses your key, append the public key to
-`/home/ops/.ssh/authorized_keys` (owner `ops`, mode 0600), put the same key in
+`~ops/.ssh/authorized_keys` (owner `ops`, mode 0600), put the same key in
 `users_ops_authorized_keys` and run `make server-provision ENV=production`.
 
 If sshd itself is the problem, remove

@@ -88,7 +88,7 @@ for account in ops deploy; do
     echo "== the .ssh of $account is a link"
     sudo mv "/home/$account/.ssh" "/home/$account/.ssh.ci"
     sudo ln -s .ssh.ci "/home/$account/.ssh"
-    refused_with="/home/$account/.ssh is a symbolic link" refuse ops ops
+    refused_with="~$account/.ssh is a symbolic link" refuse ops ops
     sudo rm "/home/$account/.ssh"
     sudo mv "/home/$account/.ssh.ci" "/home/$account/.ssh"
 done
@@ -166,9 +166,22 @@ ops_login ops || fail "ops cannot log in with a key added back"
 ops_login ops2 || fail "ops lost a key that is still listed"
 if ops_login rsa; then fail "sshd still reads authorized_keys2"; fi
 
+# A shared connection would keep the old home directory, so every task opens its own.
+echo "== a change of the list, with home directories outside /home"
+for account in ops deploy; do
+    sudo mv "/home/$account" "/srv/$account"
+    sudo sed -i "s#:/home/$account:#:/srv/$account:#" /etc/passwd
+done
+common_args="-o ControlPath=none" provision_with ops ops
+ops_login ops || fail "ops cannot log in with the listed key"
+for account in ops deploy; do
+    if sudo test -e "/home/$account"; then fail "the run created /home/$account"; fi
+    sudo mv "/srv/$account" "/home/$account"
+    sudo sed -i "s#:/srv/$account:#:/home/$account:#" /etc/passwd
+done
+
 # The inventory names this machine's key through a template, and may set become itself.
 echo "== a change of the list with the key the inventory names"
-sudo sed -i '/ ci-ops2$/d' /home/ops/.ssh/authorized_keys
 printf '[app_servers:vars]\nansible_become=True\n' > "$keys/become.ini"
 .venv/bin/ansible-playbook -i tests/ci/inventory -i "$keys/become.ini" playbooks/site.yml
 ops_login ops2 || fail "the listed key was not added back"
