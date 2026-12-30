@@ -3,7 +3,7 @@ import re
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import Boolean, DateTime, Integer, String, select
+from sqlalchemy import Boolean, Date, DateTime, Integer, String, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, aliased, mapped_column
@@ -218,6 +218,37 @@ def test_bare_date_from_starts_at_midnight() -> None:
 
     assert "created_at >=" in compiled.string
     assert compiled.params["created_at_1"] == datetime(2026, 9, 24, tzinfo=UTC)
+
+
+class DueModel(SQLAlchemyBase):
+    __tablename__ = "due_models"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    due: Mapped[date | None] = mapped_column(Date)
+
+
+@pytest.mark.parametrize(
+    "bound",
+    [
+        date(2026, 9, 24),
+        datetime(2026, 9, 24, 1),
+        # 01:00 on the 24th in Tashkent.
+        datetime(2026, 9, 23, 20, tzinfo=UTC),
+    ],
+    ids=["date", "naive", "aware"],
+)
+def test_a_date_column_is_compared_with_days(bound: date) -> None:
+    """Bound to an instant, "the 24th" lost or gained a day with the timezone."""
+    query = ListQuery(
+        date_from=bound, date_to=bound, date_field="due", local_timezone=TASHKENT
+    )
+
+    compiled = compile_clauses(query.build_where_clauses(DueModel, ()))
+
+    assert "due >=" in compiled.string
+    assert "due <=" in compiled.string
+    assert list(compiled.params.values()) == [date(2026, 9, 24)] * 2
+    assert not any(isinstance(day, datetime) for day in compiled.params.values())
 
 
 def test_bare_dates_follow_the_local_calendar() -> None:

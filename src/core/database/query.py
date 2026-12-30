@@ -3,7 +3,15 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any, Literal, NamedTuple, cast
 
-from sqlalchemy import SQLColumnExpression, and_, func, inspect, literal_column, or_
+from sqlalchemy import (
+    Date,
+    SQLColumnExpression,
+    and_,
+    func,
+    inspect,
+    literal_column,
+    or_,
+)
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.sql.elements import ColumnElement, UnaryExpression
 from sqlalchemy.sql.expression import ColumnClause
@@ -150,21 +158,28 @@ class ListQuery:
         # which escapes the `FilteringError` handler as a 500, and a naive
         # value bound to a `DateTime(timezone=True)` column is read in the
         # session timezone. A bare `date_to` names a whole day, so it becomes
-        # an exclusive bound at the next midnight.
-        upper_is_exclusive = self.date_to is not None and not isinstance(
-            self.date_to, datetime
+        # an exclusive bound at the next midnight. A `Date` column holds days,
+        # so it is compared with days: the driver cuts a UTC instant to its date,
+        # which is another day in the local calendar.
+        holds_days = isinstance(column.expression.type, Date)
+        upper_is_exclusive = not (
+            holds_days or self.date_to is None or isinstance(self.date_to, datetime)
         )
+        lower: date | None = None
+        upper: date | None = None
         try:
-            lower = (
-                self._to_utc(self.date_from, next_day=False)
-                if self.date_from is not None
-                else None
-            )
-            upper = (
-                self._to_utc(self.date_to, next_day=True)
-                if self.date_to is not None
-                else None
-            )
+            if self.date_from is not None:
+                lower = (
+                    self._to_day(self.date_from)
+                    if holds_days
+                    else self._to_utc(self.date_from, next_day=False)
+                )
+            if self.date_to is not None:
+                upper = (
+                    self._to_day(self.date_to)
+                    if holds_days
+                    else self._to_utc(self.date_to, next_day=True)
+                )
         except OverflowError:
             raise FilteringError(
                 "Date range is outside the supported calendar"
@@ -180,6 +195,14 @@ class ListQuery:
         if upper is not None:
             clauses.append(column < upper if upper_is_exclusive else column <= upper)
         return clauses
+
+    def _to_day(self, bound: date | datetime) -> date:
+        """The day in `local_timezone` a bound falls on."""
+        if not isinstance(bound, datetime):
+            return bound
+        if bound.tzinfo is None:
+            return bound.date()
+        return bound.astimezone(self.local_timezone).date()
 
     def _to_utc(self, bound: date | datetime, *, next_day: bool) -> datetime:
         """The UTC instant a bound stands for.
