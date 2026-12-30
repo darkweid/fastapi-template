@@ -90,7 +90,9 @@ def format_log_message(
         def mask(k: str, v: Any) -> str:
             # Substring: `refresh_token` and `new_password` are secrets too.
             key = k.lower()
-            return "***" if any(part in key for part in sensitive) else repr(v)
+            if any(part in key for part in sensitive):
+                return "***"
+            return repr(reportable(v) if isinstance(v, BaseException) else v)
 
         additional_str = ", ".join(
             f"{k}={mask(k, additional_info[k])}" for k in sorted(additional_info)

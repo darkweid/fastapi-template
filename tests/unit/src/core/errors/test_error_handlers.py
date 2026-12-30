@@ -106,6 +106,18 @@ def test_format_log_message_masks_a_secret_by_part_of_its_name(key: str) -> None
     assert "hunter2" not in message
 
 
+def test_an_error_in_the_additional_info_is_scrubbed() -> None:
+    message = handlers.format_log_message(
+        make_request(),
+        "error",
+        "boom",
+        {"cause": RedisError("SET secret@example.com"), "other": ValueError("kept")},
+    )
+
+    assert "cause=ScrubbedError('RedisError')" in message
+    assert "other=ValueError('kept')" in message
+
+
 def test_format_log_message_does_not_read_inbound_request_id_header() -> None:
     # A client-supplied X-Request-ID header must never be echoed into the
     # log message text; the id used comes from the contextvar via the
