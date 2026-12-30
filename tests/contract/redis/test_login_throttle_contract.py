@@ -36,6 +36,22 @@ async def test_the_window_admits_the_limit_then_answers_the_wait(
     assert await redis_backend.get(key) == str(LIMIT)
 
 
+async def test_a_full_window_admits_nobody_in_its_last_half_second(
+    redis_backend: Redis, email: str
+) -> None:
+    """TTL reads 0 there while the key still exists, and 0 is the admitted answer."""
+    key = USER_AUTH_REALM.keys.login_failures(email)
+    # A stalled runner may outlive the key, and that attempt is rightly admitted.
+    for _ in range(20):
+        await redis_backend.set(key, str(LIMIT), px=450)
+        try:
+            await THROTTLE.take(email, redis_backend)
+        except TooManyRequestsException as refusal:
+            assert refusal.retry_after == 1
+            return
+    pytest.fail("every attempt was admitted")
+
+
 async def test_only_the_first_slot_starts_the_window(
     redis_backend: Redis, email: str
 ) -> None:

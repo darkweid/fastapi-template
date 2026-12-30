@@ -2,6 +2,7 @@ import asyncio
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from src.core.cache.memory_cache import InMemoryCache
 from src.core.errors.exceptions import (
@@ -296,6 +297,27 @@ async def test_an_outage_gives_the_slot_back(
     # The failed commit comes after the sign-in cleared the window.
     expected = None if broken == "commit" else "3"
     assert await fake_redis.get(failures_key) == expected
+
+
+async def test_a_slot_that_cannot_be_returned_hides_no_error(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_session: FakeAsyncSession,
+    fake_redis: InMemoryRedis,
+    cache: InMemoryCache,
+) -> None:
+    """The first failure says what broke, and decides the answer."""
+    uow = build_uow(build_user(), fake_session)
+    monkeypatch.setattr(
+        login_usecase, "verify_password", AsyncMock(side_effect=MemoryError("hasher"))
+    )
+    use_case = LoginUserUseCase(uow, fake_redis, cache)
+    give_back = AsyncMock(side_effect=RedisConnectionError("down"))
+    monkeypatch.setattr(use_case.throttle, "give_back", give_back)
+
+    with pytest.raises(MemoryError, match="hasher"):
+        await use_case.execute(CREDENTIALS)
+
+    give_back.assert_awaited_once()
 
 
 async def test_a_refused_password_keeps_its_slot_when_its_record_fails(

@@ -8,8 +8,11 @@ from src.core.auth.send_throttle import ThrottleSlot
 from src.core.errors.exceptions import InstanceProcessingException
 from src.core.utils.datetime_utils import get_utc_now
 from src.core.utils.security import build_throttle_key
+from src.main.config import config
 from src.user.auth.services.email_notifier import (
     EmailNotifier,
+    get_reset_password_notifier,
+    get_verification_notifier,
     logger as email_notifier_logger,
 )
 from src.user.auth.tasks import (
@@ -146,6 +149,18 @@ async def test_a_busy_address_waits_out_the_lifetime_of_its_link(
     sent = [minute for minute in range(0, 12 * 60, 5) if await sent_at(minute)]
 
     assert sent == [0, 15, 30, 45, 60, 240, 420, 600]
+
+
+async def test_each_notifier_waits_for_the_lifetime_of_its_own_link(
+    fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config.jwt, "VERIFICATION_TOKEN_EXPIRE_MINUTES", 70)
+    monkeypatch.setattr(config.jwt, "RESET_PASSWORD_TOKEN_EXPIRE_MINUTES", 50)
+
+    verification = get_verification_notifier(AsyncMock(), fake_redis)
+    reset = get_reset_password_notifier(AsyncMock(), fake_redis)
+
+    assert (verification.link_ttl_minutes, reset.link_ttl_minutes) == (70, 50)
 
 
 @pytest.mark.asyncio
