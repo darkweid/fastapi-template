@@ -13,7 +13,7 @@ from src.core.limiter import (
     http_default_callback,
 )
 from src.core.limiter.fallback import InMemoryWindows
-from src.core.redis.degradation import RedisDegradationReporter
+from src.core.redis.degradation import RedisDegradationReporter, name_redis_problem
 
 logger = get_logger(__name__)
 
@@ -112,7 +112,8 @@ class RateLimiter:
         self, key: str, redis_error: redisExc.RedisError
     ) -> int:
         logger.error(
-            "[RateLimiter] Redis unavailable: %s. Using in-memory fallback limiter.",
+            "[RateLimiter] %s: %s. Using in-memory fallback limiter.",
+            name_redis_problem(redis_error),
             describe_error(redis_error),
         )
         self._degradation_reporter.report_degraded(redis_error)
@@ -125,7 +126,7 @@ class RateLimiter:
             )
         except Exception as error:
             logger.error(
-                "[RateLimiter] Redis unavailable and in-memory fallback failed. Allowing request as a security-significant incident.",
+                "[RateLimiter] In-memory fallback failed. Allowing request as a security-significant incident.",
                 exc_info=scrub(error),
             )
             return 0

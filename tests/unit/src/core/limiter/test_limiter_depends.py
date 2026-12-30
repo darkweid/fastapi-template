@@ -424,7 +424,7 @@ async def test_a_limiter_logs_no_key(
         await refusing(request, Response())
 
     assert "Limit exceeded on" in caplog.text
-    assert "Redis unavailable: ConnectionError" in caplog.text
+    assert "Redis is degraded: ConnectionError" in caplog.text
     assert "security-significant incident" in caplog.text
     assert "secret@example.com" not in caplog.text
     [refusal] = [r for r in caplog.records if "Limit exceeded" in r.getMessage()]
@@ -466,3 +466,24 @@ async def test_two_limits_on_one_route_count_apart(
     callback.assert_not_awaited()
     if not redis_down:
         assert len(set(fake_redis.evalsha_keys)) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_full_pool_is_not_logged_as_a_broken_redis(
+    limiter_state: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """It needs more connections or fewer callers, and Redis itself is healthy."""
+    limiter = RateLimiter(times=1, seconds=1)
+    monkeypatch.setattr(
+        limiter,
+        "_eval_redis_limit",
+        AsyncMock(side_effect=redis_exc.MaxConnectionsError),
+    )
+
+    with capture_logger(caplog, limiter_depends.logger):
+        assert await limiter._check_limit("key") == 0
+
+    assert "Redis connection pool is full: MaxConnectionsError" in caplog.text
+    assert "unavailable" not in caplog.text
