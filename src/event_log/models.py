@@ -8,7 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from src.core.database.base import Base
 from src.core.database.mixins import UUID7IDMixin
-from src.event_log.enums import ActorType, ObjectType
+from src.event_log.enums import ActorType
 
 
 class EventLog(Base, UUID7IDMixin):
@@ -37,13 +37,11 @@ class EventLog(Base, UUID7IDMixin):
 
     actor_type: Mapped[ActorType] = mapped_column(SQLEnum(ActorType))
     actor_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
-    object_type: Mapped[ObjectType | None] = mapped_column(
-        SQLEnum(ObjectType), nullable=True
-    )
+    # `object_type` and `event_type` are strings: both gain members with every
+    # feature, and a database enum would turn each into a migration. The values come
+    # from `DomainEvent` subclasses, never from a request.
+    object_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     object_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
-    # A string, not an enum: the catalog gains members with every feature, and
-    # a database enum would turn each of them into a migration. The value never
-    # comes from a request - only from a `DomainEvent` subclass.
     event_type: Mapped[str] = mapped_column(String(64))
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
     ip_address: Mapped[str | None] = mapped_column(INET, nullable=True)

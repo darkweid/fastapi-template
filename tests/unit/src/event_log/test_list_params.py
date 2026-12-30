@@ -36,7 +36,7 @@ def test_only_the_filters_a_caller_set_reach_the_repository() -> None:
 def test_the_date_range_travels_in_the_list_query_not_the_filters() -> None:
     """`created_at` is a range, and an exact filter on it matches one instant."""
     date_from = get_utc_now() - timedelta(days=7)
-    params = EventLogListParams(date_from=date_from, object_type=ObjectType.NOTE)
+    params = EventLogListParams(date_from=date_from, object_type=ObjectType.USER)
 
     query = params.to_list_query()
 
@@ -55,3 +55,10 @@ def test_a_nul_in_the_event_type_is_refused() -> None:
     """Bound into the query it fails in the driver, and the list answers 500."""
     with pytest.raises(ValidationError):
         EventLogListParams(event_type="note\x00")
+
+
+def test_an_unknown_object_type_is_refused() -> None:
+    """The column takes any string, so a misspelled filter would read as "no such
+    events"."""
+    with pytest.raises(ValidationError):
+        EventLogListParams(object_type="usr")

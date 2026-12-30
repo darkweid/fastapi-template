@@ -34,6 +34,7 @@ from tests.factories.token_factory import (
 from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
+from tests.fakes.users import FakeUsersRepository
 
 OLD = "CurrentPass1!"
 NEW = "StrongPass1!"
@@ -51,11 +52,9 @@ class Scene:
         self.flow = flow
         self.user = build_user(password=OLD, is_verified=flow != "verify")
         self.key = user_cache_keys.summary(self.user.id)
-        users = AsyncMock()
-        users.get_single.return_value = self.user
-        users.update.return_value = self.user
         self.uow = FakeUnitOfWork(
-            session=FakeAsyncSession(), repositories={"users": users}
+            session=FakeAsyncSession(),
+            repositories={"users": FakeUsersRepository(self.user)},
         )
 
     async def prepare(self) -> Callable[[], Awaitable[object]]:

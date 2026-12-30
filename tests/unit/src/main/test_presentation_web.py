@@ -61,6 +61,24 @@ def test_get_application_orders_the_middlewares() -> None:
     ]
 
 
+@pytest.mark.parametrize("trusted", [True, False])
+def test_forwarded_headers_are_read_from_the_configured_proxies_alone(
+    trusted: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no hop trusted every client has the proxy's address and shares one rate
+    limit; with a wrong one trusted a client picks its own."""
+    monkeypatch.setattr(config.app, "TRUST_PROXY_HEADERS", trusted)
+    monkeypatch.setattr(config.app, "TRUST_PROXY_HOSTS", ["10.9.8.7"])
+
+    hosts = [
+        middleware.kwargs["trusted_hosts"]
+        for middleware in get_application().user_middleware
+        if middleware.cls is TrustedProxyHeadersMiddleware
+    ]
+
+    assert hosts == ([["10.9.8.7"]] if trusted else [])
+
+
 def test_docs_route_uses_docs_friendly_csp(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "src.core.limiter.depends.RateLimiter.__call__",

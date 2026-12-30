@@ -10,6 +10,7 @@ from src.note.repositories import NoteRepository
 from src.note.services import NoteService
 from src.user.enums import UserRole
 from tests.factories.note_factory import build_note
+from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession
 
 
@@ -53,12 +54,15 @@ async def test_a_missing_note_and_a_foreign_one_answer_the_same_text(
 ) -> None:
     """A single differing character tells the caller the note exists."""
     repository = NoteRepository()
-    monkeypatch.setattr(repository, "get_single", AsyncMock(return_value=None))
+    service = NoteService(repository, FakeAsyncSession())
+    answers = AsyncMock(side_effect=[None, build_note(owner_id=uuid4())])
+    monkeypatch.setattr(repository, "get_single", answers)
+    reader = build_user(role=UserRole.VIEWER)
 
     with pytest.raises(InstanceNotFoundException) as missing:
-        await NoteService(repository, FakeAsyncSession()).get_single_or_404(id=uuid4())
+        await service.get_visible(uuid4(), reader)
     with pytest.raises(InstanceNotFoundException) as foreign:
-        policies.ensure_note_view_access(uuid4(), uuid4(), UserRole.VIEWER)
+        await service.get_visible(uuid4(), reader)
 
     assert str(missing.value) == str(foreign.value)
 

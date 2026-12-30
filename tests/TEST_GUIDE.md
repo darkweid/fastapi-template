@@ -1,7 +1,6 @@
 # TEST GUIDE
 
-This document is a single, universal testing standard for the template.
-The goal is simple: write solid tests quickly and consistently, without tying the process to any specific domain.
+How tests are written and run in this project: where a test goes, what it may touch, which fixtures exist.
 
 ## 1) Goal and boundaries
 
@@ -11,32 +10,23 @@ The goal is simple: write solid tests quickly and consistently, without tying th
 - Do not duplicate business logic inside tests.
 - For unit and API integration tests in this template, avoid real external systems (network, Redis, S3, DB). The exceptions are `tests/integration/`, which reaches a real database, and the real half of `tests/contract/redis/`, which reaches a real Redis - see section 6.
 
-## 2) Required workflow
+## 2) Before writing a test
 
-1. Read the target component and its dependencies.
-2. Decide what kind of test you need:
-- Unit (use case/service/helper)
-- API/integration at FastAPI level (via test client)
-- Contract/infrastructure (if the task specifically requires it)
-3. Build a minimal scenario matrix:
-- Happy path
-- Unhappy path (validation errors, not found, forbidden, etc.)
-- Edge cases (empty values, boundaries, repeated calls)
-4. Prepare fixtures and test data (reuse existing ones).
-5. Decide whether a docstring is needed using the docstring decision rule.
-6. Verify side effects:
-- dependency calls
-- commit/rollback
-- state changes
-7. Run the relevant tests.
-8. Check that style and naming match project conventions.
+1. Choose the kind:
+   - unit: a use case, service or helper on fakes;
+   - API: a route through the test client, on fakes;
+   - integration or contract: only what a fake cannot answer (section 6).
+2. List the scenarios: the happy path, the refusals (validation, not found, forbidden) and the edges (empty values, boundaries, a repeated call).
+3. Look for a fixture, fake or factory that already does the setup (section 5).
+4. Decide which side effects each scenario checks: calls to dependencies, commit or rollback, changed state.
 
 ## 3) Structure and naming
 
 - Application code from `src/` should be tested under `tests/unit/src/` with a mirrored path.
-- `tests/unit/src/note/` is the reference suite for a new domain module - the same
-  role `src/note/` plays for the code: CRUD, ownership and list-query coverage
-  with no auth-specific baggage.
+- `tests/unit/src/note/` and `tests/integration/src/note/` are the reference suites for a
+  new domain module, as `src/note/` is for the code: CRUD, ownership and list queries.
+- Tests of `src/core` do not import `src/note`: a project deletes that module, and they
+  have to keep running. CI removes it and collects the rest.
 - Tests that need a live PostgreSQL live under `tests/integration/src/` with the same mirrored path; see section 6 for what qualifies. Redis script contracts live under `tests/contract/redis/`.
 - Non-application test tooling and infrastructure checks should live under `tests/unit/` outside `src/`.
 - File names: `test_<feature>.py`.
@@ -49,52 +39,20 @@ The goal is simple: write solid tests quickly and consistently, without tying th
 
 ## 4) Test design rules
 
-- Follow Arrange/Act/Assert (or given/when/then).
-- `Docstring rule (GWT)`:
-- Default: no docstring.
-- A GWT docstring is required only when the test describes a business rule, a non-obvious scenario, or a critical unhappy-path with meaningful side effects.
-- A GWT docstring is not allowed for trivial, purely technical, or self-explanatory tests.
-- If a docstring only repeats the test name or lists mocks/internal wiring, remove it.
-- `Docstring decision rule`:
-- If test is domain rule OR non-obvious OR critical unhappy-path -> docstring required.
-- Else -> no docstring.
-- If a docstring is required, use this format:
-```text
-"""
-Given: <precondition>
-When: <action>
-Then: <expected result>
-"""
-```
-- Typical places where docstrings are often required: auth/user domain flows, business use cases/services, policy-heavy unhappy paths.
-- Typical places where docstrings are usually not allowed: low-level `tests/unit/src/core/*`, `tests/unit/src/main/*`, `tests/unit/src/system/*`, and trivial mapping/wiring tests.
-- Quality bar for GWT docstrings:
-- The docstring must add information that is not already obvious from the test name.
-- `Given` describes domain context, not mocks/internal setup.
-- `When` describes one action, not a multi-step chain.
-- `Then` describes an observable outcome (output, state, event), not internal calls.
-- One test should have one failure reason; avoid overloaded `Then` blocks.
-- Counter-example (bad, remove):
-```text
-Given: domain preconditions are set.
-When: the action is executed.
-Then: expected business outcome is returned.
-```
-- Counter-example (good, keep):
-```text
-Given: the session has rotated on to another refresh token.
-When: refresh token rotation is executed with the rotated-out jti.
-Then: the token's session is invalidated and UnauthorizedException is raised.
-```
-- Assert only observable behavior:
-- return value
-- raised exception
-- dependency calls
-- storage/state changes
-- In unit tests, mock external dependencies and I/O.
-- In API tests, use the application test client and dependency overrides.
-- Avoid brittle assertions (exact log text, incidental implementation details).
-- It is fine to have multiple assertions in one assert block if they belong to the same scenario.
+- Arrange, act, assert, in that order. One scenario per test; several assertions are fine when they check one outcome.
+- Assert what a caller can observe: the return value, the raised exception, calls to dependencies, stored state. Avoid exact log text and other incidental details.
+- In unit tests, replace external systems and I/O with fakes. In API tests, use the test client and dependency overrides.
+- Most tests need no docstring: the name says what is tested. Write one when the test pins a business rule, a scenario that is not obvious, or a refusal with side effects, and say what the name cannot:
+
+  ```text
+  """
+  Given: the session has rotated on to another refresh token.
+  When: refresh token rotation is executed with the rotated-out jti.
+  Then: the token's session is invalidated and UnauthorizedException is raised.
+  """
+  ```
+
+  `Given` is the domain situation and leaves the mocks out, `When` is one action, `Then` is an observable outcome. A docstring that fits any test ("the expected result is returned") is deleted.
 
 ## 5) What to use from template test infrastructure
 
@@ -117,7 +75,8 @@ Core fixtures live in `tests/conftest.py`.
 - `async_client_with_fakes` - client bound to `app_with_fakes`
 
 Also available:
-- `tests/fakes/` - in-memory/fake implementations
+- `tests/fakes/` - in-memory/fake implementations; a test that needs users takes
+  `FakeUsersRepository` (section 7)
 - `tests/factories/` - test data factories
 - `tests/helpers/` - helpers for overrides, request building, limiter utilities, log capture (`capture_logger`, since project loggers do not propagate to `caplog`), forced interleavings
   (`races.py`), statement counting (`sql.py`) and a server for `infra/deploy/deploy.sh`
@@ -209,34 +168,69 @@ against a real Redis only.
 - A new Lua script, or a change to how the fake answers one, comes with scenarios here.
 - No scenario waits for a TTL: assert `ttl`/`pttl`, or delete the key.
 
-## 7) Minimal unit test template
+## 7) Unit test example
 
 ```python
-async def test_execute_with_valid_input_returns_expected_result(fake_uow):
-    # Given
-    usecase = ...
-    fake_uow.some_repo.get_single.return_value = ...
+from src.event_log.actor import Actor
+from src.user.schemas import UserProfileUpdateModel
+from src.user.usecases.update_profile import UpdateUserProfileUseCase
+from tests.factories.user_factory import build_user
+from tests.fakes.db import FakeUnitOfWork
+from tests.fakes.users import FakeUsersRepository
 
-    # When
-    result = await usecase.execute(...)
 
-    # Then
-    assert result == ...
-    fake_uow.commit.assert_awaited_once()
+async def test_update_profile_changes_only_the_caller(fake_session, cache):
+    user = build_user(first_name="Ada")
+    users = FakeUsersRepository(user)
+    uow = FakeUnitOfWork(session=fake_session, repositories={"users": users})
+    use_case = UpdateUserProfileUseCase(uow=uow, cache=cache)
+
+    result = await use_case.execute(
+        data=UserProfileUpdateModel(first_name="Grace"),
+        user_id=user.id,
+        actor=Actor.user(user.id),
+    )
+
+    assert result.first_name == "Grace"
+    assert users.stranger.first_name == "Test"
+    uow.commit.assert_awaited_once()
+    assert uow.published_codes == ["user.profile_updated"]
 ```
 
-## 8) Minimal API test template
+`FakeUsersRepository` (`tests/fakes/users.py`) applies the filters it is given and holds
+somebody else's row first, so a use case that lost its `id` filter would rename the
+stranger and fail this test. Repositories are passed to `FakeUnitOfWork` by the name of
+their property on `ApplicationUnitOfWork`.
+
+## 8) API test example
 
 ```python
-async def test_get_resource_returns_200(async_client_with_fakes):
-    # When
-    response = await async_client_with_fakes.get("/v1/resource")
+from src.user.auth.dependencies import get_authenticated_user
+from tests.factories.user_factory import build_user
+from tests.helpers.providers import ProvideValue
 
-    # Then
+
+async def test_me_returns_the_signed_in_user(
+    async_client_with_fakes, dependency_overrides
+):
+    user = build_user(email="ada@example.com")
+    dependency_overrides.set(get_authenticated_user, ProvideValue(user))
+
+    response = await async_client_with_fakes.get("/v1/users/me")
+
     assert response.status_code == 200
-    payload = response.json()
-    assert "data" in payload
+    assert response.json()["email"] == "ada@example.com"
+
+
+async def test_me_without_a_token_answers_401(async_client_with_fakes):
+    response = await async_client_with_fakes.get("/v1/users/me")
+
+    assert response.status_code == 401
+    assert response.json()["code"] == "unauthorized"
 ```
+
+Most routes take the caller from `get_current_user`; `/me` is the one that takes
+`get_authenticated_user`.
 
 ## 9) Quality checklist before finishing
 
@@ -254,13 +248,15 @@ async def test_get_resource_returns_200(async_client_with_fakes):
 - Run all unit tests: `make test` (integration tests are deselected by default, so no Docker is needed)
 - Run the integration suite: `make test-integration` (needs Docker; starts a throwaway PostgreSQL and Redis)
 - Run both: `make test-all`
-- Run in parallel: `n=auto` (or a number) on `make test`, `make test-cov` or `make test-integration`. Every xdist worker migrates its own database (`<POSTGRES_DB>_gw<N>`, `worker_database` in `tests/integration/conftest.py`), and `real_redis` holds a lock so one real-Redis test runs at a time; a new shared resource is keyed per worker through `PYTEST_XDIST_WORKER` the same way.
+- Run in parallel: `n=auto` (or a number) on `make test`, `make test-cov` or `make test-integration`. Every xdist worker migrates its own database (`<POSTGRES_DB>_gw<N>`, `worker_database` in `tests/integration/conftest.py`), and `real_redis` holds a lock so one real-Redis test runs at a time. A new resource two workers could share (a database, a port, a file, a bucket) is keyed through `PYTEST_XDIST_WORKER` the same way, and test ids carry no `uuid4()` or clock value (`tests/unit/test_collection_determinism.py`).
+- `-n auto` starts one worker per CPU, each with its own PostgreSQL connections, and the test server keeps `max_connections=100`: on a big host cap it with `PYTEST_XDIST_AUTO_NUM_WORKERS=8`.
 - A killed parallel run leaves its databases behind on a server that outlives it (`<POSTGRES_DB>_gw<N>`, `template_gw<N>_*`, `scratch_gw<N>_*`); the throwaway server of `make test-integration` takes them with it, and on a long-lived one the next run drops the worker databases of the workers it starts. `template_gw*`, `scratch_gw*` and the databases of workers it did not start are dropped by hand.
 - Run one file: `TESTING=true python -m pytest tests/unit/src/<module>/test_<name>.py -v`
 - Run one test: `TESTING=true python -m pytest tests/unit/src/<module>/test_<name>.py::test_<scenario> -v`
 - Stop on first failure: `TESTING=true python -m pytest tests/unit/src/<module> -x`
 - Re-run only failed tests: `TESTING=true python -m pytest tests/unit/src/<module> --lf`
-- Reproduce an order: the run header prints `Using --randomly-seed=<N>`; pass it back with `TESTING=true python -m pytest --randomly-seed=<N>` or `PYTEST_ADDOPTS="--randomly-seed=<N>" make test` (also `make test-integration`). `-p no:randomly` runs in file order. A failure from a `-n` run is replayed serially with the same seed; if it then passes, the failure line names its worker (`[gw3] FAILED`), and the tests that worker ran before it are the suspects.
+- Reproduce an order: the run header prints `Using --randomly-seed=<N>`; pass it back with `TESTING=true python -m pytest --randomly-seed=<N>` or `PYTEST_ADDOPTS="--randomly-seed=<N>" make test` (also `make test-integration`). `-p no:randomly` runs in file order while you bisect.
+- Replay a failure of a parallel run serially, with its seed: `TESTING=true python -m pytest --randomly-seed=<N> <failing test>`, or `PYTEST_ADDOPTS="--randomly-seed=<N> -k <test name>" make test-integration` for an integration test. If it then passes, the failure line names its worker (`[gw3] FAILED`, in CI's log too), and the tests that worker ran before it are the suspects.
 
 ## 11) Anti-patterns (do not do this)
 
@@ -268,12 +264,3 @@ async def test_get_resource_returns_200(async_client_with_fakes):
 - Making network calls in unit tests.
 - Using uncontrolled randomness (flake-prone tests).
 - Mixing multiple business scenarios in one test.
-
-## 12) Expected output format for test work
-
-When adding tests, always include:
-
-1. A short list of scenarios you added.
-2. A list of changed files.
-3. Which test commands you ran and the result.
-4. What is intentionally not covered yet (if anything).

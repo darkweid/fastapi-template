@@ -30,7 +30,6 @@ from src.user.auth.usecases.resend_verification import SendVerificationUseCase
 from src.user.auth.usecases.reset_password_confirm import ResetPasswordConfirmUseCase
 from src.user.auth.usecases.reset_password_request import ResetPasswordRequestUseCase
 from src.user.cache_keys import user_cache_keys
-from src.user.models import User
 from src.user.schemas import UserProfileViewModel
 from tests.factories.token_factory import (
     build_reset_password_token,
@@ -38,44 +37,9 @@ from tests.factories.token_factory import (
 from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
+from tests.fakes.users import FakeUsersRepository
 from tests.helpers.logs import capture_logger
 from tests.helpers.providers import ProvideValue
-
-
-class FakeUsersRepository:
-    def __init__(
-        self,
-        user: User | None = None,
-        updated_user: User | None = None,
-    ) -> None:
-        self._user = user
-        self._updated_user = updated_user or user
-        self.create = AsyncMock(side_effect=self._create)
-        self.get_single = AsyncMock(side_effect=self._get_single)
-        self.update = AsyncMock(side_effect=self._update)
-
-    async def _create(self, session: FakeAsyncSession, data: dict) -> User:
-        if self._user:
-            return self._user
-        return build_user(
-            email=data["email"],
-            username=data["username"],
-            first_name=data["first_name"],
-            last_name=data["last_name"],
-            phone_number=data["phone_number"],
-            password=data.get("password", "StrongPass1!"),
-        )
-
-    async def _get_single(
-        self, session: FakeAsyncSession, **filters: object
-    ) -> User | None:
-        return self._user
-
-    async def _update(
-        self, session: FakeAsyncSession, data: dict, **filters: object
-    ) -> User | None:
-        return self._updated_user
-
 
 SLOT = ThrottleSlot("throttle:key", "owner")
 
@@ -97,8 +61,7 @@ def build_uow(
 async def test_register_usecase_creates_user_and_sends_email(
     fake_session: FakeAsyncSession,
 ) -> None:
-    user = build_user(email="john@example.com")
-    users_repo = FakeUsersRepository(user=user)
+    users_repo = FakeUsersRepository()
     uow = build_uow(fake_session, users_repo)
     notifier = FakeEmailNotifier()
     use_case = RegisterUseCase(uow=uow, notifier=notifier)
@@ -112,13 +75,21 @@ async def test_register_usecase_creates_user_and_sends_email(
     )
 
     call_order: list[str] = []
-    uow.flush = AsyncMock(side_effect=lambda: call_order.append("flush"))
+    flush = uow.flush
+
+    async def recorded_flush() -> None:
+        call_order.append("flush")
+        await flush()
+
+    uow.flush = AsyncMock(side_effect=recorded_flush)
     notifier.send = AsyncMock(side_effect=lambda **_: call_order.append("notify"))
     uow.commit = AsyncMock(side_effect=lambda: call_order.append("commit"))
 
     result = await use_case.execute(data=data)
 
+    user = users_repo.rows[-1]
     assert isinstance(result, UserProfileViewModel)
+    assert (result.id, result.email) == (user.id, "john@example.com")
     created_data = users_repo.create.await_args.kwargs["data"]
     assert created_data["password_hash"] != data.password
     notifier.send.assert_awaited_once()
@@ -145,8 +116,7 @@ async def test_register_usecase_creates_user_and_sends_email(
 async def test_register_usecase_propagates_notifier_failure(
     fake_session: FakeAsyncSession,
 ) -> None:
-    user = build_user(email="john@example.com")
-    users_repo = FakeUsersRepository(user=user)
+    users_repo = FakeUsersRepository()
     uow = build_uow(fake_session, users_repo)
     notifier = FakeEmailNotifier()
     notifier.send.side_effect = RuntimeError("outbox insert failed")
@@ -172,7 +142,7 @@ async def test_register_usecase_propagates_notifier_failure(
 async def test_resend_verification_returns_success_on_missing_user(
     fake_session: FakeAsyncSession,
 ) -> None:
-    users_repo = FakeUsersRepository(user=None)
+    users_repo = FakeUsersRepository()
     uow = build_uow(fake_session, users_repo)
     notifier = FakeEmailNotifier()
     use_case = SendVerificationUseCase(uow=uow, notifier=notifier)
@@ -193,7 +163,7 @@ async def test_resend_verification_success(
     fake_session: FakeAsyncSession,
 ) -> None:
     user = build_user(is_verified=False)
-    users_repo = FakeUsersRepository(user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     notifier = FakeEmailNotifier()
     use_case = SendVerificationUseCase(uow=uow, notifier=notifier)
@@ -220,7 +190,7 @@ async def test_resend_verification_skips_if_throttled(
     fake_session: FakeAsyncSession,
 ) -> None:
     user = build_user(is_verified=False)
-    users_repo = FakeUsersRepository(user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     notifier = FakeEmailNotifier()
     notifier.send.side_effect = InstanceProcessingException("throttled")
@@ -240,7 +210,7 @@ async def test_resend_verification_releases_throttle_when_commit_fails(
     fake_session: FakeAsyncSession,
 ) -> None:
     user = build_user(is_verified=False)
-    users_repo = FakeUsersRepository(user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     notifier = FakeEmailNotifier()
     use_case = SendVerificationUseCase(uow=uow, notifier=notifier)
@@ -259,7 +229,7 @@ async def test_resend_verification_user_already_verified(
     fake_session: FakeAsyncSession,
 ) -> None:
     user = build_user(is_verified=True)
-    users_repo = FakeUsersRepository(user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     notifier = FakeEmailNotifier()
     use_case = SendVerificationUseCase(uow=uow, notifier=notifier)
@@ -281,7 +251,7 @@ async def test_reset_password_request_success(
         "src.user.auth.usecases.reset_password_request.get_utc_now", ProvideValue(now)
     )
     user = build_user()
-    users_repo = FakeUsersRepository(user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     notifier = FakeEmailNotifier()
     use_case = ResetPasswordRequestUseCase(uow=uow, notifier=notifier)
@@ -310,7 +280,7 @@ async def test_reset_password_request_releases_throttle_when_commit_fails(
     fake_session: FakeAsyncSession,
 ) -> None:
     user = build_user()
-    users_repo = FakeUsersRepository(user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     notifier = FakeEmailNotifier()
     use_case = ResetPasswordRequestUseCase(uow=uow, notifier=notifier)
@@ -329,7 +299,7 @@ async def test_reset_password_request_skips_if_throttled(
     fake_session: FakeAsyncSession,
 ) -> None:
     user = build_user()
-    users_repo = FakeUsersRepository(user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     notifier = FakeEmailNotifier()
     notifier.send.side_effect = InstanceProcessingException("throttled")
@@ -348,7 +318,7 @@ async def test_reset_password_request_skips_if_throttled(
 async def test_reset_password_request_user_not_found(
     fake_session: FakeAsyncSession,
 ) -> None:
-    users_repo = FakeUsersRepository(user=None)
+    users_repo = FakeUsersRepository()
     uow = build_uow(fake_session, users_repo)
     notifier = FakeEmailNotifier()
     use_case = ResetPasswordRequestUseCase(uow=uow, notifier=notifier)
@@ -369,7 +339,7 @@ async def test_reset_password_confirm_success(
     cache: InMemoryCache,
 ) -> None:
     user = build_user()
-    users_repo = FakeUsersRepository(user=user, updated_user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     invalidate_mock = AsyncMock()
     monkeypatch.setattr(
@@ -421,7 +391,7 @@ async def test_a_reset_verifies_an_unverified_account(
 ) -> None:
     """Without it the reset succeeds and the new password still cannot sign in."""
     user = build_user(is_verified=False)
-    users_repo = FakeUsersRepository(user=user, updated_user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     token = await build_reset_password_token({"email": user.email}, fake_redis)
 
@@ -440,7 +410,7 @@ async def test_reset_password_confirm_invalid_mode(
     fake_redis: InMemoryRedis,
     cache: InMemoryCache,
 ) -> None:
-    users_repo = FakeUsersRepository(user=build_user())
+    users_repo = FakeUsersRepository(build_user())
     uow = build_uow(fake_session, users_repo)
     payload = {
         "email": "user@example.com",
@@ -473,7 +443,7 @@ async def test_reset_password_confirm_rejects_inactive_jti(
     cache: InMemoryCache,
 ) -> None:
     user = build_user()
-    users_repo = FakeUsersRepository(user=user, updated_user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     token = await build_reset_password_token({"email": user.email}, fake_redis)
     await fake_redis.delete(
@@ -499,7 +469,7 @@ async def test_reset_password_confirm_redis_failure_skips_commit(
     cache: InMemoryCache,
 ) -> None:
     user = build_user()
-    users_repo = FakeUsersRepository(user=user, updated_user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     invalidate_mock = AsyncMock(side_effect=RuntimeError("redis down"))
     monkeypatch.setattr(
@@ -535,7 +505,7 @@ async def test_reset_password_confirm_cannot_reuse_successful_token(
     cache: InMemoryCache,
 ) -> None:
     user = build_user()
-    users_repo = FakeUsersRepository(user=user, updated_user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     invalidate_mock = AsyncMock()
     monkeypatch.setattr(
@@ -567,7 +537,7 @@ async def test_reset_password_confirm_commit_failure_after_invalidation_consumes
     cache: InMemoryCache,
 ) -> None:
     user = build_user()
-    users_repo = FakeUsersRepository(user=user, updated_user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     uow.commit = AsyncMock(side_effect=RuntimeError("db down"))
     invalidate_mock = AsyncMock()
@@ -611,7 +581,7 @@ def registration() -> CreateUserModel:
 async def test_register_succeeds_without_mail_while_the_throttle_is_busy(
     fake_session: FakeAsyncSession,
 ) -> None:
-    uow = build_uow(fake_session, FakeUsersRepository(user=build_user()))
+    uow = build_uow(fake_session, FakeUsersRepository())
     notifier = FakeEmailNotifier()
     notifier.send.side_effect = InstanceProcessingException("throttled")
 
@@ -627,14 +597,17 @@ async def test_register_sends_unthrottled_while_redis_is_down(
     fake_session: FakeAsyncSession,
 ) -> None:
     """The throttle must not make registration depend on Redis."""
-    user = build_user()
-    uow = build_uow(fake_session, FakeUsersRepository(user=user))
+    users_repo = FakeUsersRepository()
+    uow = build_uow(fake_session, users_repo)
     notifier = FakeEmailNotifier()
     notifier.send.side_effect = [RedisConnectionError("down"), None]
 
     await RegisterUseCase(uow=uow, notifier=notifier).execute(data=registration())
 
-    assert notifier.send.await_args.kwargs == {"uow": uow, "user": user}
+    assert notifier.send.await_args.kwargs == {
+        "uow": uow,
+        "user": users_repo.rows[-1],
+    }
     uow.commit.assert_awaited_once()
 
 
@@ -643,7 +616,7 @@ async def test_a_duplicate_registration_claims_nothing(
     fake_session: FakeAsyncSession,
 ) -> None:
     """It would otherwise hold the window of the account owning the address."""
-    uow = build_uow(fake_session, FakeUsersRepository(user=build_user()))
+    uow = build_uow(fake_session, FakeUsersRepository())
     uow.flush = AsyncMock(side_effect=RuntimeError("duplicate"))
     notifier = FakeEmailNotifier()
 
@@ -658,7 +631,7 @@ async def test_a_duplicate_registration_claims_nothing(
 async def test_register_releases_the_throttle_when_a_later_step_fails(
     failing: str, fake_session: FakeAsyncSession
 ) -> None:
-    uow = build_uow(fake_session, FakeUsersRepository(user=build_user()))
+    uow = build_uow(fake_session, FakeUsersRepository())
     setattr(uow, failing, AsyncMock(side_effect=RuntimeError("failed")))
     notifier = FakeEmailNotifier()
 
@@ -673,7 +646,7 @@ async def test_reset_password_request_releases_throttle_when_publish_fails(
     fake_session: FakeAsyncSession,
 ) -> None:
     user = build_user()
-    uow = build_uow(fake_session, FakeUsersRepository(user=user))
+    uow = build_uow(fake_session, FakeUsersRepository(user))
     uow.publish = AsyncMock(side_effect=RuntimeError("publish failed"))
     notifier = FakeEmailNotifier()
 
@@ -693,7 +666,7 @@ async def test_a_blocked_account_is_sent_no_link(
     """Refused before the throttle claim: a busy window would show in the answer
     time of the next request and outlive an unblock."""
     user = build_user(is_active=False, is_verified=is_verified)
-    uow = build_uow(fake_session, FakeUsersRepository(user=user))
+    uow = build_uow(fake_session, FakeUsersRepository(user))
     notifier = FakeEmailNotifier()
 
     resent = await SendVerificationUseCase(uow=uow, notifier=notifier).execute(
@@ -718,7 +691,7 @@ async def test_reset_password_confirm_refuses_a_blocked_account(
     """Hashed first, or the fast refusal tells a blocked account apart. The link is
     spent, or every repeat would cost another hash."""
     user = build_user(is_active=False)
-    users_repo = FakeUsersRepository(user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     hashed = AsyncMock(return_value="hash")
     wipe = AsyncMock()
@@ -755,7 +728,7 @@ async def test_a_reset_link_superseded_while_hashing_changes_nothing(
 ) -> None:
     """The link was live when it was read; only spending it decides."""
     user = build_user()
-    users_repo = FakeUsersRepository(user=user, updated_user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     claims = {"email": user.email}
     link_key = USER_AUTH_REALM.keys.one_time(RESET_PASSWORD_PURPOSE, user.email)
@@ -791,15 +764,15 @@ async def test_a_reset_link_superseded_while_hashing_changes_nothing(
 async def test_register_logs_the_id_and_no_personal_data(
     fake_session: FakeAsyncSession, caplog: pytest.LogCaptureFixture
 ) -> None:
-    user = build_user()
-    uow = build_uow(fake_session, FakeUsersRepository(user=user))
+    users_repo = FakeUsersRepository()
+    uow = build_uow(fake_session, users_repo)
 
     with capture_logger(caplog, register_module.logger):
         await RegisterUseCase(uow=uow, notifier=FakeEmailNotifier()).execute(
             data=registration()
         )
 
-    assert f"User {user.id} registered" in caplog.text
+    assert f"User {users_repo.rows[-1].id} registered" in caplog.text
     for value in ("john_doe", "john@example.com", "+1234567890"):
         assert value not in caplog.text
 
@@ -810,7 +783,7 @@ async def test_a_request_cancelled_at_its_commit_releases_the_throttle(
 ) -> None:
     """A dropped request rolls the mail back, so its claim must go too."""
     user = build_user(is_verified=False)
-    uow = build_uow(fake_session, FakeUsersRepository(user=user))
+    uow = build_uow(fake_session, FakeUsersRepository(user))
     uow.commit = AsyncMock(side_effect=asyncio.CancelledError)
     notifier = FakeEmailNotifier()
 

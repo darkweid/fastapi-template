@@ -104,6 +104,10 @@ updates:
     commit-message:
       prefix: "Chore:"
       include: "scope"
+    # Built from this repository: no registry has them, and looking them up fails
+    # the whole run.
+    ignore:
+      - dependency-name: "template-*"
     groups:
       docker-compose-images:
         patterns:

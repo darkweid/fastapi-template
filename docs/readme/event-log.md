@@ -26,7 +26,8 @@ that shapes everything below: a payload cannot be pruned once written.
    characters - `tests/unit/src/event_log/test_catalog.py` fails on all three,
    and on a class nothing records. Subclass fields become the payload; keep
    them to what a reader needs and what stays safe to hold after the object is
-   gone. `ObjectType` gains a member for each entity a project starts logging.
+   gone. `ObjectType` gains a member for each entity a project starts
+   logging; the column is text, so that takes no migration.
 
 2. **Take the actor from the request**, never from the body:
 
@@ -131,9 +132,9 @@ screen needs names.
 No foreign keys, no unique constraints, no `updated_at`, no soft delete. A
 foreign key would tie the row's lifetime to the entity it describes, and either
 constraint would block partitioning by `created_at` later, when this is the
-largest table in the database. `event_type` is a string rather than a database
-enum, because the catalog gains members with every feature and the value never
-comes from a request.
+largest table in the database. `event_type` and `object_type` are strings
+rather than database enums, because both gain members with every feature and the
+values never come from a request.
 
 Four indexes end in `created_at, id` after the columns each one filters by.
 Both are NOT NULL, so `ListQuery` asks for `created_at DESC, id DESC` without

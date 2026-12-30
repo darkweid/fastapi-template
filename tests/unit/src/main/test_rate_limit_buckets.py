@@ -6,9 +6,11 @@ from fastapi import Body, FastAPI, routing
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from pydantic import BaseModel
+import pytest
 
 from src.core.limiter.depends import RateLimiter
 from src.core.schemas import OneTimeToken, Password
+from src.main.config import config
 from src.user.auth.dependencies import (
     get_session_id_from_refresh_token,
     get_user_id_from_access_token,
@@ -136,6 +138,30 @@ def test_every_route_that_takes_a_credential_or_sends_mail_is_limited(
             limited |= endpoints
 
     assert must_be_limited - limited == set()
+
+
+@pytest.mark.parametrize(
+    ("path", "times", "minutes"),
+    [
+        ("/v1/users/auth/register", 10, 10),
+        (
+            "/v1/users/auth/verification-email",
+            3,
+            config.jwt.VERIFICATION_TOKEN_EXPIRE_MINUTES,
+        ),
+        ("/docs", 10, 15),
+        ("/openapi.json", 10, 15),
+        ("/redoc", 10, 15),
+    ],
+)
+def test_a_limit_that_stops_a_script_keeps_its_size(
+    app: FastAPI, path: str, times: int, minutes: int
+) -> None:
+    """Each account made and each mail sent costs something, and the docs password
+    has no lockout but this one."""
+    [limiter] = _limited_routes(app)[path]
+
+    assert (limiter.times, limiter.milliseconds) == (times, minutes * 60_000)
 
 
 def test_the_refresh_bound_identifier_is_only_used_where_the_cookie_reaches(

@@ -15,7 +15,7 @@ class UnjournaledEvent(DomainEvent):
     """Touches neither the session nor a repository when published."""
 
     code = "test.unjournaled"
-    object_type = ObjectType.NOTE
+    object_type = ObjectType.USER
     journaled = False
 
 

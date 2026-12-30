@@ -13,12 +13,12 @@ from src.event_log.models import EventLog
 
 class JournaledEvent(DomainEvent):
     code = "test.journaled"
-    object_type = ObjectType.NOTE
+    object_type = ObjectType.USER
 
 
 class QuietEvent(DomainEvent):
     code = "test.quiet"
-    object_type = ObjectType.NOTE
+    object_type = ObjectType.USER
     journaled = False
 
 

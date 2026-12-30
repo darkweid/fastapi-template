@@ -16,12 +16,12 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="session")
 
 class JournaledEvent(DomainEvent):
     code = "test.journaled"
-    object_type = ObjectType.NOTE
+    object_type = ObjectType.USER
 
 
 class QuietEvent(DomainEvent):
     code = "test.quiet"
-    object_type = ObjectType.NOTE
+    object_type = ObjectType.USER
     journaled = False
 
 

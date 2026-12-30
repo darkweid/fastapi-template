@@ -18,23 +18,15 @@ from src.user.auth.realm import USER_AUTH_REALM
 from src.user.cache_keys import user_cache_keys
 from src.user.enums import UserRole
 from src.user.events import UserRoleGranted
-from src.user.models import User
 from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
+from tests.fakes.users import FakeUsersRepository
 from tests.helpers.logs import capture_logger
 
 STRONG_PASSWORD = "StrongPass1!"
 WEAK_PASSWORD = "weak"
 INVALID_EMAIL = "not-an-email"
-CREATED = build_user()
-
-
-class FakeUsersRepository:
-    def __init__(self, user: User | None) -> None:
-        self.get_single = AsyncMock(return_value=user)
-        self.create = AsyncMock(return_value=CREATED)
-        self.update = AsyncMock(return_value=user)
 
 
 def build_uow(
@@ -70,7 +62,7 @@ def create(fake_redis: InMemoryRedis, cache: InMemoryCache) -> Create:
 async def test_ensure_admin_creates_when_absent(
     fake_session: FakeAsyncSession, create: Create
 ) -> None:
-    users_repo = FakeUsersRepository(user=None)
+    users_repo = FakeUsersRepository()
     uow = build_uow(fake_session, users_repo)
 
     await create(uow, email="Admin@Example.com")
@@ -90,7 +82,9 @@ async def test_ensure_admin_creates_when_absent(
     assert is_password_hash(data["password_hash"])
     [(actor, event)] = uow.published
     assert actor == Actor.system()
-    assert event == UserRoleGranted(object_id=CREATED.id, role=UserRole.ADMIN)
+    assert event == UserRoleGranted(
+        object_id=users_repo.rows[-1].id, role=UserRole.ADMIN
+    )
     uow.commit.assert_awaited_once()
 
 
@@ -106,7 +100,7 @@ async def test_ensure_admin_replaces_the_password_of_an_account_it_promotes(
         is_active=False,
         is_verified=is_verified,
     )
-    users_repo = FakeUsersRepository(user=existing)
+    users_repo = FakeUsersRepository(existing)
     uow = build_uow(fake_session, users_repo)
 
     await create(uow)
@@ -126,7 +120,7 @@ async def test_a_promoted_account_is_not_locked_out_by_earlier_guesses(
     """The window counts guesses at a password that is gone."""
     failures = USER_AUTH_REALM.keys.login_failures("admin@example.com")
     await fake_redis.set(failures, "25", ex=600)
-    users_repo = FakeUsersRepository(user=build_user(email="admin@example.com"))
+    users_repo = FakeUsersRepository(build_user(email="admin@example.com"))
 
     await create(build_uow(fake_session, users_repo))
 
@@ -138,7 +132,7 @@ async def test_a_promotion_drops_the_cached_account_before_and_after_its_commit(
 ) -> None:
     """A reader between the two caches the old role again."""
     existing = build_user(email="admin@example.com")
-    uow = build_uow(fake_session, FakeUsersRepository(user=existing))
+    uow = build_uow(fake_session, FakeUsersRepository(existing))
     key = user_cache_keys.summary(existing.id)
     await cache.set(key, {"role": "old"}, ttl=60)
     commit = uow.commit
@@ -161,7 +155,9 @@ async def test_ensure_admin_leaves_an_admin_alone_and_says_so(
     fake_session: FakeAsyncSession, create: Create, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Run again by mistake, it must not sign the admin out or reset a password."""
-    users_repo = FakeUsersRepository(user=build_user(role=UserRole.ADMIN))
+    users_repo = FakeUsersRepository(
+        build_user(email="admin@example.com", role=UserRole.ADMIN)
+    )
     uow = build_uow(fake_session, users_repo)
 
     with capture_logger(caplog, create_admin_logger):
@@ -186,7 +182,7 @@ async def test_ensure_admin_leaves_an_admin_alone_and_says_so(
 async def test_ensure_admin_rejects_invalid_credentials_before_db_access(
     invalid: dict[str, str], fake_session: FakeAsyncSession, create: Create
 ) -> None:
-    users_repo = FakeUsersRepository(user=None)
+    users_repo = FakeUsersRepository()
     uow = build_uow(fake_session, users_repo)
 
     with pytest.raises(ValidationError):
@@ -203,7 +199,7 @@ async def test_a_promotion_ignores_the_profile_arguments(
 ) -> None:
     """The username defaults to the local part of the address, which may be one
     the API refuses."""
-    users_repo = FakeUsersRepository(user=build_user(email="ops+a@example.com"))
+    users_repo = FakeUsersRepository(build_user(email="ops+a@example.com"))
     uow = build_uow(fake_session, users_repo)
 
     await create(uow, email="ops+a@example.com", username="ops+a")
@@ -228,7 +224,7 @@ async def test_main_names_a_profile_value_the_api_would_refuse(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """One over the column's length would end in a driver traceback."""
-    users_repo = FakeUsersRepository(user=None)
+    users_repo = FakeUsersRepository()
     monkeypatch.setattr(
         create_admin,
         "ApplicationUnitOfWork",

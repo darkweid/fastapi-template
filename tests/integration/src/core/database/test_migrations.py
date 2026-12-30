@@ -18,7 +18,7 @@ from tests.integration.conftest import REPO_ROOT, ScratchDatabase
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-EXPECTED_TABLES = {"users", "notes", "outbox_messages"}
+EXPECTED_TABLES = {"users", "event_logs", "outbox_messages"}
 
 
 async def test_chain_applies_to_a_clean_database(
@@ -115,6 +115,53 @@ async def test_the_chain_reverses_and_reapplies(
     assert EXPECTED_TABLES <= set(tables)
 
 
+async def test_event_object_types_survive_the_change_to_text_and_back(
+    scratch_database: ScratchDatabase,
+) -> None:
+    """The enum stored member names and the column stores values: a row kept as
+    `USER` would no longer match the `user` filter."""
+
+    async def alembic(*command: str) -> None:
+        result = await asyncio.to_thread(
+            subprocess.run,
+            [sys.executable, "-m", "alembic", *command],
+            capture_output=True,
+            text=True,
+            cwd=REPO_ROOT,
+            env=scratch_database.alembic_env,
+        )
+        assert result.returncode == 0, result.stderr
+
+    async def stored() -> list[str | None]:
+        async with scratch_database.engine.connect() as connection:
+            rows = await connection.scalars(
+                text("SELECT object_type::text FROM event_logs ORDER BY event_type")
+            )
+            return list(rows)
+
+    await alembic("downgrade", "b7e2d94c60a1")
+    async with scratch_database.engine.begin() as connection:
+        await connection.execute(
+            text(
+                "INSERT INTO event_logs"
+                " (id, actor_type, object_type, event_type, payload, created_at)"
+                " VALUES (gen_random_uuid(), 'SYSTEM', 'USER', 'a', '{}', now()),"
+                " (gen_random_uuid(), 'SYSTEM', 'NOTE', 'b', '{}', now()),"
+                " (gen_random_uuid(), 'SYSTEM', NULL, 'c', '{}', now())"
+            )
+        )
+
+    await alembic("upgrade", "c4a9e1f7b352")
+    assert await stored() == ["user", "note", None]
+    async with scratch_database.engine.connect() as connection:
+        assert not await connection.scalar(
+            text("SELECT count(*) FROM pg_type WHERE typname = 'objecttype'")
+        )
+
+    await alembic("downgrade", "b7e2d94c60a1")
+    assert await stored() == ["USER", "NOTE", None]
+
+
 NEW_VALUE_MIGRATION = """
 from alembic import op
 
@@ -135,7 +182,7 @@ down_revision = "aaaaaaaaaaa1"
 
 def upgrade() -> None:
     op.execute("UPDATE users SET role = 'TESTER' WHERE false")
-    op.execute("ALTER TABLE notes ADD COLUMN extra integer")
+    op.execute("ALTER TABLE event_logs ADD COLUMN extra integer")
 """
 
 
@@ -181,7 +228,7 @@ async def test_a_migration_gives_up_on_a_lock_and_keeps_the_ones_before_it(
             )
 
     async with scratch_database.engine.connect() as reader:
-        await reader.execute(text("SELECT count(*) FROM notes"))
+        await reader.execute(text("SELECT count(*) FROM event_logs"))
         blocked = await upgrade()
 
     assert "lock timeout" in blocked.stderr

@@ -146,6 +146,9 @@ cython_debug/
 /*.md
 /*.html
 !/README.md
+# Local notes for one directory, kept next to its code.
+CLAUDE.md
+AGENTS.md
 
 # AI Agents Settings
 .codex

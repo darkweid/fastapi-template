@@ -20,10 +20,10 @@ from tests.helpers.logs import capture_logger
 
 
 class SomethingHappened(DomainEvent):
-    # Deliberately not a `note.*` or `user.*` code: the catalog test asserts
+    # Deliberately not a `user.*` code: the catalog test asserts
     # that a module's codes match its package, and this class lives in tests.
     code = "test.something_happened"
-    object_type = ObjectType.NOTE
+    object_type = ObjectType.USER
 
     changes: dict[str, list[Any]]
     signed_up_on: date
@@ -57,7 +57,7 @@ async def test_actor_and_event_land_in_their_own_columns(fake_session) -> None:
     row = fake_session.added[0]
     assert row.actor_type is ActorType.USER
     assert row.actor_id == user_id
-    assert row.object_type is ObjectType.NOTE
+    assert row.object_type is ObjectType.USER
     assert row.object_id == user_id
     assert row.event_type == "test.something_happened"
     assert row.ip_address == "10.0.0.1"

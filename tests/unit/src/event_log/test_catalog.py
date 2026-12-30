@@ -4,6 +4,7 @@ import pkgutil
 import re
 
 import src
+from src.event_log.enums import ObjectType
 from src.event_log.events import DomainEvent
 from src.event_log.models import EventLog
 
@@ -68,3 +69,10 @@ def test_a_code_fits_the_column_that_stores_it() -> None:
 
     for event in _catalog():
         assert len(event.code) <= limit, event.code
+
+
+def test_an_object_type_fits_the_column_that_stores_it() -> None:
+    limit = EventLog.__table__.c.object_type.type.length
+
+    for object_type in ObjectType:
+        assert len(object_type.value) <= limit, object_type

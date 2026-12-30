@@ -60,6 +60,7 @@ NAME_PREFIX_COUNTS = {
     "infra/docker-compose.test.yml": 3,
     "infra/deploy/deploy.sh": 1,
     "Makefile": 1,
+    ".github/dependabot.yml": 1,
 }
 # Files holding an address of the default subnets: the network itself, the
 # TRUST_PROXY_HOSTS default and its example, and the gateway nginx denies on
@@ -338,7 +339,7 @@ MANUAL_STEPS = (
     "`docker network rm app-network` (the old network holds the subnet, so the "
     'next `make run` fails with "Pool overlaps"), then drop the template-* '
     "volumes if nothing in them matters.",
-    "README badges and links point at darkweid/fastapi-template: swap or delete them.",
+    "README badges point at darkweid/fastapi-template: swap or delete them.",
     "LICENSE: replace the copyright holder, or delete it for a private project.",
     "infra/ansible/roles/*/meta/main.yml carry `author: fastapi-template`.",
     "Review the diff (`git diff`) and commit it.",

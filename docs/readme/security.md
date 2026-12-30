@@ -15,17 +15,15 @@ Key compromise is isolated: leaking the reset-password key does not allow forgin
 
 **Why it matters:** A single shared secret is a single point of failure. Separate keys follow the principle of least privilege and limit blast radius.
 
-**Issuer and audience:** every token, session and single-use alike, carries `iss` (`JWT_ISSUER`), `aud` (`JWT_AUDIENCE`) and `iat`, and every verification (`decode_token` in `tokens.py`) requires all three plus `exp` and `sub`, checks the issuer and refuses a token whose audience does not name this product. Two forks that happen to share a secret cannot accept each other's tokens. A token whose `aud` is a list passes when the list names this product, the shape a sign-in service shared by several products issues. Changing either value signs every live session out and voids every link already sent, and so does the deploy that introduces them: during a rolling restart old and new instances refuse each other's tokens.
+**Issuer and audience:** every token, session and single-use alike, carries `iss` (`JWT_ISSUER`), `aud` (`JWT_AUDIENCE`) and `iat`, and every verification (`decode_token` in `tokens.py`) requires all three plus `exp` and `sub`, checks the issuer and refuses a token whose audience does not name this product. Two forks that happen to share a secret cannot accept each other's tokens. A token whose `aud` is a list passes when the list names this product, the shape a sign-in service shared by several products issues. Changing either value signs every live session out and voids every link already sent; during the rolling restart old and new instances refuse each other's tokens.
 
 ## Refresh Token Rotation and Reuse Detection
 
 `src/core/auth/rotate_refresh_token.lua`, `src/core/auth/token_helpers.py`
 
-Every refresh request atomically (via Lua script):
-1. Reads the session's live refresh JTI. With none the session has ended (`INVALID`): nothing is written and nothing is recorded as reuse.
-2. A presented JTI other than the live one was rotated out. Within `REFRESH_TOKEN_REUSE_GRACE_SECONDS` (default 30, at most 60) of the rotation that consumed it, while the refresh token that rotation handed out is still the session's live one (not rotated yet), the replay is a client that lost the answer (`REPLAY`): it gets that same pair again, signed byte for byte, and nothing in Redis changes. Otherwise it is `REUSED`.
-3. Marks the old JTI as used, stamped with the rotation instant and the new pair's JTIs, issue instant and expiry instants. The marker lives for the grace window only, since past it the live JTI alone tells a reuse; with a window of 0 none is written.
-4. Stores the new refresh and access JTIs in place of the old pair, records the access JTI as the session's `latest-access` (the one token logout accepts), and refreshes the session's entry in the per-subject index, so a concurrent wipe of every session (password change, logout everywhere) cannot miss the new pair.
+Every refresh replaces the session's refresh and access tokens in one atomic Lua script. The steps, the Redis keys and the answers (`OK`, `REPLAY`, `REUSED`, `INVALID`) are in [REFRESH_TOKEN_IMPLEMENTATION.md](../src/user/auth/REFRESH_TOKEN_IMPLEMENTATION.md#4-rotation-execution); this section covers what the design protects against.
+
+A client that lost the answer may present the consumed token again within `REFRESH_TOKEN_REUSE_GRACE_SECONDS` (default 30, at most 60) and gets the same new pair, as long as that pair has not been rotated yet.
 
 A consumed token presented again in any other case **ends its session immediately** - that session only. This detects stolen refresh tokens: an attacker replaying a token the legitimate client already rotated, or the client replaying one the attacker rotated, kills the session both hold. The subject's other sessions stay: a stolen refresh token reaches no other session, and ending them all would let anyone holding an old token sign the subject out everywhere.
 
@@ -105,6 +103,8 @@ Redis-backed **fixed window** counter via Lua script:
   than the 24 hours the count covers.
 
 **In-memory fallback** activates on Redis failure:
+- Each process counts on its own, so during an outage the effective limit is the configured
+  one times the number of processes.
 - `src/core/limiter/fallback.py`, a dictionary per process under the same keys.
 - Capped at 100,000 windows (~35 MB per process with IPv6 keys); at capacity the
   window that ends first makes room.
@@ -132,7 +132,7 @@ another realm's session invalidation.
 - Each login creates a unique `session_id` (UUID4), enabling multi-device support.
 - `invalidate_session()` — single device logout.
 - `invalidate_all_sessions()` — full account logout by walking the `sessions:{user_id}` index (a ZSET scored by refresh expiry), no keyspace `SCAN`.
-- Logout endpoint supports both modes via `terminate_all_sessions` flag. It accepts an expired access token, but only the newest one of a live session: its JTI must match the session's `latest-access` key, which lives as long as the refresh token and goes with every wipe. An access token a refresh has replaced, or one from an ended session, identifies nothing, so a leaked copy cannot log its subject out everywhere. Logout everywhere with such a token, or with none, answers 401 and leaves the cookies: the client refreshes and tries again. A plain logout answers 200 and clears the cookies, but the session stays alive, so a client refreshes before it logs out.
+- Logout supports both modes via the `terminate_all_sessions` flag. It accepts an expired access token, but only the newest one of a live session, so a leaked old copy cannot log its subject out everywhere ([what each answer does](../src/user/auth/REFRESH_TOKEN_IMPLEMENTATION.md#transport-cookie-vs-body)).
 
 **Why it matters:** Stateless JWT alone cannot be revoked. Redis-backed JTI tracking adds revocation capability while preserving JWT's stateless verification for normal requests.
 
@@ -141,9 +141,9 @@ another realm's session invalidation.
 `src/user/auth/permissions/`
 
 Three-tier model:
-- `Permission` enum — granular permissions (view, create, edit, delete per resource).
+- `Permission` enum — one member per action a route or a policy checks.
 - `UserRole` enum — `ADMIN`, `EDITOR`, `VIEWER`.
-- `ROLE_PERMISSIONS` matrix — maps each role to its allowed permissions.
+- `ROLE_PERMISSIONS` matrix — maps each role to its allowed permissions. `VIEWER`, the role of a new account, holds none: anyone may register.
 - `require_permission()` — FastAPI dependency that checks RBAC only; account admission (active + verified) is enforced by `get_current_user`.
 
 **Why it matters:** Endpoint-level auth checks (`Depends(current_user)`) only verify identity. Permission checks verify authorization, preventing horizontal and vertical privilege escalation.
@@ -199,8 +199,6 @@ The application sets all six headers below. Behind Nginx, `X-Content-Type-Option
 | `Referrer-Policy` | `strict-origin-when-cross-origin` | Limits referrer leakage |
 | `Permissions-Policy` | `camera=(), microphone=(), geolocation=()` | Disables unnecessary browser APIs |
 | `Content-Security-Policy` | `default-src 'self'; frame-ancestors 'none'` | Restricts resource loading (relaxed for Swagger/Redoc paths) |
-
-Nginx additionally sets `server_tokens off` (hides version) and `client_max_body_size 20m` (kept in sync with `S3_MAX_UPLOAD_SIZE_BYTES`; the application caps everything but uploads at 1 MiB, see [Request Body Limits](#request-body-limits)).
 
 **Why it matters:** Headers are a zero-cost defense layer. HSTS prevents SSL stripping, CSP mitigates XSS, X-Frame-Options blocks clickjacking. Setting them in both layers keeps them on a request that reaches the app directly and on an error Nginx answers itself.
 
@@ -322,10 +320,6 @@ else through an SSH tunnel only. `firewall_public_tcp_ports` lists the public ho
 ports, `firewall_trusted_interfaces` admits a provider's private network. See
 [`infra/ansible/README.md`](../../infra/ansible/README.md).
 
-The same provisioning closes SSH to keys only, without root, for two accounts:
-`ops` for people (sudo) and `deploy` for CD (no sudo, no pty, no forwarding). The
-CD key is still a root key in effect, because `deploy` is in the `docker` group.
-
 [`ufw-docker`](https://github.com/chaifeng/ufw-docker) solves the same problem by
 wiring Docker traffic through UFW's `route` rules, if you would rather manage the
 policy from UFW alone.
@@ -343,7 +337,7 @@ public port via `DOCKER-USER`/`ufw-docker` closes that gap.
 - Unknown hosts are dropped: a `default_server` answers every Host that is not a configured `server_name` with 444 (no response at all), and under TLS refuses the handshake for an unknown SNI name. A forged Host never reaches the app, and nothing nginx builds — the http-to-https redirect uses `$server_name` — reflects one. The app itself never redirects to its slash-twin path (`redirect_slashes=False`), the one place it used to build a URL from the Host header.
 - Only GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS reach the app; TRACE and every other method answer a JSON 405 from nginx.
 - The errors nginx answers itself (400, 405, 413, 414, 421, 429, 502, 504) carry the same JSON body as the app's, never nginx's HTML page.
-- `/ready/` and `/health/` answer only loopback and private networks, the `app-network` gateways excepted (Docker forwards published-port connections it proxies from there); anyone else gets the app's JSON 404. `/live/` stays public.
+- `/ready/` and `/health/` are closed to the public, `/live/` is not ([Deployment notes](infra.md#deployment-notes)).
 - Flood limits per client, an IPv4 address or the /64 of an IPv6 one (`limit_req` and `limit_conn` in `main.conf` and `proxy.inc`): 100 requests a second with a burst of 400, and 200 requests in work at once. They sit above the application's limits per route and cover what those do not: routes without a limit. An office behind one address that opens twenty pages of twenty calls at once stays inside the burst. A request over a limit gets the application's 429 body with `retry_after`. `/live/` has its own budget, 10 a second with a burst of 20; `/ready/` and `/health/` have none, being closed to the public.
 - A WebSocket or a streamed answer counts toward the 200 for as long as it lives: raise `limit_conn` in a project that keeps several open per user.
 - **Behind a CDN or a load balancer, tell Nginx who the client is**, or all visitors count as one: set these in the API's `server` block, with the proxy's ranges. Nginx then passes the real address on, so `TRUST_PROXY_HOSTS` needs no change.
@@ -354,11 +348,11 @@ public port via `DOCKER-USER`/`ufw-docker` closes that gap.
   real_ip_recursive on;
   ```
 
-- `client_max_body_size 20m` — the upload limit, kept in sync with `S3_MAX_UPLOAD_SIZE_BYTES`. The lower cap for every other body is the application's ([Request Body Limits](#request-body-limits)): the template has no upload route nginx could name.
+- `client_max_body_size 20m` — the upload limit; the lower cap for every other body is the application's ([Request Body Limits](#request-body-limits)), since the template has no upload route nginx could name.
 - The request log leaves out the query string and the Referer, where one-time tokens travel. The nginx error log prints both when it refuses a probe or cannot reach the application; that format is fixed.
 - Proper proxy headers (`X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`).
 - WebSocket upgrade support with secure defaults.
-- Security headers in `security_headers.inc`, which every server and every error location includes; `proxy.inc` hides the application's copies of the same headers (`proxy_hide_header`), so a proxied response carries each once. nginx drops the enclosing level's `add_header` directives in any location that declares its own, and the JSON error pages add CORS headers, so a server-level copy alone never reached them.
+- [Security headers](#security-headers) in `security_headers.inc`, which every server and every error location includes. nginx drops the enclosing level's `add_header` directives in any location that declares its own, and the JSON error pages add CORS headers, so a server-level copy alone does not reach them.
 - `proxy.inc` holds the proxy body shared by the plain-http server and the TLS
   server in `tls.conf.example`, so the two cannot drift apart.
 - `Strict-Transport-Security` is sent by the application only, never by Nginx. Two
@@ -437,11 +431,29 @@ malformed command, a broken script) propagates, because that is a bug and hiding
 it would also burn the degradation reporter's cooldown and mute the report of a
 genuine outage.
 
-The price of failing open is on the write path: an invalidation that finds Redis
-unreachable is swallowed, the transaction still commits, and a value cached before
-the outage keeps serving until its TTL runs out. Route TTLs are the bound on that
-staleness; a project that needs a hard guarantee routes invalidation through the
-outbox instead.
+### When a stale value survives
+
+A write invalidates inside its transaction, so a read that starts after the write has
+answered sees the new value, and a value computed across it is not stored. Four gaps stay
+open, each bounded by the TTL. A project that needs a hard guarantee routes invalidation
+through the outbox instead.
+
+- Redis is unreachable at that moment: the deletion is swallowed and the transaction
+  commits. A value cached before the outage keeps serving, and one computed across it may
+  still be stored.
+- Redis starts refusing between the deletion inside the transaction and the one after the
+  commit: a value another request stored in between keeps serving.
+  `cleanup_unverified_users` invalidates only after its commit, so there any cached
+  summary of a deleted account does.
+- The process dies between the commit and the invalidation after it: a value another
+  request started computing in between keeps serving.
+- Redis restarts or fails over and loses the deletion: the counter comes back, and with it
+  every value stored under it.
+
+A write that touches many users at once (a bulk import, a role migration) clears them all
+with `await cache.invalidate_tags(USER_CACHE_TAG)` (`src/user/cache_keys.py`).
+
+### Keys and scopes
 
 **Key hygiene:** a cache key's `suffix` (`CacheKey(namespace, suffix, tags)`) must
 never carry an email address, phone number, token, or other identifying value that
@@ -513,9 +525,9 @@ another" once a shared cache sits on the request path.
 - Registration claims the same per-address slot as a resend. A busy address skips the email and the registration still succeeds.
 - `RetryMiddleware` (`taskiq_worker/middlewares.py`) retries tasks opted in via `retry_on_error=True`. By default a task runs at most 3 times, about 60 s apart. A `max_retry_delay` label doubles the delay before each retry up to that many seconds: the email tasks (`DELIVERY_RETRY_LABELS`, `src/core/email_service/tasks.py`) run up to 8 times over about 90 minutes, the longest delay 30 minutes. Each retry is written as JSON to a Redis schedule source (`ListRedisScheduleSource`, `taskiq_worker/broker.py`; its default serializer is pickle, which would run the code of anyone able to write to Redis) and fired by the scheduler process. A `NotRetryableError` ends a task at once: a mail whose every recipient the SMTP server refused as a wrong address (a 5xx code with enhanced status `5.1.x`, except `5.1.7` and `5.1.8`, which refuse the sender) is reported once, by its codes. Any other refusal, a quota or a blocklist included, is retried. An attachment that is missing from S3 or over the size limit ends the task the same way, except a missing one under `S3_TREAT_ACCESS_DENIED_AS_MISSING=true`, which may be a permission to fix. Delayed retries need the scheduler running, and idempotence-free tasks stay out.
 - Redis Streams delivery is at-least-once: a worker XACKs a message only after the task finishes, so a worker crash between sending the email and acking can redeliver the task and duplicate the send — an accepted trade-off, not a defect.
-- `infra/redis.conf` enables AOF (`appendfsync everysec`) alongside the RDB snapshots, since this Redis now also holds the task stream: an RDB-only setup can lose queued jobs written since the last snapshot on a crash.
+- `infra/redis.conf` enables AOF (`appendfsync everysec`) alongside the RDB snapshots, since this Redis also holds the task stream: an RDB-only setup can lose queued jobs written since the last snapshot on a crash.
 - `taskiq_worker/broker.py`'s `STREAM_MAXLEN` bounds stream growth (acked entries are never otherwise removed), sized well above any realistic backlog for this workload — `XADD MAXLEN` trims oldest-first regardless of ack state, so a cap sized too close to real traffic could discard unacknowledged work.
 - PII lifecycle: task payloads (email addresses, etc.) persist in the Redis stream until `STREAM_MAXLEN` trims them and live on disk in the AOF/RDB volume until then. Outbox rows keep the same task args in Postgres for 7 days after publishing, and for 30 days once they are `FAILED` (`outbox_purge`, `src/core/outbox/tasks.py`). Worker-side dedup keys (`taskiq:done:{task_id}`, 1-hour TTL, and the running claim `taskiq:running:{task_id}`, held while the task runs) and the delivery counter of an unknown task (`taskiq:unknown:{task_id}`, 1-day TTL) carry no payload.
-- `send_email_with_s3_attachments_task` (`src/core/email_service/tasks.py`) carries S3 object keys, never file bytes or local paths — the attachment content itself never touches the Redis stream or the outbox row, only the key string does. The task deletes the objects only after a confirmed send and only when called with `cleanup=True`, so a retry can re-download and re-send the same keys; a task picked up after S3 was disabled fails with `InfrastructureException` instead of silently dropping the attachment. Upload the objects before queueing the mail: the task does not wait for a missing one (see the retry rules above).
+- `send_email_with_s3_attachments_task` (`src/core/email_service/tasks.py`) carries S3 object keys, so the content of an attachment never touches the Redis stream or the outbox row. How to use it: [architecture.md](architecture.md#core-components-extended).
 
 **Why it matters:** taskiq serializes task arguments onto the Redis stream. Passing tokens or sensitive objects through it expands the attack surface. Creating tokens inside the task keeps sensitive material within the application boundary.

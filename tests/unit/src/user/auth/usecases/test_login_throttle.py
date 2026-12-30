@@ -22,25 +22,15 @@ from src.user.models import User
 from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
+from tests.fakes.users import FakeUsersRepository
 
 CREDENTIALS = LoginUserModel(email="user@example.com", password="plain-pass")
-
-
-class FakeUserRepository:
-    def __init__(self, user: User | None) -> None:
-        self._user = user
-        self.update = AsyncMock(return_value=user)
-
-    async def get_single(
-        self, session: FakeAsyncSession, **filters: object
-    ) -> User | None:
-        return self._user
 
 
 def build_uow(user: User | None, session: FakeAsyncSession) -> FakeUnitOfWork:
     return FakeUnitOfWork(
         session=session,
-        repositories={"users": FakeUserRepository(user)},
+        repositories={"users": FakeUsersRepository(*[user] if user else [])},
     )
 
 

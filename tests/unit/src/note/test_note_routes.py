@@ -1,5 +1,5 @@
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -10,7 +10,9 @@ from src.core.pagination import (
     make_paginated_response,
 )
 from src.note.dependencies import get_note_service
+from src.note.models import Note
 from src.note.schemas import NoteViewModel
+from src.note.services import NoteService
 from src.note.usecases.create_note import get_create_note_use_case
 from src.note.usecases.delete_note import get_delete_note_use_case
 from src.note.usecases.update_note import get_update_note_use_case
@@ -18,6 +20,7 @@ from src.user.auth.dependencies import get_current_user
 from src.user.enums import UserRole
 from tests.factories.note_factory import build_note
 from tests.factories.user_factory import build_user
+from tests.fakes.db import FakeAsyncSession
 from tests.helpers.overrides import DependencyOverrides
 from tests.helpers.providers import ProvideValue
 
@@ -44,18 +47,23 @@ class FakeDeleteNoteUseCase:
 class FakeNoteService:
     def __init__(
         self,
-        note=None,
-        not_found: bool = False,
         paginated: PaginatedResponse[NoteViewModel] | None = None,
     ) -> None:
-        self.get_single_or_404 = AsyncMock()
-        if not_found:
-            self.get_single_or_404.side_effect = InstanceNotFoundException(
-                "Note not found."
-            )
-        else:
-            self.get_single_or_404.return_value = note
         self.get_paginated_list = AsyncMock(return_value=paginated)
+
+
+class FakeNotesRepository:
+    model = Note
+
+    def __init__(self, note: Note) -> None:
+        self.note = note
+
+    async def get_single(self, *, id: UUID, **_: object) -> Note | None:
+        return self.note if self.note.id == id else None
+
+
+def service_with(note: Note) -> NoteService:
+    return NoteService(FakeNotesRepository(note), FakeAsyncSession())
 
 
 def note_view_from(note) -> NoteViewModel:
@@ -106,7 +114,7 @@ async def test_get_own_note_succeeds(
     current_user = build_user(role=UserRole.VIEWER)
     note = build_note(owner_id=current_user.id, title="Mine")
     dependency_overrides.set(get_current_user, ProvideValue(current_user))
-    dependency_overrides.set(get_note_service, ProvideValue(FakeNoteService(note=note)))
+    dependency_overrides.set(get_note_service, ProvideValue(service_with(note)))
 
     response = await async_client_with_fakes.get(f"/v1/notes/{note.id}")
 
@@ -122,7 +130,7 @@ async def test_get_foreign_note_without_permission_returns_404(
     current_user = build_user(role=UserRole.VIEWER)
     note = build_note(owner_id=uuid4(), title="Not mine")
     dependency_overrides.set(get_current_user, ProvideValue(current_user))
-    dependency_overrides.set(get_note_service, ProvideValue(FakeNoteService(note=note)))
+    dependency_overrides.set(get_note_service, ProvideValue(service_with(note)))
 
     response = await async_client_with_fakes.get(f"/v1/notes/{note.id}")
 
@@ -137,7 +145,7 @@ async def test_get_foreign_note_with_view_permission_succeeds(
     admin_user = build_user(role=UserRole.ADMIN)
     note = build_note(owner_id=uuid4(), title="Not mine")
     dependency_overrides.set(get_current_user, ProvideValue(admin_user))
-    dependency_overrides.set(get_note_service, ProvideValue(FakeNoteService(note=note)))
+    dependency_overrides.set(get_note_service, ProvideValue(service_with(note)))
 
     response = await async_client_with_fakes.get(f"/v1/notes/{note.id}")
 
@@ -152,7 +160,8 @@ async def test_get_missing_note_returns_404(
     current_user = build_user(role=UserRole.VIEWER)
     dependency_overrides.set(get_current_user, ProvideValue(current_user))
     dependency_overrides.set(
-        get_note_service, ProvideValue(FakeNoteService(not_found=True))
+        get_note_service,
+        ProvideValue(service_with(build_note(owner_id=current_user.id))),
     )
 
     response = await async_client_with_fakes.get(f"/v1/notes/{uuid4()}")

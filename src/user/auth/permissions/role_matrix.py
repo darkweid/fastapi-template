@@ -11,27 +11,7 @@ ROLE_PERMISSIONS: dict[UserRole, set[Permission]] = {
     # Admin holds every permission by definition, including any added later:
     # a hand-kept copy of the enum would silently fall behind the next member.
     UserRole.ADMIN: set(Permission),
-    UserRole.EDITOR: {
-        Permission.VIEW_DASHBOARD,
-        Permission.VIEW_PROFILE,
-        Permission.EDIT_PROFILE,
-        Permission.VIEW_USERS,
-        Permission.VIEW_CONTENT,
-        Permission.CREATE_CONTENT,
-        Permission.EDIT_CONTENT,
-        Permission.PUBLISH_CONTENT,
-        Permission.VIEW_INVOICES,
-        Permission.VIEW_PAYMENT_METHODS,
-        Permission.VIEW_REPORTS,
-        Permission.GENERATE_REPORT,
-        Permission.VIEW_SETTINGS,
-    },
-    UserRole.VIEWER: {
-        Permission.VIEW_DASHBOARD,
-        Permission.VIEW_PROFILE,
-        Permission.VIEW_CONTENT,
-        Permission.VIEW_INVOICES,
-        Permission.VIEW_PAYMENT_METHODS,
-        Permission.VIEW_REPORTS,
-    },
+    UserRole.EDITOR: {Permission.VIEW_USERS},
+    # The role a new account gets: whoever registers holds what stands here.
+    UserRole.VIEWER: set(),
 }
