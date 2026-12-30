@@ -190,6 +190,10 @@ def test_a_worker_has_time_for_its_first_heartbeat() -> None:
     assert int(healthcheck["start_interval"].removesuffix("s")) < MIN_UPTIME_SECONDS
 
 
+def test_the_scheduler_is_stopped_by_the_signal_it_handles() -> None:
+    assert _compose()["services"]["scheduler"]["stop_signal"] == "SIGINT"
+
+
 def test_a_profile_has_connections_for_a_rolling_deploy() -> None:
     """During a roll two app containers hold their pools at once beside the
     worker and the scheduler; past max_connections the new container fails its

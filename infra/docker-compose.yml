@@ -210,6 +210,9 @@ services:
     command: taskiq scheduler taskiq_worker.scheduler:scheduler
     restart: unless-stopped
     logging: *journald
+    # The scheduler has a handler for SIGINT alone: as PID 1 it ignores SIGTERM
+    # and is killed when the grace period ends.
+    stop_signal: SIGINT
     healthcheck:
       # A Redis ping would stay green while the scheduler loop fires nothing: the
       # check asserts the heartbeat the loop itself writes every minute
