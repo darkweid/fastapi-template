@@ -48,9 +48,13 @@ end
 return 0
 """
 
+# A claim that is gone is taken again: it lapses in a Redis outage longer than its
+# TTL, and one the run never got, because Redis was away at its start, is not there.
 RENEW_CLAIM_SCRIPT = """
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-    return redis.call('EXPIRE', KEYS[1], ARGV[2])
+local owner = redis.call('GET', KEYS[1])
+if not owner or owner == ARGV[1] then
+    redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+    return 1
 end
 return 0
 """
@@ -85,6 +89,7 @@ class IdempotencyReceiver(Receiver):
         super().__init__(*args, **kwargs)
         self._marker_client = get_marker_redis_singleton()
         self._reported_unknown_tasks: set[str] = set()
+        self._running_here: set[str] = set()
 
     async def prefetcher(
         self, queue: asyncio.Queue[Any], finish_event: asyncio.Event
@@ -175,6 +180,23 @@ class IdempotencyReceiver(Receiver):
         message: TaskiqMessage,
         ack_controller: AckController | None = None,
     ) -> TaskiqResult[Any]:
+        # Known without Redis: after a long outage the claim has lapsed, and the
+        # stream may hand this process the message it is still running.
+        if message.task_id in self._running_here:
+            _withhold_ack(ack_controller)
+            return _skipped()
+        self._running_here.add(message.task_id)
+        try:
+            return await self._run_claimed(target, message, ack_controller)
+        finally:
+            self._running_here.discard(message.task_id)
+
+    async def _run_claimed(
+        self,
+        target: Callable[..., Any],
+        message: TaskiqMessage,
+        ack_controller: AckController | None,
+    ) -> TaskiqResult[Any]:
         # Claim first, then read the marker. Read first, a run finishing in
         # between would write its marker and release its claim, and this
         # delivery would take the free claim and run again. A run releases only
@@ -212,7 +234,8 @@ class IdempotencyReceiver(Receiver):
         """Renew the claim for as long as the run lasts; cancelled when it ends.
 
         A renewal that fails is logged and the next one tried: the claim lapses
-        only if renewals keep failing for a whole TTL.
+        only if renewals keep failing for a whole TTL, and the next one that
+        succeeds takes it back unless another delivery holds it by then.
         """
         while True:
             await asyncio.sleep(CLAIM_RENEW_INTERVAL_SECONDS)

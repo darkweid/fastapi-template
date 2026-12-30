@@ -1,10 +1,11 @@
 from taskiq import InMemoryBroker
 from taskiq.abc.broker import AsyncBroker
 from taskiq.serializers import JSONSerializer
-from taskiq_redis import ListRedisScheduleSource, RedisStreamBroker
+from taskiq_redis import ListRedisScheduleSource
 
 from src.main.config import config
 from taskiq_worker.middlewares import RetryMiddleware, SentryMiddleware
+from taskiq_worker.stream_broker import ReconnectingStreamBroker
 
 # taskiq_redis never removes acked entries (XACK only clears the consumer
 # group's pending-entries list), so an uncapped stream grows forever. XADD
@@ -55,7 +56,7 @@ def create_production_broker() -> AsyncBroker:
     dummy backend (stores nothing) avoids keeping pickled payloads in Redis.
     Attach a RedisAsyncResultBackend here if a project ever needs results.
     """
-    stream_broker = RedisStreamBroker(
+    stream_broker = ReconnectingStreamBroker(
         url=config.redis.tasks_dsn,
         maxlen=STREAM_MAXLEN,
         approximate=True,
@@ -67,7 +68,7 @@ def create_production_broker() -> AsyncBroker:
         consumer_id="0",
     )
     # Retries are scheduled onto retry_schedule_source at now + delay; without
-    # a schedule source RedisStreamBroker ignores the `delay` label and every
+    # a schedule source the broker ignores the `delay` label and every
     # retry fires back-to-back. Delayed retries therefore require a running
     # scheduler process.
     stream_broker.add_middlewares(

@@ -178,17 +178,47 @@ async def test_a_concurrent_second_delivery_is_skipped() -> None:
         await release.wait()
         return success_result()
 
-    receiver = make_receiver(InMemoryRedis())  # type: ignore[arg-type]
+    client = InMemoryRedis()
+    receiver = make_receiver(client)  # type: ignore[arg-type]
+    other_process = make_receiver(client)  # type: ignore[arg-type]
 
     with patch.object(Receiver, "run_task", new=slow_run):
         first = asyncio.create_task(receiver.run_task(MagicMock(), make_message()))
         await started.wait()
-        second = await receiver.run_task(MagicMock(), make_message())
+        second = await other_process.run_task(MagicMock(), make_message())
         release.set()
         await first
 
     assert runs == 1
     assert second.is_err is False
+
+
+async def test_a_message_reclaimed_while_it_runs_here_is_left_unacked() -> None:
+    """A Redis outage outlasts the claim, and the first reclaim after it may hand
+    this process the message of a task it is still running."""
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_run(*_args: object, **_kwargs: object) -> TaskiqResult:
+        started.set()
+        await release.wait()
+        return success_result()
+
+    client = InMemoryRedis()
+    receiver = make_receiver(client)  # type: ignore[arg-type]
+    ack = AsyncMock()
+    reclaimed = AckController(ack)
+
+    with patch.object(Receiver, "run_task", side_effect=slow_run) as super_run:
+        first = asyncio.create_task(receiver.run_task(MagicMock(), make_message()))
+        await started.wait()
+        await client.delete(build_running_claim_key("row-uuid"))
+        await receiver.run_task(MagicMock(), make_message(), reclaimed)
+        release.set()
+        await first
+    await reclaimed.ack()
+
+    super_run.assert_called_once()
+    ack.assert_not_awaited()
 
 
 async def test_a_redelivery_after_a_failed_run_executes_again() -> None:
@@ -254,6 +284,28 @@ async def test_a_long_run_keeps_renewing_its_claim(
 
     assert len(renewals) == 1
     assert SHRUNK_TTL_SECONDS < renewals[0] <= RUNNING_CLAIM_TTL_SECONDS
+    assert await client.exists(claim_key) == 0
+
+
+async def test_a_lapsed_claim_is_taken_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After an outage longer than the claim another process would start the task
+    beside the run that is still alive."""
+    monkeypatch.setattr(receiver_module, "CLAIM_RENEW_INTERVAL_SECONDS", 0)
+    client = RenewalProbe()
+    receiver = make_receiver(client)  # type: ignore[arg-type]
+    claim_key = build_running_claim_key("row-uuid")
+
+    async def outlive_the_claim(*_args: object, **_kwargs: object) -> TaskiqResult:
+        token = await client.get(claim_key)
+        await client.delete(claim_key)
+        await client.wait_for_renewal()
+        assert await client.get(claim_key) == token
+        assert 0 < await client.ttl(claim_key) <= RUNNING_CLAIM_TTL_SECONDS
+        return success_result()
+
+    with patch.object(Receiver, "run_task", new=outlive_the_claim):
+        await receiver.run_task(MagicMock(), make_message())
+
     assert await client.exists(claim_key) == 0
 
 

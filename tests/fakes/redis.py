@@ -406,8 +406,10 @@ class InMemoryRedis:
             return self._drop(key)
         if normalized == RENEW_CLAIM_SCRIPT.strip():
             key = _normalize_key(keys_and_args[0])
-            if self._read(key) != _normalize_value(keys_and_args[1]):
+            token = _normalize_value(keys_and_args[1])
+            if self._read(key) not in (None, token):
                 return 0
+            self._write(key, token)
             self._expire(key, int(keys_and_args[2]))
             return 1
 

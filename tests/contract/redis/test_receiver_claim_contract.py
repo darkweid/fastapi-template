@@ -103,6 +103,22 @@ async def test_the_owner_renews_its_claim(
     assert await redis_backend.ttl(key) > SHRUNK_TTL_SECONDS
 
 
+async def test_the_owner_takes_a_lapsed_claim_back(
+    redis_backend: Redis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Redis outage longer than the TTL ends the claim of a run that goes on."""
+    monkeypatch.setattr(receiver_module, "CLAIM_RENEW_INTERVAL_SECONDS", 0)
+    probe = EvalProbe(redis_backend)
+    receiver = _receiver(probe)
+    task_id = uuid4().hex
+    key = build_running_claim_key(task_id)
+
+    await _renew_once(receiver, probe, task_id, "owner")
+
+    assert await redis_backend.get(key) == "owner"
+    assert 0 < await redis_backend.ttl(key) <= RUNNING_CLAIM_TTL_SECONDS
+
+
 async def test_a_stranger_cannot_renew_a_claim(
     redis_backend: Redis, monkeypatch: pytest.MonkeyPatch
 ) -> None:

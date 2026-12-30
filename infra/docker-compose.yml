@@ -178,8 +178,8 @@ services:
       # taskiq restarts a crashed process for ever, so the container stays up
       # whatever happens in it: the check asserts a heartbeat of every process
       # (taskiq_worker/worker_heartbeat.py). A process beats 15s after it starts
-      # to listen; a slow start and that wait fit into start_period. After it,
-      # retries x interval outlasts a Redis outage of about a minute.
+      # to listen; a slow start and that wait fit into start_period. A Redis
+      # outage does not turn it unhealthy: the processes wait it out.
       test: ["CMD", "python", "-m", "taskiq_worker.worker_heartbeat"]
       interval: 30s
       timeout: 10s
