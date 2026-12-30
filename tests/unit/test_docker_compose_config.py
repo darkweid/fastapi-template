@@ -112,7 +112,8 @@ def test_redis_keeps_what_it_accepted() -> None:
 
 def test_the_worker_runs_the_receiver_that_drops_duplicates() -> None:
     """taskiq's own receiver runs a task again on every redelivery."""
-    argv = shlex.split(_compose()["services"]["worker"]["command"])
+    shell = shlex.split(_compose()["services"]["worker"]["command"])
+    argv = shlex.split(shell[-1])
     receiver = argv[argv.index("--receiver") + 1]
 
     assert receiver == f"{IdempotencyReceiver.__module__}:IdempotencyReceiver"
