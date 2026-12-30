@@ -65,6 +65,7 @@ project name in place: `git checkout --` the files it names and run it again.
 | Test Postgres tag `template-postgres-test:19` | `infra/docker-compose.test.yml` | `myapp-postgres-test:19` |
 | Volume names `template-postgres-data`, `template-redis-data`, `template-nginx-upstream` | `infra/docker-compose.yml` | `myapp-postgres-data`, `myapp-redis-data`, `myapp-nginx-upstream` |
 | Integration-suite project prefix `template-test-$$` | `Makefile` | `myapp-test-$$` |
+| Names of locally built images that Dependabot skips, `template-*` | `.github/dependabot.yml` | `myapp-*` |
 | Docker network name `app-network` (the compose key stays `app-network`) | `infra/docker-compose.yml` | `myapp-network` |
 | IPv6 subnet, gateway and `ip_range`, the default `TRUST_PROXY_HOSTS`, the gateway `deny` | `infra/docker-compose.yml`, `src/main/config.py`, `.env.example`, `infra/nginx/proxy.inc` | a private `/64` derived from `NAME`, its `::1`, its upper `/65` |
 | With `SUBNET`: the IPv4 subnet, gateway and `ip_range`, the default `TRUST_PROXY_HOSTS`, the gateway `deny` | `infra/docker-compose.yml`, `src/main/config.py`, `.env.example`, `infra/nginx/proxy.inc` | the new `/24`, its `.1`, its upper `/25` |

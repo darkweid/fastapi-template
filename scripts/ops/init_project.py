@@ -60,6 +60,7 @@ NAME_PREFIX_COUNTS = {
     "infra/docker-compose.test.yml": 3,
     "infra/deploy/deploy.sh": 1,
     "Makefile": 1,
+    ".github/dependabot.yml": 1,
 }
 # Files holding an address of the default subnets: the network itself, the
 # TRUST_PROXY_HOSTS default and its example, and the gateway nginx denies on
