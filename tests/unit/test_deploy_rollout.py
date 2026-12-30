@@ -163,6 +163,22 @@ def test_a_failed_app_after_an_interrupted_deploy_goes_back_too(
     assert running.state["violations"] == []
 
 
+def test_a_worker_left_on_another_version_goes_back_with_a_failed_app(
+    running: DeployBox,
+) -> None:
+    """The rollback of v2 brought the app back and failed on the worker."""
+    running.health("v2", "worker", "unhealthy")
+    running.plan("fail", WORKER_STEP, nth=2)
+    running.deploy("v2")
+    assert running.versions()["app"] == ["v1"]
+    assert running.versions()["worker"] == ["v2"]
+    running.health("v3", "app", "unhealthy")
+
+    running.deploy("v3")
+
+    assert running.versions() == _all_on("v1")
+
+
 def test_the_app_goes_back_when_the_worker_cannot(running: DeployBox) -> None:
     """A fault of the box fails the worker of every version. The script used to
     exit there, with the app left on the new one."""
@@ -425,15 +441,29 @@ def test_a_success_prunes_old_versions_of_this_application_only(
     old = f"{REGISTRY}:sha-v0"
     foreign = "ghcr.io/acme/other:sha-v0"
     tags = {**running.state["tags"], old: "v0", foreign: "other"}
-    running.set(tags=tags, old=[old, foreign, f"{REGISTRY}:sha-v2"])
+    running.set(tags=tags, old=[old, foreign, f"{REGISTRY}:sha-v2", LAST_GOOD])
 
     result = running.deploy("v2")
 
     assert result.returncode == 0, result.stdout
     left = running.state["tags"]
     assert old not in left
-    assert {foreign, f"{REGISTRY}:sha-v2", LAST_GOOD} <= left.keys()
+    recent = f"{REGISTRY}:sha-v1"
+    assert {foreign, recent, f"{REGISTRY}:sha-v2", LAST_GOOD} <= left.keys()
     assert running.state["violations"] == []
+
+
+def test_the_good_version_survives_the_prune_of_a_box_that_builds(
+    running: DeployBox,
+) -> None:
+    """There it shares a repository with the builds, and a build that comes from the
+    cache keeps the date of the first one."""
+    running.set(old=[LAST_GOOD])
+
+    result = running.deploy("v2", build=True)
+
+    assert result.returncode == 0, result.stdout
+    assert running.state["tags"][LAST_GOOD] == "v2"
 
 
 def test_a_failed_prune_does_not_fail_a_deploy_that_worked(running: DeployBox) -> None:
@@ -466,6 +496,7 @@ def test_a_stack_left_on_two_versions_is_named(running: DeployBox) -> None:
 
     assert result.returncode == 1
     assert "do not run the same image" in result.stdout
+    assert "THE ROLLBACK IS INCOMPLETE" in result.stdout
 
 
 def test_backups_are_checked_before_the_migrations(box: DeployBox) -> None:

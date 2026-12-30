@@ -352,14 +352,18 @@ def image(args: list[str]) -> None:
     elif command == "ls":
         filters = [args[i + 1] for i, a in enumerate(args) if a == "--filter"]
         [reference] = [f[10:] for f in filters if f.startswith("reference=")]
+        by_age = "until=168h" in filters
         for tag in state["tags"]:
-            if tag.rsplit(":", 1)[0] == reference and tag in state["old"]:
+            matches = tag.rsplit(":", 1)[0] == reference
+            if matches and (tag in state["old"] or not by_age):
                 print(tag)
     elif command == "rm":
         for tag in args:
             del state["tags"][tag]
     elif command == "prune":
-        if not any(a.startswith("label=com.docker.compose.project=") for a in args):
+        compose_file = Path("infra/docker-compose.yml").read_text()
+        [project] = re.findall(r"^name: (\S+)$", compose_file, re.M)
+        if f"label=com.docker.compose.project={project}" not in args:
             violation("pruned the images of other projects")
     else:
         raise NotImplementedError
