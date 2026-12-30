@@ -47,7 +47,7 @@ refuse() {
 }
 
 ops_login() {
-    ssh -p 22022 -i "$keys/$1" -o BatchMode=yes -o IdentitiesOnly=yes ops@127.0.0.1 true
+    ssh -p "${port:-22022}" -i "$keys/$1" -o BatchMode=yes -o IdentitiesOnly=yes ops@127.0.0.1 true
 }
 
 echo "== a list without the operator's own key"
@@ -93,8 +93,20 @@ for account in ops deploy; do
     sudo mv "/home/$account/.ssh.ci" "/home/$account/.ssh"
 done
 
-echo "== a list with the operator on it"
-provision_with ops2 ops2
+# A move logs in on the old port until sshd listens on the new one, so a listed key that
+# either port refuses can leave no way in.
+moving="sshd_port=22023 bootstrap_port=22022"
+for port_with_block in 22023 22022; do
+    echo "== a port move, with a listed key that $port_with_block does not accept"
+    printf 'Match LocalPort %s\n    PubkeyAcceptedAlgorithms ssh-ed25519\n' "$port_with_block" | sudo tee "$planted" >/dev/null
+    extra_var="$moving" refuse ops rsa
+done
+sudo rm "$planted"
+
+echo "== a list with the operator on it, in a port move, and a % in the ssh arguments"
+extra_var="$moving" common_args="-o ControlPath=$keys/cm-%C" provision_with ops2 ops2
+port=22023 ops_login ops2 || fail "ops cannot log in on the new port"
+extra_var="sshd_port=22022 bootstrap_port=22023" provision_with ops2 ops2
 ops_login ops2 || fail "ops cannot log in with the listed key"
 if ops_login ops; then fail "a key that left the list still logs in"; fi
 
@@ -122,6 +134,28 @@ ops_login ops2 || fail "sshd does not read the second path"
 sudo ln -s "$second_path/ops" "$listed_keys"
 refuse ops2 ops2
 sudo chmod "$home_mode" /home/ops
+
+# The list names the keys the file already holds, so only the file itself is wrong.
+echo "== an authorized_keys that cannot be replaced, and a listed key in the second path"
+sudo chattr +i "$ssh_dir/authorized_keys"
+refused_with="Operation not permitted" refuse ops2 ops2
+sudo chattr -i "$ssh_dir/authorized_keys"
+
+for state in "root 600" "ops 666"; do
+    echo "== an authorized_keys that sshd ignores ($state), and a listed key in the second path"
+    for account in ops deploy; do
+        sudo chown "${state% *}:" "/home/$account/.ssh/authorized_keys"
+        sudo chmod "${state#* }" "/home/$account/.ssh/authorized_keys"
+    done
+    sudo sed -i '/^AuthorizedKeysFile/d' /etc/ssh/sshd_config.d/00-hardening.conf
+    sudo systemctl restart ssh.socket ssh.service
+    provision_with ops2 ops2
+    ops_login ops2 || fail "sshd refuses the authorized_keys the run left"
+    for account in ops deploy; do
+        [ "$(sudo stat -c '%U:%G %a' "/home/$account/.ssh/authorized_keys")" = "$account:$account 600" ] ||
+            fail "sshd still ignores the authorized_keys of $account"
+    done
+done
 sudo rm -r "$planted" "$second_path"
 sudo systemctl restart ssh.socket ssh.service
 

@@ -157,20 +157,26 @@ than the running service.
 ## Changing the operators' keys
 
 Edit `users_ops_authorized_keys` and run `make server-provision ENV=production`. The
-run first logs in with only the listed keys accepted, and then writes the list. When
-that login fails - your own key is not on the list, has a typo or is of a type the
-server's sshd does not accept - the run stops and no key was changed: fix the list
-and run it again. To replace your own key, have the new private key available to ssh
-before the run. A hardware key has 60 seconds to be touched.
+run first logs in with only the listed keys accepted, through a file of its own, and
+then makes that file `authorized_keys`. When that login fails - your own key is not on
+the list, has a typo or is of a type the server's sshd does not accept - the run stops
+and no key was changed: fix the list and run it again. To replace your own key, have
+the new private key available to ssh before the run. A hardware key has 60 seconds to
+be touched.
 
-Two states of the server stop the run too, again with no key changed. A `~/.ssh` or
-`authorized_keys` of `ops` or `deploy` that is a symbolic link: put a real directory or
-file with the same keys in its place. And a `/home/ops` that others can write to: sshd
-then ignores the keys in it, so close it with `sudo chmod go-w /home/ops`.
+Three states of the server stop the run too, again with no key of `ops` changed. A
+`~/.ssh` or `authorized_keys` of `ops` or `deploy` that is a symbolic link: put a real
+directory or file with the same keys in its place. A `/home/ops` that
+others can write to: sshd then ignores the keys in it, so close it with
+`sudo chmod go-w /home/ops`. And an `authorized_keys` with the immutable flag
+(`Operation not permitted`): clear it with `sudo chattr -i /home/ops/.ssh/authorized_keys`.
 
 That login comes through the server itself, so a key with a `from=` or `command=`
 option never passes it, even when the option is right: run a change of the list with
 another listed key that has neither.
+
+When the run also moves the SSH port, both ports must accept a listed key. If a `Match`
+block makes one of them refuse it, move the port first and change the list after that.
 
 Behind a jump host, write it as `ansible_ssh_common_args: -o ProxyJump=<host>`. With
 `-J <host>` every other run works, but ssh refuses it beside the `ProxyCommand` this

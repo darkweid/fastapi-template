@@ -18,12 +18,13 @@
     path: /home/ops/.ssh/authorized_keys2
   register: users_ops_second_file
 
-# For this connection's addresses and port, so a Match block counts as it will at the
-# next login.
+# For this connection's addresses, so a Match block counts as it will at the next login.
+# A port move logs in on both ports: on the current one until sshd listens on the new one.
 - name: Read what the server requires of a key
   ansible.builtin.command: >-
     /usr/sbin/sshd -T
-    -C user=ops,host={{ base_operator_address }},addr={{ base_operator_address }},laddr={{ base_server_address }},lport={{ base_server_port }}
+    -C user=ops,host={{ base_operator_address }},addr={{ base_operator_address }},laddr={{ base_server_address }},lport={{ item }}
+  loop: "{{ [base_server_port, sshd_port | string] | unique }}"
   register: users_ops_sshd_effective
   changed_when: false
   check_mode: false
@@ -38,16 +39,19 @@
 # to an sshd of its own, started through the connection that already works, which
 # accepts the listed keys and nothing else. The sshd role leaves authorized_keys as the
 # only file sshd reads, so a key that is in another one needs the same proof.
+# The file that passed becomes authorized_keys itself: one written after the proof could
+# still differ from it in its owner, its mode or a flag, and sshd would refuse it.
 - name: Prove a login with a listed key
   when:
     - users_ops_keys_difference is changed or users_ops_other_key_files != []
     - not ansible_check_mode
   vars:
     users_ops_other_key_files: >-
-      {{ (users_ops_sshd_effective.stdout_lines | select('match', 'authorizedkeysfile ') | first).split()[1:]
-         | difference(['.ssh/authorized_keys'] + ([] if users_ops_second_file.stat.exists else ['.ssh/authorized_keys2'])) }}
+      {{ users_ops_sshd_effective.results | map(attribute='stdout_lines') | flatten
+         | select('match', 'authorizedkeysfile ') | map('split') | flatten
+         | difference(['authorizedkeysfile', '.ssh/authorized_keys'] + ([] if users_ops_second_file.stat.exists else ['.ssh/authorized_keys2'])) }}
   block:
-    # As the last task leaves it, so the login below is judged by the same directory.
+    # sshd judges the directory as well as the file, in the login below and in every later one.
     - name: Make the key directory belong to ops
       ansible.builtin.file:
         path: /home/ops/.ssh
@@ -78,11 +82,14 @@
     - name: Hold the listed keys to the same requirements
       ansible.builtin.copy:
         dest: "{{ users_ops_listed_keys_sshd_config }}"
-        content: "{{ users_ops_sshd_effective.stdout_lines | select('match', users_ops_key_settings_line) | join('\n') }}\n"
+        content: "{{ item.stdout_lines | select('match', users_ops_key_settings_line) | join('\n') }}\n"
         owner: root
         group: root
         mode: "0600"
         validate: /usr/sbin/sshd -t -f %s
+      loop: "{{ users_ops_sshd_effective.results }}"
+      loop_control:
+        label: port {{ item.item }}
       vars:
         users_ops_key_settings_line: "({{ users_ops_key_settings | join('|') }}) "
 
@@ -90,6 +97,9 @@
     # own sshd by another way proves nothing here.
     - name: Log in with the listed keys only
       ansible.builtin.command: printenv USERS_OPS_LISTED_KEYS_ONLY
+      loop: "{{ users_ops_sshd_effective.results }}"
+      loop_control:
+        label: port {{ item.item }}
       register: users_ops_login
       changed_when: false
       failed_when: false
@@ -99,12 +109,13 @@
         # First on the command line, and ssh keeps the first value it is given: a
         # ProxyJump in ansible_ssh_common_args applies to the inner ssh only. The
         # default of 10 seconds is too short to find and touch a hardware key.
+        # This ssh expands % in a ProxyCommand; the inner one must receive it as written.
         ansible_ssh_args: >-
-          -o ControlPath=none -o ConnectTimeout=60 -o {{ ('ProxyCommand=' ~ users_ops_listed_keys_sshd) | quote }}
+          -o ControlPath=none -o ConnectTimeout=60 -o {{ ('ProxyCommand=' ~ (users_ops_listed_keys_sshd | replace('%', '%%'))) | quote }}
 
     - name: Change nothing when no listed key can log in
       ansible.builtin.assert:
-        that: users_ops_login.stdout | default('') == 'yes'
+        that: users_ops_login.results | map(attribute='stdout', default='') | unique == ['yes']
         fail_msg: >-
           No login with a key in users_ops_authorized_keys alone. The keys on the
           server were not changed, so your current key still works. Check that your key
@@ -113,8 +124,17 @@
           command= cannot pass even when the option is right, because this login comes
           through the server itself: run this with another listed key that has neither.
           A jump host in ansible_ssh_common_args must be written -o ProxyJump=<host>,
-          not -J <host>. ssh said: {{ users_ops_login.msg | default('nothing') }}
+          not -J <host>. In a port move both ports must accept the key: move the port
+          first, then change the list. ssh said:
+          {{ users_ops_login.results | map(attribute='msg', default='') | select | join('; ') | default('nothing', true) }}
         quiet: true
+
+    - name: Make the proven file the authorized_keys of ops
+      ansible.builtin.command:
+        argv: [mv, -fT, "/home/ops/{{ users_ops_listed_keys_file }}", /home/ops/.ssh/authorized_keys]
+      changed_when: true
+      vars:
+        ansible_become: false
 
   always:
     - name: Remove the file of listed keys
@@ -123,9 +143,3 @@
         state: absent
       vars:
         ansible_become: false
-
-- name: Authorise the listed keys and no others
-  ansible.posix.authorized_key:
-    user: ops
-    key: "{{ users_ops_authorized_keys | join('\n') }}"
-    exclusive: true
