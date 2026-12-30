@@ -31,24 +31,92 @@ permissions:
   actions: read
   packages: read
 
+# The CI run that triggered this one, for deploy_gate.sh; empty on a dispatch.
+env:
+  RUN_ID: ${{ github.event.workflow_run.id }}
+  RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+  RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+  WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+  HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+  BRANCH: ${{ inputs.branch }}
+
 jobs:
+  # Whether this run has anything to deploy: CI built an image, and no later push
+  # built a newer one. Outside the deploy's concurrency group, where a new run
+  # replaces the pending one: a documentation commit would drop a code deploy
+  # that waits for its turn, then find that it has nothing to deploy itself.
+  gate:
+    name: Find the image to deploy
+    # A manual dispatch always carries intent, so it skips the workflow_run
+    # conclusion/event/branch checks that exist only to filter the automatic
+    # trigger down to "CI passed on this environment's branch".
+    if: >-
+      ${{ github.event_name == 'workflow_run' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_branch == inputs.branch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      deploy: ${{ steps.gate.outputs.deploy }}
+
+    steps:
+      # The default branch, where this file comes from too, so the commit being
+      # judged does not have to carry the script.
+      - name: Checkout the scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Check the triggering run and the later ones
+        id: gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deploy="$(.github/scripts/deploy_gate.sh)"
+          echo "deploy=${deploy}" >> "$GITHUB_OUTPUT"
+
+  # The deploy job announces its own failures; a gate that could not decide never
+  # reaches it.
+  gate-alert:
+    name: Report an undecided deploy
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.result == 'failure' }}
+    environment:
+      name: ${{ inputs.environment }}
+      deployment: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+
+    steps:
+      - name: Telegram notification
+        env:
+          ALERT_BOT_TOKEN: ${{ secrets.ALERT_BOT_TOKEN }}
+          ALERT_CHAT_ID: ${{ secrets.ALERT_CHAT_ID }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          PIPELINE_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          curl -s --fail-with-body -X POST "https://api.telegram.org/bot${ALERT_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${ALERT_CHAT_ID}" \
+            --data-urlencode "text=NOT DEPLOYED to ${ENVIRONMENT}: GitHub did not say whether CI built an image. Run CD by hand on branch ${BRANCH} with image_tag=sha-${HEAD_SHA:0:12}. ${PIPELINE_URL}" \
+            || echo "::warning::The Telegram notification was not sent."
+
   deploy:
     name: Deploy
+    needs: gate
     # The DEPLOY_ENABLED gate lives in the caller: environment variables are not
     # readable in a job-level `if`, because the environment is only resolved once
     # the job starts. Here the environment is simply where the server secrets and
     # APP_DIR come from.
     environment: ${{ inputs.environment }}
-    # A manual dispatch always carries intent, so it skips the workflow_run
-    # conclusion/event/branch checks that exist only to filter the automatic
-    # trigger down to "CI passed on this environment's branch".
-    if: >-
-      ${{ github.event_name == 'workflow_dispatch' ||
-          (github.event.workflow_run.conclusion == 'success' &&
-           github.event.workflow_run.event == 'push' &&
-           github.event.workflow_run.head_branch == inputs.branch) }}
+    # A dispatch skips the gate, and `!cancelled()` is what lets this job run
+    # after a skipped one.
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.gate.outputs.deploy == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The 15 minutes this may wait for a deploy started by hand, and 30 to work.
+    timeout-minutes: 45
     # Never cancelled and never parallel within one environment: two merges must
     # not run two migrations against the same database at once. Environments are
     # separate machines with separate databases, so they queue independently.
@@ -82,16 +150,17 @@ jobs:
         id: ref
         env:
           INPUT_TAG: ${{ inputs.image_tag }}
+          CI_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             if [ -z "$INPUT_TAG" ]; then
-              sha="${{ github.sha }}"
+              sha="$GITHUB_SHA"
             else
-              if ! printf '%s' "$INPUT_TAG" | grep -qE '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'; then
+              if [[ ! "$INPUT_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
                 echo "::error::image_tag '$INPUT_TAG' has an invalid shape."
                 exit 1
               fi
-              if ! printf '%s' "$INPUT_TAG" | grep -qE '^sha-[0-9a-f]{12}$'; then
+              if [[ ! "$INPUT_TAG" =~ ^sha-[0-9a-f]{12}$ ]]; then
                 echo "::error::image_tag must be blank or match sha-<12 lowercase hex chars> - CI never produces any other shape. Got '$INPUT_TAG'."
                 exit 1
               fi
@@ -103,55 +172,26 @@ jobs:
               git checkout --quiet "$sha"
             fi
           else
-            sha="${{ github.event.workflow_run.head_sha }}"
+            sha="$CI_SHA"
           fi
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
-      # CI skips the image build for a push made up entirely of documentation,
-      # so there is not always a sha- tag to pull. The triggering run itself
-      # says whether it built one: CI classifies the whole push, and a commit
-      # range judged again here could disagree - a push whose last commit is
-      # documentation and whose earlier ones are code would skip a deploy that
-      # was due. The attempt, not the run: a re-run of a failed build is what
-      # triggered this job.
-      #
-      # Only a skipped build means "nothing to deploy". CI always defines the
-      # build job, so an answer without it is an incomplete API response, seen
-      # right after CI finished: it is asked again, and if the job is still
-      # missing the run fails, since a green run that deployed nothing goes
-      # unnoticed.
-      #
-      # A manual dispatch is explicit intent and is never gated.
-      - name: Check that CI built the image
-        id: built
+      # The queue and an environment's reviewers can hold this job for hours after
+      # the gate answered. The script comes from the default branch, as in `gate`.
+      - name: Check that no newer image was built meanwhile
+        id: newer
         if: github.event_name != 'workflow_dispatch'
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
-          for try in 1 2 3 4 5 6; do
-            conclusion="$(gh api --paginate \
-              "repos/${{ github.repository }}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" \
-              --jq '.jobs[] | select(.name | endswith("Build & push image")) | .conclusion')"
-            if [ -n "$conclusion" ] || [ "$try" -eq 6 ]; then
-              break
-            fi
-            sleep 10
-          done
-          case "$conclusion" in
-            success)
-              echo "image=true" >> "$GITHUB_OUTPUT"
-              ;;
-            skipped)
-              echo "::notice::CI run ${RUN_ID} skipped the image build; nothing to deploy."
-              echo "image=false" >> "$GITHUB_OUTPUT"
-              ;;
-            *)
-              echo "::error::CI run ${RUN_ID} has no finished build job (got '${conclusion:-absent}'). Run this workflow by hand to deploy."
-              exit 1
-              ;;
-          esac
+          git show "${GITHUB_SHA}:.github/scripts/deploy_gate.sh" > "${RUNNER_TEMP}/deploy_gate.sh"
+          deploy="$(bash "${RUNNER_TEMP}/deploy_gate.sh")"
+          if [ "$deploy" != "true" ]; then
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+            echo "::error::A newer commit was built while this deploy waited; nothing was deployed."
+            exit 1
+          fi
 
       - name: Compute image and tag
         id: meta
@@ -166,12 +206,12 @@ jobs:
       # Keyscanning inside the job would trust whatever answers, which is the
       # same hole as StrictHostKeyChecking=no.
       - name: Set up SSH
-        if: steps.built.outputs.image != 'false'
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SERVER_IP: ${{ secrets.SERVER_IP }}
+          ENVIRONMENT: ${{ inputs.environment }}
         run: |
           # An unset value here would otherwise surface as an opaque ssh failure
           # further down; check emptiness only, never print the value itself.
@@ -181,7 +221,7 @@ jobs:
           [ -z "$SSH_USER" ] && missing="${missing}SSH_USER "
           [ -z "$SERVER_IP" ] && missing="${missing}SERVER_IP "
           if [ -n "$missing" ]; then
-            echo "::error::Missing secret(s) for the ${{ inputs.environment }} environment: ${missing}(Settings -> Environments)."
+            echo "::error::Missing secret(s) for the ${ENVIRONMENT} environment: ${missing}(Settings -> Environments)."
             exit 1
           fi
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
@@ -195,7 +235,6 @@ jobs:
 
       - name: Deploy over SSH
         id: deploy
-        if: steps.built.outputs.image != 'false'
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
           TAG: ${{ steps.meta.outputs.tag }}
@@ -208,9 +247,10 @@ jobs:
           # Some providers hand a box over on another port (22022 at Spaceship).
           # Read through env and validated below, like APP_DIR.
           SSH_PORT: ${{ vars.SSH_PORT }}
+          ENVIRONMENT: ${{ inputs.environment }}
         run: |
           if [ -z "$APP_DIR" ]; then
-            echo "::error::APP_DIR is not set for the ${{ inputs.environment }} environment (Settings -> Environments -> Variables)."
+            echo "::error::APP_DIR is not set for the ${ENVIRONMENT} environment (Settings -> Environments -> Variables)."
             exit 1
           fi
           ssh_port="${SSH_PORT:-22}"
@@ -230,21 +270,29 @@ jobs:
             "${{ secrets.SSH_USER }}@${{ secrets.SERVER_IP }}" bash -s <<EOF
           set -euo pipefail
           cd "$APP_DIR"
+          # The lock of infra/deploy/deploy.sh, taken before the checkout moves: a
+          # deploy started by hand must not find files of another version under it.
+          exec 9<.
+          if ! flock -n 9; then
+            echo "[deploy] another deploy or a restore is running on this box; waiting up to 15 minutes"
+            flock -w 900 9 || { echo "[deploy] it still runs; nothing was deployed"; exit 1; }
+          fi
           git fetch --quiet origin
           git checkout --quiet ${{ steps.ref.outputs.sha }}
-          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          echo "${{ github.token }}" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           # The token would otherwise sit base64-encoded in ~/.docker/config.json
           # on the box until the next deploy overwrites it.
           trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
-          BUILD=0 APP_IMAGE="${IMAGE}:${TAG}" bash infra/deploy/deploy.sh
+          DEPLOY_LOCK_FD=9 BUILD=0 APP_IMAGE="${IMAGE}:${TAG}" bash infra/deploy/deploy.sh
           EOF
 
       - name: Telegram notification
-        # Skipped alongside the deploy it reports on: a skipped step has outcome
-        # `skipped`, which the body below would render as FAILED for a deploy
-        # that never ran. `always()` still has to stay, so a genuine failure in
-        # an earlier step is announced.
-        if: always() && steps.built.outputs.image != 'false'
+        if: always()
+        env:
+          ALERT_BOT_TOKEN: ${{ secrets.ALERT_BOT_TOKEN }}
+          ALERT_CHAT_ID: ${{ secrets.ALERT_CHAT_ID }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          SUPERSEDED: ${{ steps.newer.outputs.superseded }}
         run: |
           # `if: always()` above is what keeps this step alive after a failed
           # deploy - the case the alert exists for. The step's own shell is still
@@ -260,9 +308,11 @@ jobs:
 
           # The chat is shared by every environment, so the environment has to be
           # visible in the first line - not only in the body.
-          ENVIRONMENT_LABEL=$(echo "${{ inputs.environment }}" | tr '[:lower:]' '[:upper:]')
+          ENVIRONMENT_LABEL=$(echo "$ENVIRONMENT" | tr '[:lower:]' '[:upper:]')
           if [ "${{ steps.deploy.outcome }}" = "success" ]; then
             STATUS="✅ <b>SUCCESS</b> · ${ENVIRONMENT_LABEL}"
+          elif [ "${SUPERSEDED:-}" = "true" ]; then
+            STATUS="⏭️ <b>SUPERSEDED</b> by a newer build, nothing deployed · ${ENVIRONMENT_LABEL}"
           else
             STATUS="❌ <b>FAILED</b> · ${ENVIRONMENT_LABEL}"
           fi
@@ -295,9 +345,10 @@ jobs:
           🔗 <b>Pipeline</b>: <a href=\"${PIPELINE_URL}\">Open</a>
           📝 <b>Commit</b>: ${COMMIT_MSG}"
 
-          # --fail-with-body: a message Telegram rejects (e.g. still-malformed HTML)
-          # now fails this step loudly instead of curl -s swallowing the 400 body.
-          curl -s --fail-with-body -X POST "https://api.telegram.org/bot${{ secrets.ALERT_BOT_TOKEN }}/sendMessage" \
-            --data-urlencode "chat_id=${{ secrets.ALERT_CHAT_ID }}" \
+          # --fail-with-body prints Telegram's reason for refusing a message. Only
+          # a warning: the run's colour says whether the deploy worked.
+          curl -s --fail-with-body -X POST "https://api.telegram.org/bot${ALERT_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${ALERT_CHAT_ID}" \
             --data-urlencode "parse_mode=HTML" \
-            --data-urlencode "text=${MESSAGE}"
+            --data-urlencode "text=${MESSAGE}" \
+            || echo "::warning::The Telegram notification was not sent."

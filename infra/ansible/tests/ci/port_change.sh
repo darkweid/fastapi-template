@@ -75,7 +75,10 @@ if ufw_allows 2225; then fail "the refused move opened 2225/tcp in ufw"; fi
 ops_login 22022 || fail "ops can no longer log in on 22022"
 
 echo "== a move that succeeds"
-provision -e sshd_port=2222 -e bootstrap_port=22022
+# An inventory may set become itself; the host keys still belong to this user's file.
+printf '[app_servers:vars]\nansible_become=True\n' > "$keys/become.ini"
+provision -i "$keys/become.ini" -e sshd_port=2222 -e bootstrap_port=22022
+ssh-keygen -F '[127.0.0.1]:2222' >/dev/null || fail "the run did not trust the host keys on 2222"
 listening 2222 || fail "sshd does not listen on 2222"
 if listening 22022; then fail "sshd still listens on 22022"; fi
 ops_login 2222 || fail "ops cannot log in on 2222"

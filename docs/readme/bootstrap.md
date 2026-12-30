@@ -94,11 +94,11 @@ docker volume rm template-postgres-data template-redis-data template-nginx-upstr
 When it creates `.env`, the command lists the values the deploy gate
 (`scripts/ops/check_env.py`) would still refuse in it: the `-not-real`
 placeholders it cannot generate (`EMAIL_PASSWORD`, `SENTRY_DSN`, the `S3_*` keys once
-`S3_ENABLED` is on), a `PUBLIC_BASE_URL` pointing at localhost and an empty
-`RESOURCE_PROFILE`. A `.env` that
-already existed is left alone and not listed; the command prints the
-`PROJECT_NAME` and `TRUST_PROXY_HOSTS` lines it needs instead. Then it lists
-what is left by hand:
+`S3_ENABLED` is on), the example `EMAIL_USER` and `EMAIL_FROM_NAME`, a
+`PUBLIC_BASE_URL` or a CORS origin pointing at localhost and an empty
+`RESOURCE_PROFILE`. A `.env` that already existed is left alone and not listed;
+the command prints the `PROJECT_NAME` and `TRUST_PROXY_HOSTS` lines it needs
+instead. Then it lists what is left by hand:
 
 - If a stack of this checkout ever ran: the cleanup above.
 - README badges and links point at `darkweid/fastapi-template` — swap the
@@ -179,10 +179,14 @@ changing either later signs every session out and voids every emailed link.
 ### Other credentials
 
 `make init-project` fills `POSTGRES_PASSWORD`, `REDIS_PASSWORD` and
-`DOCS_PASSWORD`; the rest are yours.
+`DOCS_PASSWORD`; the rest are yours. Compose expands `$name` in `.env`, so
+`pa$word1` would arrive as `pa`: put a value with a `$` in single quotes.
+`check_env.py` refuses it otherwise, as it does a blank Postgres or Redis password
+and the example `EMAIL_USER` and `EMAIL_FROM_NAME`.
 
 - `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`
-- `REDIS_PASSWORD`
+- `REDIS_PASSWORD` — no whitespace and none of ``" ' ` \ ; & | < > ( )``: it stands in the
+  command line of the redis service, which compose splits there. `check_env.py` refuses it.
 - `EMAIL_SERVER` / `EMAIL_PORT` / `EMAIL_USER` / `EMAIL_PASSWORD` / `EMAIL_FROM_NAME`
 - `DOCS_PASSWORD` — 32 characters minimum and **ASCII only**; HTTP Basic reaches
   FastAPI as ASCII, so a non-ASCII password locks the operator out with a bare
@@ -203,7 +207,7 @@ changing either later signs every session out and voids every emailed link.
 - `EMAIL_LOGO_URL` — the logo above every mail, as an absolute URL a mail client
   can load. Blank sends mail without a logo. The team and service names are in
   `src/core/email_service/templates/base.html`.
-- `CORS_ALLOWED_ORIGINS` — JSON list.
+- `CORS_ALLOWED_ORIGINS` — JSON list; a localhost origin is refused in a deploy.
 - `COOKIE_DOMAIN`, `COOKIE_SAMESITE`, `COOKIE_SECURE` — see the README
   *Auth Cookie & CSRF Configuration* section for the cross-origin SPA case.
 - `TRUST_PROXY_HOSTS` — the real proxy hops. `*` is rejected at startup, as is
@@ -226,7 +230,7 @@ changing either later signs every session out and voids every emailed link.
   project stores files; while it is off those credentials stay dormant and the
   deploy gate ignores them.
 - `SENTRY_ENABLED`, `SENTRY_DSN`, `SENTRY_ENV` — Sentry is a no-op under
-  `DEBUG` / `TESTING` regardless.
+  `DEBUG` / `TESTING` regardless. `check_env.py` refuses it enabled without a DSN.
 
 `.env.test` ships filled and is picked up whenever `TESTING=true`. Leave it
 alone unless you change the test stack itself.
@@ -337,11 +341,12 @@ before the environment resolves and would read an environment variable as empty.
 | `SSH_PORT` | Environment variable | The server's SSH port, when it is not 22 (some providers hand servers over on 22022). |
 | `SSH_PRIVATE_KEY`, `SSH_KNOWN_HOSTS`, `SSH_USER`, `SERVER_IP` | Environment secret | Access to that environment's server. Per environment, so a staging key cannot reach production. `SSH_USER` is `deploy`; `SERVER_IP` and `SSH_KNOWN_HOSTS` are printed by `make server-provision`, read from the server over a connection you verified. |
 | `ALERT_BOT_TOKEN`, `ALERT_CHAT_ID` | Environment secret | Telegram deploy notifications. |
-| `GITLEAKS_LICENSE` | Repository secret, optional | Only needed when the repository is owned by an organization. |
 | `PRECOMMIT_BOT_TOKEN` | Repository secret, optional | Lets the pre-commit autoupdate workflow open PRs that trigger CI. |
 
-Details, including how to mint `PRECOMMIT_BOT_TOKEN`, are in
-[contributing.md](contributing.md).
+Restrict the `production` environment to the `main` branch, or a workflow on any
+branch can read its secrets, and make the CI checks required for `main`. The
+check names, the staging exception and how to mint `PRECOMMIT_BOT_TOKEN` are in
+[contributing.md](contributing.md#required-checks-and-branch-rules).
 
 ### Documentation-only changes skip the pipeline
 
@@ -352,10 +357,14 @@ forward, or runs `unit-tests` when none can be carried), and does not deploy. `l
 markdown: gating it would let a documentation PR merge a violation that then
 fails the next code PR, on a commit that did not cause it. The `changes` job in `_ci.yml`
 calls `.github/actions/docs-only-change`, which asks
-`scripts/ops/docs_only_change.py` whether every changed path is documentation;
+`scripts/ops/docs_only_change.py` whether every changed path is documentation. A
+push is compared with the last commit whose CI succeeded on that branch, so code
+from a cancelled or failed run still counts;
 `_deploy.yml` deploys only when that run's image build succeeded, and
 fails, rather than skip the deploy, when GitHub's answer about the run still
-lacks the build job after a minute of retries; run CD by hand then. On
+lacks the build job after a minute of retries; run CD by hand then, on that branch
+with `image_tag=sha-<first 12 of the commit>`: a blank tag takes the branch head,
+which may be a documentation commit without an image. On
 a private fork this is the difference between roughly three billed Actions minutes
 and roughly twenty-five.
 

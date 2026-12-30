@@ -8,9 +8,11 @@ from scripts.ops.check_env import (
     SECRET_KEY_PATTERN,
     collect_backup_problems,
     collect_problems,
+    collect_quoting_problems,
     main,
     parse_env,
     parse_raw_env,
+    parse_value,
 )
 from src.main.config import JWTConfig
 
@@ -24,7 +26,7 @@ EXAMPLE = {
     "PUBLIC_BASE_URL": "http://localhost:3000",
     "JWT_USER_SECRET_KEY": "example-jwt-user-secret-key-not-real",
     "ACCESS_TOKEN_EXPIRE_MINUTES": "30",
-    "EMAIL_USER": "user@example.com",
+    "EMAIL_USER": "user@gmail.com",
     "RESOURCE_PROFILE": "",
     "JWT_ISSUER": "fastapi-template",
 }
@@ -147,10 +149,238 @@ def test_expiry_setting_named_after_a_token_is_not_a_secret() -> None:
 
 
 def test_non_secret_value_matching_example_is_allowed() -> None:
-    actual = _deployable_env()
-    actual["EMAIL_USER"] = EXAMPLE["EMAIL_USER"]
+    """Most of the example is a good default."""
+    actual = _deployable_env() | {"EMAIL_SERVER": "smtp.gmail.com"}
+
+    assert collect_problems(EXAMPLE | {"EMAIL_SERVER": "smtp.gmail.com"}, actual) == []
+
+
+@pytest.mark.parametrize("key", ["EMAIL_USER", "EMAIL_FROM_NAME"])
+def test_an_example_mail_value_is_reported(key: str) -> None:
+    """Mail signed "string", or a login nobody owns, fails only at the first send."""
+    example = parse_env(REPO_ROOT / ".env.example")
+    actual = _deployable_env() | {key: example[key]}
+
+    assert collect_problems(EXAMPLE, actual) == [
+        f"{key} still holds the example value from .env.example"
+    ]
+
+
+def test_the_example_login_as_the_sender_is_reported() -> None:
+    """It is a well-formed address, so the address check alone lets it through."""
+    example = parse_env(REPO_ROOT / ".env.example")
+    actual = _deployable_env() | {"EMAIL_FROM_ADDRESS": example["EMAIL_USER"]}
+
+    assert collect_problems(EXAMPLE, actual) == [
+        "EMAIL_FROM_ADDRESS still holds the example value from .env.example"
+    ]
+
+
+@pytest.mark.parametrize("character", [*"\"'`\\;&|<>()", " ", "\t"])
+def test_a_redis_password_compose_would_change_is_refused(character: str) -> None:
+    """Redis would start with a shorter password or without its memory limit, and the
+    app sends the one written."""
+    actual = {**_deployable_env(), "REDIS_PASSWORD": f"ab{character}cd"}
+
+    [problem] = collect_problems(EXAMPLE, actual)
+
+    assert problem.startswith("REDIS_PASSWORD holds")
+    assert actual["REDIS_PASSWORD"] not in problem
+
+
+def test_other_passwords_are_taken_as_they_are() -> None:
+    """compose hands PostgreSQL its password in the environment, which nothing splits."""
+    actual = {
+        **_deployable_env(),
+        "REDIS_PASSWORD": "--aZ9!#$%*+,-./:=?@[]^_{}~",
+        "POSTGRES_PASSWORD": "a b\"'`\\;&|<>()",
+    }
 
     assert collect_problems(EXAMPLE, actual) == []
+
+
+@pytest.mark.parametrize("key", ["POSTGRES_PASSWORD", "REDIS_PASSWORD"])
+def test_a_blank_password_is_reported(key: str) -> None:
+    """Redis does not start on `--requirepass` with nothing after it."""
+    actual = _deployable_env() | {key: ""}
+
+    assert collect_problems(EXAMPLE, actual) == [
+        f"{key} is empty: a deploy needs it set"
+    ]
+
+
+@pytest.mark.parametrize("key", ["REDIS_PASSWORD", "SENTRY_DSN"])
+@pytest.mark.parametrize("raw", [" # note", "# note", "\t# note"])
+def test_a_comment_in_place_of_a_value_is_reported(key: str, raw: str) -> None:
+    """compose hands the container the comment, so a required password would pass
+    the blank check while being a published line of text."""
+    assert collect_quoting_problems({key: raw}) == [
+        f"{key} has a comment where its value goes, and compose reads it as the "
+        "value: move it to a line of its own, or quote a value that starts with #"
+    ]
+
+
+@pytest.mark.parametrize("escape", ["a", "b", "f", "n", "r", "t", "v", "0101"])
+def test_an_escape_compose_turns_into_another_character_is_reported(
+    escape: str,
+) -> None:
+    [problem] = collect_quoting_problems({"REDIS_PASSWORD": f'"s3cr\\{escape}t"'})
+
+    assert problem.startswith("REDIS_PASSWORD holds a backslash escape")
+    assert "s3cr" not in problem
+
+
+@pytest.mark.parametrize(
+    "raw", [r"'a\nb'", r"a\nb", r'"a\\nb"', r'"a\x41b"', '"a\\"b"', "'# x'"]
+)
+def test_a_backslash_compose_keeps_is_allowed(raw: str) -> None:
+    assert collect_quoting_problems({"KEY": raw}) == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://user@localhost",
+        "http://user:pw@127.0.0.1:3000",
+        "http://[::]:3000",
+        "http://app.localhost",
+        r'["http:\/\/localhost"]',
+        '["http://localhost:3000"]',
+        '["https://app.example.com", "http://127.0.0.1:3000"]',
+        "https://app.example.com,http://localhost:3000",
+        "https://app.example.com;http://LOCALHOST",
+        r"[\"http://localhost:3000\"]",
+        "http://[::1]:3000",
+        '["http://[::1]:3000"]',
+        "http://localhost.",
+    ],
+)
+def test_a_localhost_cors_origin_is_reported(value: str) -> None:
+    """Any page served on a visitor's own machine could call the API with their
+    cookies, and the real front-end is usually the one missing."""
+    actual = _deployable_env() | {"CORS_ALLOWED_ORIGINS": value}
+
+    [problem] = collect_problems(EXAMPLE, actual)
+
+    assert problem.startswith("CORS_ALLOWED_ORIGINS names localhost")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "[]",
+        '["https://localhost.example.com"]',
+        "http://localhost.evil.com",
+        "http://localhost@evil.com",
+    ],
+)
+def test_other_cors_origins_are_allowed(value: str) -> None:
+    actual = _deployable_env() | {"CORS_ALLOWED_ORIGINS": value}
+
+    assert collect_problems(EXAMPLE, actual) == []
+
+
+@pytest.mark.parametrize(
+    ("enabled", "dsn", "reported"),
+    [
+        ("true", "", True),
+        ("on", " ", True),
+        ("true", "https://key@org.ingest.sentry.io/1", False),
+        ("false", "", False),
+    ],
+)
+def test_sentry_without_a_dsn_is_reported(
+    enabled: str, dsn: str, reported: bool
+) -> None:
+    """The app skips Sentry with an info line: errors would go nowhere, unnoticed."""
+    actual = _deployable_env() | {"SENTRY_ENABLED": enabled, "SENTRY_DSN": dsn}
+
+    problems = collect_problems(EXAMPLE, actual)
+
+    assert problems == (
+        ["SENTRY_DSN is empty: SENTRY_ENABLED=true needs it set"] if reported else []
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "expanded"),
+    [
+        ("pa$word1", True),
+        ('"pa$word1"', True),
+        ("pa${word}1", True),
+        ("pa$$word", True),
+        ("pa$$1", True),
+        (r"pa\$word1", True),
+        (r'"pa\$word1"', False),
+        (r'"pa\\$word1"', True),
+        (r"'pa\'$word1'", False),
+        ("x'pa$word1'", True),
+        ("'pa$word1'", False),
+        ("'pa$word1' # note", False),
+        ("pa$", False),
+        ("pa$1", False),
+        ("plain # costs $five", False),
+    ],
+)
+def test_a_dollar_compose_expands_is_reported(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    raw: str,
+    expanded: bool,
+) -> None:
+    """`pa$word1` reaches the containers as `pa`: a password nobody chose, and a
+    short one."""
+    (tmp_path / ".env.example").write_text("POSTGRES_PASSWORD=\n")
+    (tmp_path / ".env").write_text(f"POSTGRES_PASSWORD={raw}\n")
+    monkeypatch.chdir(tmp_path)
+
+    if expanded:
+        with pytest.raises(SystemExit):
+            main([])
+    else:
+        main([])
+
+    output = capsys.readouterr().out
+    assert ("POSTGRES_PASSWORD holds a $" in output) is expanded
+    assert "word" not in output
+
+
+@pytest.mark.parametrize(
+    "raw", ["'hidden", '"hidden', '"hidden$', r"'hidden\'", "'hid' 'den'", '"hid" $den']
+)
+def test_a_value_compose_cannot_read_is_reported_without_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    raw: str,
+) -> None:
+    """compose refuses the file and prints the value, into the log of the deploy."""
+    (tmp_path / ".env.example").write_text("REDIS_PASSWORD=\n")
+    (tmp_path / ".env").write_text(f"REDIS_PASSWORD={raw}\n")
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(SystemExit):
+        main([])
+
+    output = capsys.readouterr().out
+    assert "REDIS_PASSWORD has an unclosed quote" in output
+    assert "hid" not in output
+
+
+@pytest.mark.parametrize(
+    ("raw", "value"),
+    [
+        (r"'it\'s$x'", "it's$x"),
+        (r"'a\$b\\'", r"a\$b\\"),
+        (r'"pa\$word"', "pa$word"),
+        (r'"q\"r\\"', 'q"r\\'),
+        ('"a"  # note', "a"),
+    ],
+)
+def test_a_quoted_value_is_read_as_compose_reads_it(raw: str, value: str) -> None:
+    assert parse_value(raw) == value
 
 
 def test_debug_enabled_is_reported() -> None:
@@ -242,7 +472,8 @@ def test_an_empty_resource_profile_is_reported(value: str) -> None:
     actual["RESOURCE_PROFILE"] = value
 
     assert collect_problems(EXAMPLE, actual) == [
-        "RESOURCE_PROFILE is empty: a deploy needs it set"
+        "RESOURCE_PROFILE is empty: a deploy needs the name of a profile in "
+        "infra/resources"
     ]
 
 
@@ -285,6 +516,9 @@ def test_shipped_env_example_is_rejected_as_a_deploy_config() -> None:
         "SENTRY_DSN",
         "PUBLIC_BASE_URL",
         "RESOURCE_PROFILE",
+        "CORS_ALLOWED_ORIGINS",
+        "EMAIL_USER",
+        "EMAIL_FROM_NAME",
     } <= flagged
     assert "S3_ACCESS_KEY_ID" not in flagged
     assert "S3_SECRET_ACCESS_KEY" not in flagged
@@ -405,8 +639,11 @@ def test_parse_env_reads_quotes_comments_and_embedded_equals(tmp_path: Path) -> 
         ("PASSWORD=abc#def", "abc#def"),
         ('QUOTED="a # b" # note', "a # b"),
         ("SINGLE='a # b' # note", "a # b"),
-        ('ESCAPED="say \\"hi\\"" # note', 'say \\"hi\\"'),
-        ("EMPTY= # nothing", ""),
+        ('ESCAPED="say \\"hi\\"" # note', 'say "hi"'),
+        ("COMMENT= # nothing", "# nothing"),
+        ("COMMENT=# nothing", "# nothing"),
+        ("COMMENT=  # nothing # more", "# nothing"),
+        ("EMPTY=   ", ""),
     ],
 )
 def test_parse_env_strips_inline_comments_the_way_compose_does(
@@ -645,9 +882,13 @@ def test_a_backup_secret_equal_to_an_edited_example_is_refused(key: str) -> None
         "PGBACKREST_REPO1_S3_BUCKET",
         "PGBACKREST_REPO1_S3_ENDPOINT",
         "PGBACKREST_REPO1_S3_REGION",
+        "BACKUP_HEARTBEAT_URL",
+        "BACKUP_ARCHIVE_HEARTBEAT_URL",
+        "BACKUP_EXPIRE_HEARTBEAT_URL",
     ],
 )
-def test_backup_on_requires_bucket_endpoint_and_region(key: str) -> None:
+def test_backup_on_requires_a_repository_and_someone_to_tell(key: str) -> None:
+    """Without a heartbeat a backup that stopped is found out on the day of the loss."""
     actual = {**_deployable_backup_env(), key: ""}
 
     assert collect_backup_problems(BACKUP_EXAMPLE, actual) == [
@@ -763,17 +1004,6 @@ def test_backup_off_allows_an_empty_queue_limit() -> None:
     }
 
     assert collect_problems(example, actual) == []
-
-
-def test_backup_on_accepts_empty_heartbeat_urls() -> None:
-    actual = {
-        **_deployable_backup_env(),
-        "BACKUP_HEARTBEAT_URL": "",
-        "BACKUP_ARCHIVE_HEARTBEAT_URL": "",
-        "BACKUP_EXPIRE_HEARTBEAT_URL": "",
-    }
-
-    assert collect_backup_problems(BACKUP_EXAMPLE, actual) == []
 
 
 def test_backup_secrets_never_appear_in_the_shared_example() -> None:

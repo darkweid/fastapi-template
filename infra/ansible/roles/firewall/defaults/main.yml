@@ -1,8 +1,7 @@
 ---
 firewall_ssh_port: "{{ sshd_port | default(22) }}"
 firewall_rule_comment: managed-by-ansible
-# Container ports (after Docker's DNAT) the internet may reach. They equal the
-# host ports in infra/docker-compose.yml.
+# Host ports the internet may reach: the left side of a compose `ports` entry.
 firewall_public_tcp_ports: [80, 443]
 # Interfaces whose traffic may reach any container, e.g. a provider's private
 # network. Docker's own bridges are always allowed.

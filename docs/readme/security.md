@@ -305,14 +305,15 @@ traffic (Docker evaluates `DOCKER-USER` before every rule of its own). The chain
 names no external interface - iptables accepts an interface name that does not
 exist, so a renamed NIC would silently void an interface-bound rule - and drops
 everything forwarded to a container except the public ports and Docker's own
-bridges. Its systemd unit fills the chain before Docker starts, so containers
-restarted at boot are never reachable unfiltered, and re-applies it whenever
-Docker restarts.
+bridges. A public port is the host port the client asked for, so a container that
+listens on 80 inside stays closed when it is published on 5050. Its systemd unit
+fills the chain before Docker starts, so containers restarted at boot are never
+reachable unfiltered, and re-applies it whenever Docker restarts.
 
 The result: the SSH port, `80` and `443` reachable from the internet, everything
-else through an SSH tunnel only. `firewall_public_tcp_ports` narrows or widens
-the container side, `firewall_trusted_interfaces` admits a provider's private
-network. See [`infra/ansible/README.md`](../../infra/ansible/README.md).
+else through an SSH tunnel only. `firewall_public_tcp_ports` lists the public host
+ports, `firewall_trusted_interfaces` admits a provider's private network. See
+[`infra/ansible/README.md`](../../infra/ansible/README.md).
 
 The same provisioning closes SSH to keys only, without root, for two accounts:
 `ops` for people (sudo) and `deploy` for CD (no sudo, no pty, no forwarding). The

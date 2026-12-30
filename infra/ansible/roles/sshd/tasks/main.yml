@@ -1,4 +1,10 @@
 ---
+# First, so that a refusal changes nothing.
+- name: Find the operator's address
+  ansible.builtin.import_role:
+    name: base
+    tasks_from: operator_address
+
 - name: Install the SSH server
   ansible.builtin.apt:
     name: openssh-server
@@ -50,8 +56,7 @@
     group: root
     mode: "0755"
 
-# Read before the drop-in: force_handlers runs the restart even when a later
-# task fails, and the restart needs this. A command, not systemd_service: the module fails on a server without ssh.socket.
+# A command, not systemd_service: the module fails on a server without ssh.socket.
 - name: Read whether sshd is socket-activated
   ansible.builtin.command: systemctl is-enabled ssh.socket  # noqa: command-instead-of-module
   register: sshd_socket
@@ -68,9 +73,6 @@
     mode: "0644"
     validate: /usr/sbin/sshd -t -f %s
   register: sshd_dropin
-  notify:
-    - Reload systemd units for sshd
-    - Restart sshd
 
 # After the drop-in, so a drop-in that fails validation leaves sshd on the
 # provider's port. OpenSSH adds up Port lines across files rather than keeping
@@ -81,24 +83,36 @@
     regexp: '^(Port\s.*)$'
     replace: '# \1  # set in sshd_config.d/00-hardening.conf'
   register: sshd_main_port
-  notify:
-    - Reload systemd units for sshd
-    - Restart sshd
 
 - name: Check the whole configuration
   ansible.builtin.command: /usr/sbin/sshd -t
   changed_when: false
   check_mode: false
 
+# With the server's own address and the port the next login uses: sshd -T fails on a
+# Match LocalAddress or LocalPort block when it is not told them.
 - name: Read the effective settings for ops
-  ansible.builtin.command: /usr/sbin/sshd -T -C user=ops,host=localhost,addr=127.0.0.1
+  ansible.builtin.command: >-
+    /usr/sbin/sshd -T
+    -C user=ops,host=localhost,addr=127.0.0.1,laddr={{ base_server_address }},lport={{ sshd_port }}
   register: sshd_effective_ops
   changed_when: false
   check_mode: false
 
 - name: Read the effective settings for deploy
-  ansible.builtin.command: /usr/sbin/sshd -T -C user=deploy,host=localhost,addr=127.0.0.1
+  ansible.builtin.command: >-
+    /usr/sbin/sshd -T
+    -C user=deploy,host=localhost,addr=127.0.0.1,laddr={{ base_server_address }},lport={{ sshd_port }}
   register: sshd_effective_deploy
+  changed_when: false
+  check_mode: false
+
+# A Match Address block shows only to the address it names.
+- name: Read the effective settings for ops at the operator's address
+  ansible.builtin.command: >-
+    /usr/sbin/sshd -T
+    -C user=ops,host={{ base_operator_address }},addr={{ base_operator_address }},laddr={{ base_server_address }},lport={{ sshd_port }}
+  register: sshd_effective_operator
   changed_when: false
   check_mode: false
 
@@ -114,12 +128,29 @@
       - "'passwordauthentication no' in sshd_effective_ops.stdout_lines"
       - "'kbdinteractiveauthentication no' in sshd_effective_ops.stdout_lines"
       - "'pubkeyauthentication yes' in sshd_effective_ops.stdout_lines"
+      - "'authorizedkeysfile .ssh/authorized_keys' in sshd_effective_ops.stdout_lines"
+      - "'authorizedkeysfile .ssh/authorized_keys' in sshd_effective_deploy.stdout_lines"
+      - sshd_effective_operator.stdout_lines == sshd_effective_ops.stdout_lines
       - "'allowtcpforwarding yes' in sshd_effective_ops.stdout_lines"
       - "'allowtcpforwarding no' in sshd_effective_deploy.stdout_lines"
       - "'permittty no' in sshd_effective_deploy.stdout_lines"
     fail_msg: >-
       The effective sshd configuration differs from 00-hardening.conf: another file
       in /etc/ssh/sshd_config.d or sshd_config overrides or adds to it.
+      Only for your address: {{ sshd_effective_operator.stdout_lines
+      | difference(sshd_effective_ops.stdout_lines) | join('; ') | default('nothing', true) }}.
     quiet: true
   # A preview (--check) does not write the drop-in, so sshd still reports the old one.
   when: not (ansible_check_mode and (sshd_dropin is changed or sshd_main_port is changed))
+
+# Last in the role: force_handlers runs a notified restart even after a failed task,
+# and sshd does not come back on a configuration the checks above refused.
+- name: Restart sshd if its settings are newer
+  ansible.builtin.import_role:
+    name: base
+    tasks_from: restart_outdated
+  vars:
+    base_outdated_units: "{{ ['ssh.service'] + (['ssh.socket'] if sshd_socket.stdout == 'enabled' else []) }}"
+    base_outdated_paths: [/etc/ssh/sshd_config, /etc/ssh/sshd_config.d]
+    base_outdated_handler: Restart sshd
+    base_outdated_written: "{{ sshd_dropin is changed or sshd_main_port is changed }}"

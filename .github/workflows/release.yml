@@ -33,7 +33,7 @@ jobs:
           short_sha="$(echo "${{ github.sha }}" | cut -c1-12)"
           {
             echo "image=${image_lower}"
-            echo "version=${{ github.ref_name }}"
+            echo "version=${GITHUB_REF_NAME}"
             echo "sha_tag=sha-${short_sha}"
           } >> "$GITHUB_OUTPUT"
 

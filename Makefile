@@ -127,7 +127,9 @@ migration: ## Create an Alembic revision: make migration m="add users table"
 .PHONY: backup
 backup: ## Dump the database to backups/<UTC timestamp>.dump
 	@mkdir -p backups
-	$(DOCKER_COMPOSE_EXEC) -T postgres sh -c 'pg_dump -U $$POSTGRES_USER -Fc $$POSTGRES_DB' > backups/$$(date -u +%Y%m%d-%H%M%S).dump
+	file=backups/$$(date -u +%Y%m%d-%H%M%S).dump; \
+	$(DOCKER_COMPOSE_EXEC) -T postgres sh -c 'pg_dump -U $$POSTGRES_USER -Fc $$POSTGRES_DB' > $$file.part && mv $$file.part $$file \
+	  || { rm -f $$file.part; exit 1; }
 
 .PHONY: restore
 restore: ## Restore the database from f=<backups/file.dump>
@@ -176,14 +178,14 @@ backup-now: backup-image ## Take a pgBackRest backup now, reported to no heartbe
 	$(DOCKER_COMPOSE) --profile backup run --rm --no-deps -e BACKUP_HEARTBEAT_URL= -e BACKUP_RETRY_PAUSES= backup run-backup $(type)
 
 .PHONY: backup-verify
-backup-verify: backup-image ## Restore into a throwaway container and report: make backup-verify [target="2026-10-30 14:03:00+00"] [timeline=N]
-	scripts/ops/backup_verify.sh $(if $(value target),--target $(call shell_quote,target)) $(if $(value timeline),--timeline $(call shell_quote,timeline))
+backup-verify: backup-image ## Restore into a throwaway container and report: make backup-verify [target="2026-10-30 14:03:00+00"] [timeline=N] [backup=LABEL]
+	scripts/ops/backup_verify.sh $(if $(value target),--target $(call shell_quote,target)) $(if $(value timeline),--timeline $(call shell_quote,timeline)) $(if $(value backup),--backup $(call shell_quote,backup))
 
 # Works on a fresh box before its first deploy. Without target it restores to
 # the end of the archived WAL. The steps and the reasons: backup_restore.sh.
 .PHONY: backup-restore
-backup-restore: backup-image ## Restore the live database from the repository: make backup-restore [target="2026-10-30 14:03:00+00"] [timeline=N] CONFIRM=1
-	CONFIRM=1 RESTORE_TARGET=$(call shell_quote,target) RESTORE_TIMELINE=$(call shell_quote,timeline) scripts/ops/backup_restore.sh $(DOCKER_COMPOSE)
+backup-restore: backup-image ## Restore the live database from the repository: make backup-restore [target="2026-10-30 14:03:00+00"] [timeline=N] [backup=LABEL] CONFIRM=1
+	CONFIRM=1 RESTORE_TARGET=$(call shell_quote,target) RESTORE_TIMELINE=$(call shell_quote,timeline) RESTORE_BACKUP=$(call shell_quote,backup) scripts/ops/backup_restore.sh $(DOCKER_COMPOSE)
 
 .PHONY: psql
 psql: ## Open psql inside the postgres container

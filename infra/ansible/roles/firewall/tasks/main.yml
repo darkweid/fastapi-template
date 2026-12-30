@@ -85,12 +85,11 @@
   ansible.builtin.assert:
     that:
       - firewall_public_tcp_ports | length >= 1
-      - firewall_public_tcp_ports | length <= 15
       - firewall_public_tcp_ports | map('int') | select('ge', 1) | select('le', 65535) | list | length == firewall_public_tcp_ports | length
       - firewall_trusted_interfaces | select('match', '^[A-Za-z0-9_.-]{1,15}$') | list | length == firewall_trusted_interfaces | length
     fail_msg: >-
-      firewall_public_tcp_ports takes 1 to 15 port numbers (an iptables multiport
-      limit); firewall_trusted_interfaces takes exact interface names, no wildcards.
+      firewall_public_tcp_ports takes one or more port numbers;
+      firewall_trusted_interfaces takes exact interface names, no wildcards.
     quiet: true
 
 - name: Install the DOCKER-USER rules script
@@ -142,6 +141,18 @@
     enabled: true
     state: started
     daemon_reload: true
+
+- name: Restart the DOCKER-USER rules if a stopped run left them outdated
+  ansible.builtin.import_role:
+    name: base
+    tasks_from: restart_outdated
+  vars:
+    base_outdated_units: [docker-user-firewall.service]
+    base_outdated_paths:
+      - /usr/local/sbin/docker-user-rules.sh
+      - /etc/default/docker-user-firewall
+      - /etc/systemd/system/docker-user-firewall.service
+    base_outdated_handler: Restart the DOCKER-USER rules
 
 - name: Apply changed DOCKER-USER rules now
   ansible.builtin.meta: flush_handlers

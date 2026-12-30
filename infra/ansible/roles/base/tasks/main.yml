@@ -97,6 +97,13 @@
     mode: "0644"
   notify: Restart journald
 
+- name: Restart journald if a stopped run left it outdated
+  ansible.builtin.import_tasks: restart_outdated.yml
+  vars:
+    base_outdated_units: [systemd-journald.service]
+    base_outdated_paths: [/etc/systemd/journald.conf.d]
+    base_outdated_handler: Restart journald
+
 # A release without rsyslog may still ship /etc/rsyslog.d from another package.
 - name: Check for rsyslog
   ansible.builtin.stat:
@@ -115,6 +122,14 @@
     mode: "0644"
   when: base_rsyslog.stat.exists
   notify: Restart rsyslog
+
+- name: Restart rsyslog if a stopped run left it outdated
+  ansible.builtin.import_tasks: restart_outdated.yml
+  when: base_rsyslog.stat.exists
+  vars:
+    base_outdated_units: [rsyslog.service]
+    base_outdated_paths: [/etc/rsyslog.d]
+    base_outdated_handler: Restart rsyslog
 
 - name: Manage swap
   ansible.builtin.import_tasks: swap.yml

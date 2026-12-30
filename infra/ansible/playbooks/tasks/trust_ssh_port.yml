@@ -22,6 +22,10 @@
     state: present
   loop: "{{ trust_ssh_port_host_keys.stdout_lines }}"
   delegate_to: localhost
+  # Every server's keys go into the one file here, and the module rewrites it whole.
+  throttle: 1
   # The inventory's connection settings would otherwise apply to localhost too.
   connection: local
-  become: false
+  # A variable, because an ansible_become in the inventory beats the become keyword.
+  vars:
+    ansible_become: false

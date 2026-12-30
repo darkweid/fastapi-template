@@ -40,6 +40,9 @@ services:
     # postmaster would read its nonzero exit as a crashed child and restart the
     # cluster, so an S3 outage would take the database down.
     init: true
+    # A shutdown writes a checkpoint first. Killed after Docker's default 10s, the
+    # server starts with crash recovery, and the app waits for it.
+    stop_grace_period: 2m
     # shm_size, the limits below, the app's WEB_CONCURRENCY, the redis limits and
     # the sizing in postgresql.conf are the local default; a deploy replaces them
     # with its resource profile (infra/resources/<profile>/compose.yml).

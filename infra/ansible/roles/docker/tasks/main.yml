@@ -74,3 +74,12 @@
     name: docker
     enabled: true
     state: started
+
+- name: Restart Docker if a stopped run left it outdated
+  ansible.builtin.import_role:
+    name: base
+    tasks_from: restart_outdated
+  vars:
+    base_outdated_units: [docker.service]
+    base_outdated_paths: [/etc/docker/daemon.json]
+    base_outdated_handler: Restart docker

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Hourly: verifies archiving works end to end and that no WAL segment was
-# dropped from the async queue. A drop leaves a hole in the WAL chain, which only
-# a new backup closes; the heartbeat stays red until one succeeds.
+# Hourly: verifies archiving works end to end, that there is a backup to replay the
+# WAL onto, and that no segment was dropped from the async queue or skipped while
+# backups were off. A missing segment leaves a hole in the WAL chain, which only a new
+# backup closes; the heartbeat stays red until one succeeds.
 set -euo pipefail
 
 STATE_DIR="${STATE_DIR:-/var/lib/postgresql/pgbackrest/state}"
@@ -14,7 +15,9 @@ heartbeat() {
     curl -fsS -m 10 --retry 3 -o /dev/null "${BACKUP_ARCHIVE_HEARTBEAT_URL}$1" || true
 }
 
-if ! pgbackrest --stanza=main check; then
+checked=0
+pgbackrest --stanza=main check || checked=$?
+if ! "$(dirname "$0")/wait-archiver" || [ "$checked" -ne 0 ]; then
     heartbeat /fail
     exit 1
 fi
@@ -52,16 +55,65 @@ fi
 if [ "$dropped" -gt "$seen" ]; then
     touch "$STATE_DIR/gap-open"
 fi
+
+read_newest() {
+    if ! newest="$("$(dirname "$0")/newest-backup")"; then
+        echo "check-archive: cannot read the list of backups (the error is above)" >&2
+        heartbeat /fail
+        exit 1
+    fi
+}
+read_newest
+
 # Retried every hour until a backup succeeds: the drop count stays the same
 # after a failed attempt, so only the marker brings the retry back. One attempt per
 # hour: retries inside run-backup would hold this check, and its heartbeat, for an hour.
 if [ -f "$STATE_DIR/gap-open" ]; then
     heartbeat /fail
-    BACKUP_RETRY_PAUSES="" "$(dirname "$0")/run-backup" diff || true
+    case "$newest" in
+        *" damaged")
+            # It would copy the same pages, close nothing, and leave one more bad backup an hour.
+            echo "check-archive: a gap is open, and no differential is taken for it: backup ${newest% *} holds damaged pages and the next one would too (docs/readme/backups.md, Damaged pages)" >&2
+            ;;
+        "replaced "*)
+            # Left to the operator: as the newest backup it would block a restore of the
+            # server that replaced this one.
+            ;;
+        *)
+            BACKUP_RETRY_PAUSES="" "$(dirname "$0")/run-backup" diff || true
+            read_newest
+            ;;
+    esac
 fi
 
+case "$newest" in
+    "replaced "*)
+        if [ ! -f "$STATE_DIR/gap-open" ]; then
+            way_out="run here make backup-restore ${newest#replaced * } CONFIRM=1, then make backup-now type=full (docs/readme/backups.md, A backup past a fork)"
+        elif [ "${newest#replaced ok }" != "$newest" ]; then
+            way_out="run here make backup-now type=diff, then the make backup-restore it prints: a gap is open, and any older backup loses what came after it (docs/readme/backups.md, A backup past a fork)"
+        else
+            way_out="repair this one: a gap is open, and its newest backup holds damaged pages, so no backup closes it (docs/readme/backups.md, Damaged pages)"
+        fi
+        echo "check-archive: another server was restored from this repository, and a restore follows that one, without what this server writes. If it replaced this one, stop this one. To go on with this one, stop that one and $way_out" >&2
+        heartbeat /fail
+        exit 1
+        ;;
+esac
 if [ -f "$STATE_DIR/gap-open" ]; then
     heartbeat /fail
     exit 1
 fi
+case "$newest" in
+    "")
+        echo "check-archive: no backup of this cluster in the repository: take one with make backup-now type=full" >&2
+        heartbeat /fail
+        exit 1
+        ;;
+    *" past-fork")
+        echo "check-archive: a restore to latest cannot start from the newest backup, ${newest% *}: it is from before this database was restored to an earlier moment, or from an old box that still writes into this repository, or the history file of a later timeline is lost. Stop such a box, then make backup-now type=full here (docs/readme/backups.md, A backup past a fork)" >&2
+        heartbeat /fail
+        exit 1
+        ;;
+esac
 heartbeat ""

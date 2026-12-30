@@ -1,0 +1,31 @@
+---
+# Beside authorized_keys and relative to the home directory, as sshd looks that one up:
+# its StrictModes then judges the same directories.
+users_ops_listed_keys_file: .ssh/ops-listed-keys
+# One for each port the run logs in on; item is a result of the loop over them.
+users_ops_listed_keys_sshd_config: /run/ops-listed-keys-{{ item.item }}.sshd_config
+# What decides whether sshd accepts a key. AllowUsers and the like are left out: they
+# judge the account and its address, which this connection has already passed.
+users_ops_key_settings:
+  - pubkeyacceptedalgorithms
+  - casignaturealgorithms
+  - requiredrsasize
+  - pubkeyauthoptions
+  - revokedkeys
+  - strictmodes
+# The variables first: the lookup returns one that is itself a template unrendered.
+users_ops_private_key_file: >-
+  {{ ansible_ssh_private_key_file | default(ansible_private_key_file)
+  | default(lookup('ansible.builtin.config', 'private_key_file', plugin_type='connection', plugin_name='ssh')) }}
+# With the server's key settings alone: a Match block in its configuration would override
+# these options.
+# UsePAM, because sshd without it refuses an account that has no password.
+users_ops_listed_keys_sshd: >-
+  ssh -o BatchMode=yes {{ ('-i ' ~ (users_ops_private_key_file | quote)) if users_ops_private_key_file else '' }}
+  {{ ansible_ssh_common_args | default('') }} {{ ansible_ssh_extra_args | default('') }}
+  -p {{ ansible_port }} ops@{{ ansible_host | default(inventory_hostname) }}
+  sudo -n /usr/sbin/sshd -i -f {{ users_ops_listed_keys_sshd_config }}
+  -o UsePAM=yes
+  -o AuthorizedKeysFile={{ users_ops_listed_keys_file }}
+  -o AuthenticationMethods=publickey
+  -o SetEnv=USERS_OPS_LISTED_KEYS_ONLY=yes

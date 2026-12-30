@@ -50,7 +50,7 @@ services:
       POSTGRES_PASSWORD: smoke
       POSTGRES_DB: smoke
       PGDATA: /var/lib/postgresql/19/main
-      BACKUP_ENABLED: "true"
+      BACKUP_ENABLED: ${SMOKE_BACKUP_ENABLED:-true}
       PGBACKREST_PG1_USER: smoke
     volumes:
       - postgres-data:/var/lib/postgresql

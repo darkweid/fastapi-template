@@ -11,7 +11,8 @@
 # of a roll routes where it did, not to the `app` service name, which Docker
 # resolves to every replica - one still booting, or one already retired,
 # included. A record naming a container that no longer resolves (the stack was
-# taken down and brought up again) is stale, and the service name is used.
+# taken down and brought up again), or a port that is no longer APP_BACKEND_PORT, is
+# stale, and the service name is used.
 set -eu
 
 state=/etc/nginx/upstream
@@ -22,7 +23,8 @@ mkdir -p "$state"
 
 pin_is_live() {
   [ -s "$applied" ] || return 1
-  sed -n 's/^server \([^: ]*\):.*/\1/p' "$applied" | while read -r host; do
+  sed -n 's/^server \([^: ]*\):\([0-9]*\) .*/\1 \2/p' "$applied" | while read -r host port; do
+    [ "$port" = "$APP_BACKEND_PORT" ] || exit 1
     getent hosts "$host" >/dev/null || exit 1
   done
 }
