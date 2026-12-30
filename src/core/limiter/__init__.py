@@ -1,4 +1,5 @@
 from collections.abc import Awaitable, Callable
+from ipaddress import ip_network
 from math import ceil
 
 from fastapi import Request, Response
@@ -15,7 +16,8 @@ logger = get_logger(__name__)
 
 async def default_identifier(request: Request) -> str:
     """
-    Buckets by client IP alone.
+    Buckets by client address alone: an IPv4 one as it is, an IPv6 one by its /64,
+    the smallest network a subscriber gets, who picks any address inside it.
 
     `RateLimiter` appends the endpoint's qualified name to the key, so two
     routes never share a budget. The concrete path is left out on purpose: it
@@ -27,7 +29,12 @@ async def default_identifier(request: Request) -> str:
     here again would take the attacker-controlled left edge of the chain and
     hand out a fresh limit bucket per request.
     """
-    return get_client_ip(request) or "unknown"
+    client_ip = get_client_ip(request)
+    if client_ip is None:
+        return "unknown"
+    if ":" in client_ip:
+        return str(ip_network((client_ip, 64), strict=False))
+    return client_ip
 
 
 async def http_default_callback(

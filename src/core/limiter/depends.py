@@ -203,7 +203,11 @@ class RateLimiter:
         # endpoint `create` must not share one rate-limit bucket.
         endpoint = request.scope["endpoint"]
         endpoint_name = f"{endpoint.__module__}.{endpoint.__qualname__}"
-        key = f"{FastAPILimiter.prefix}:{rate_key}:{endpoint_name}"
+        # The limit and the window too: two limiters on one route count apart.
+        key = (
+            f"{FastAPILimiter.prefix}:{rate_key}:{endpoint_name}"
+            f":{self.times}/{self.milliseconds}"
+        )
         pexpire = await self._check_limit(key)
 
         if pexpire != 0:

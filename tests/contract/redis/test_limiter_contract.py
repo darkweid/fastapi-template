@@ -1,7 +1,8 @@
 import asyncio
 from collections.abc import AsyncIterator
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
+from fastapi import Response
 import pytest
 from redis.asyncio import Redis
 import redis.exceptions as redis_exc
@@ -9,6 +10,7 @@ import redis.exceptions as redis_exc
 from src.core.limiter import FastAPILimiter
 from src.core.limiter.depends import RateLimiter
 from src.core.redis.degradation import RedisDegradationReporter
+from tests.helpers.requests import build_request
 
 PREFIX = "contract-limiter"
 WINDOW_MS = 60_000
@@ -143,3 +145,27 @@ async def test_a_refused_call_never_answers_zero(limiter_redis: Redis) -> None:
 
     assert answers
     assert min(answers) >= 1
+
+
+async def endpoint() -> None:
+    return None
+
+
+async def test_two_limits_on_one_route_keep_windows_of_their_own(
+    limiter_redis: Redis,
+) -> None:
+    """On one key every request counted twice, and the window that came first set
+    the lifetime of both."""
+    refused = AsyncMock()
+    burst = RateLimiter(times=2, seconds=1, callback=refused)
+    hourly = RateLimiter(times=3, hours=1, callback=refused)
+    request = build_request(endpoint=endpoint)
+
+    for _ in range(2):
+        await burst(request, Response())
+        await hourly(request, Response())
+
+    refused.assert_not_awaited()
+    [hourly_key] = await limiter_redis.keys(f"{PREFIX}:*:3/3600000")
+    assert await limiter_redis.get(hourly_key) == "2"
+    assert await limiter_redis.pttl(hourly_key) > WINDOW_MS

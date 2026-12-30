@@ -77,7 +77,8 @@ All authentication flows log emails in masked form: `ab***@cd***`. Used across t
 Redis-backed **fixed window** counter via Lua script:
 - Configurable per-endpoint limits (requests, time window); the counter and its
   TTL are set together, so a window never outlives its own limit.
-- Key structure: `{prefix}:{identifier}:{endpoint_module}.{endpoint_qualname}`. The identifier is the client IP by default, a user id (`get_user_id_from_access_token`) or, on the refresh route, a session id; the request path is deliberately not part of the key, since it carries ids and would give a caller a fresh budget per object.
+- Key structure: `{prefix}:{identifier}:{endpoint_module}.{endpoint_qualname}:{times}/{window_ms}`; the last part lets one route carry two limits, a burst and an hourly one, that count apart. The identifier is the client IP by default (an IPv6 client is its /64, since one subscriber owns all of it), a user id (`get_user_id_from_access_token`) or, on the refresh route, a session id; the request path is deliberately not part of the key, since it carries ids and would give a caller a fresh budget per object.
+- Addresses of a transition mechanism do not follow the /64 rule: behind NAT64 (`64:ff9b::/96`) or one Teredo server all IPv4 clients share one budget, and a 6to4 client (`2002::/16`) owns a /48, so 65,536 budgets.
 - Lua script ensures atomic increment-or-reject.
 - Sensitive auth routes carry their own budgets — login is a loose 5/min per IP
   (CGNAT puts many users behind one address) backed by a per-email soft throttle

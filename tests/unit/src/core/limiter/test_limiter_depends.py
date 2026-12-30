@@ -8,7 +8,7 @@ import pytest
 import redis.exceptions as redis_exc
 
 import src.core.limiter as limiter_module
-from src.core.limiter import FastAPILimiter
+from src.core.limiter import FastAPILimiter, default_identifier
 import src.core.limiter.depends as limiter_depends
 from src.core.limiter.depends import RateLimiter
 from src.core.redis.degradation import (
@@ -96,10 +96,10 @@ async def test_rate_limiter_calls_callback_on_limit(
     request = build_request(path="/test", endpoint=sample_endpoint)
     response = Response()
 
-    rate_key = await FastAPILimiter.identifier(request)
+    rate_key = await default_identifier(request)
     key = (
         f"{FastAPILimiter.prefix}:{rate_key}:"
-        f"{sample_endpoint.__module__}.{sample_endpoint.__qualname__}"
+        f"{sample_endpoint.__module__}.{sample_endpoint.__qualname__}:1/1000"
     )
     fake_redis.set_evalsha_result(key, 1000)
 
@@ -122,10 +122,10 @@ async def test_rate_limiter_key_qualifies_endpoint_by_module(
 
     await limiter(request, Response())
 
-    rate_key = await FastAPILimiter.identifier(request)
+    rate_key = await default_identifier(request)
     expected_key = (
         f"{FastAPILimiter.prefix}:{rate_key}:"
-        f"{sample_endpoint.__module__}.{sample_endpoint.__qualname__}"
+        f"{sample_endpoint.__module__}.{sample_endpoint.__qualname__}:1/1000"
     )
     assert fake_redis.evalsha_keys[-1] == expected_key
 
@@ -251,9 +251,9 @@ async def test_rate_limiter_fallback_evicts_oldest_window_when_capacity_reached(
     assert len(RateLimiter._fallback_windows) == 2
     fallback_keys = set(RateLimiter._fallback_windows)
     endpoint_name = f"{sample_endpoint.__module__}.{sample_endpoint.__qualname__}"
-    assert f"limiter:alpha:{endpoint_name}" not in fallback_keys
-    assert f"limiter:beta:{endpoint_name}" in fallback_keys
-    assert f"limiter:gamma:{endpoint_name}" in fallback_keys
+    assert f"limiter:alpha:{endpoint_name}:1/1000" not in fallback_keys
+    assert f"limiter:beta:{endpoint_name}:1/1000" in fallback_keys
+    assert f"limiter:gamma:{endpoint_name}:1/1000" in fallback_keys
     warning_mock.assert_called_once()
     assert "In-memory fallback capacity reached" in warning_mock.call_args.args[0]
     callback.assert_not_awaited()
@@ -488,3 +488,26 @@ async def test_a_failed_start_keeps_the_text_of_the_redis_error_out(
 
     assert "s3cr3t" not in "".join(traceback.format_exception(caught.value))
     assert "s3cr3t" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redis_down", [False, True], ids=["redis", "fallback"])
+async def test_two_limits_on_one_route_count_apart(
+    limiter_state: None, fake_redis: InMemoryRedis, redis_down: bool
+) -> None:
+    """Sharing a counter, each request counted twice and the short window's end
+    reset the long one."""
+    FastAPILimiter.redis = ErrorRedis() if redis_down else fake_redis
+    FastAPILimiter.lua_sha = await fake_redis.script_load(FastAPILimiter.lua_script)
+    request = build_request(path="/test", endpoint=sample_endpoint)
+    callback = AsyncMock()
+    burst = RateLimiter(times=2, seconds=1, callback=callback)
+    hourly = RateLimiter(times=2, hours=1, callback=callback)
+
+    for _ in range(2):
+        await burst(request, Response())
+        await hourly(request, Response())
+
+    callback.assert_not_awaited()
+    if not redis_down:
+        assert len(set(fake_redis.evalsha_keys)) == 2
