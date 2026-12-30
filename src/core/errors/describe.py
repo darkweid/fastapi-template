@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 import re
 import traceback
@@ -173,7 +173,7 @@ def _declared_names() -> set[str]:
     return names
 
 
-def _shortened(parts: Iterator[str]) -> list[str]:
+def _shortened(parts: Iterable[str]) -> list[str]:
     """Each part once, and of many only the first and the last ones."""
     unique = list(dict.fromkeys(parts))
     if len(unique) <= _MAX_DESCRIBED:
@@ -314,9 +314,9 @@ def _describe_with_chain(error: BaseException) -> str:
         if link is not error and id(link) not in drivers:
             below.append(describe_error(link) + raised_at(link))
     summary = describe_error(error)
-    return (
-        f"{summary} (from {', '.join(_shortened(iter(below)))})" if below else summary
-    )
+    if not below:
+        return summary
+    return f"{summary} (from {', '.join(_shortened(below))})"
 
 
 def scrub(error: BaseException) -> ScrubbedError:

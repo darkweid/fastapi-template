@@ -65,6 +65,18 @@ server.run()
 """
 
 
+def run(script: str, *arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-c", script, *arguments],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+        env={**os.environ, "TESTING": "true", "LOG_JSON": "false", "LOG_LEVEL": "INFO"},
+        timeout=60,
+        check=False,
+    )
+
+
 @pytest.mark.parametrize(
     ("where", "phase"),
     [("startup", "startup"), ("router", "startup"), ("shutdown", "shutdown")],
@@ -74,15 +86,7 @@ def test_a_failed_start_or_stop_is_told_once_and_readably(
 ) -> None:
     """Starlette hands the server the traceback as text, which prints as one
     escaped line with the driver's words in it."""
-    completed = subprocess.run(
-        [sys.executable, "-c", FAILING_LIFESPAN, where],
-        capture_output=True,
-        text=True,
-        cwd=REPO_ROOT,
-        env={**os.environ, "TESTING": "true", "LOG_JSON": "false", "LOG_LEVEL": "INFO"},
-        timeout=60,
-        check=False,
-    )
+    completed = run(FAILING_LIFESPAN, where)
 
     printed = completed.stdout + completed.stderr
     lines = completed.stderr.splitlines()
@@ -95,15 +99,7 @@ def test_a_failed_start_or_stop_is_told_once_and_readably(
 
 
 def test_the_servers_and_asyncio_log_through_the_project_handler() -> None:
-    completed = subprocess.run(
-        [sys.executable, "-c", SERVER],
-        capture_output=True,
-        text=True,
-        cwd=REPO_ROOT,
-        env={**os.environ, "TESTING": "true", "LOG_JSON": "false", "LOG_LEVEL": "INFO"},
-        timeout=60,
-        check=False,
-    )
+    completed = run(SERVER)
 
     assert completed.returncode == 0, completed.stderr
     printed = completed.stdout + completed.stderr

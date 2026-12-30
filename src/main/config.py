@@ -42,7 +42,7 @@ def _is_origin(value: str) -> bool:
     if match is None:
         return False
     port = int(match["port"] or 0)
-    return port <= 65535 and port != _DEFAULT_PORTS.get(match["scheme"], -1)
+    return port <= 65535 and port != _DEFAULT_PORTS.get(match["scheme"])
 
 
 class Section(BaseSettings):

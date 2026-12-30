@@ -16,9 +16,7 @@ from src.core.email_service.tasks import (
     send_email_task,
     send_email_with_s3_attachments_task,
 )
-from src.core.errors.exceptions import (
-    InfrastructureException,
-)
+from src.core.errors.exceptions import InfrastructureException
 from src.core.errors.scrubbed import NotRetryableError, ScrubbedError
 from src.main.config import config
 from taskiq_worker.middlewares import RetryMiddleware, SentryMiddleware
@@ -139,7 +137,7 @@ async def test_send_email_with_s3_attachments_task_cleanup_failure_does_not_rese
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # The production logger is propagate=False (stdout-only); swap in a plain
+    # The production logger is propagate=False; swap in a plain
     # logger so caplog can observe the warning, mirroring test_route_logging.py.
     test_logger = logging.getLogger("email_tasks_cleanup_test")
     test_logger.handlers = []
