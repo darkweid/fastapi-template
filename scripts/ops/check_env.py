@@ -37,11 +37,30 @@ FORBIDDEN_BOOLEANS = {
 # URLs that must point somewhere the outside world can reach. A deploy that
 # keeps the example value here mails every user a link to their own machine.
 PUBLIC_URL_KEYS = ("PUBLIC_BASE_URL",)
+CORS_ORIGINS_KEY = "CORS_ALLOWED_ORIGINS"
+# The host of each origin, whatever separates them: the app takes a JSON list or one
+# separated by commas or semicolons.
+CORS_ORIGIN_HOST = re.compile(
+    r"""://(?:[^\s,;/\[\]"'\\@]*@)?(\[[^\]]*\]|[^\s,;:/\[\]"'\\]+)"""
+)
 
-# Blank in .env.example because a local stack runs without them, required on a
-# deployed box. RESOURCE_PROFILE picks infra/resources/<profile>/; deploy.sh
-# also refuses a name with no profile behind it.
-REQUIRED_IN_DEPLOY_KEYS = ("RESOURCE_PROFILE",)
+# May not be blank on a deployed box. RESOURCE_PROFILE picks
+# infra/resources/<profile>/; deploy.sh also refuses a name with no profile behind it.
+RESOURCE_PROFILE_KEY = "RESOURCE_PROFILE"
+REQUIRED_IN_DEPLOY_KEYS = (RESOURCE_PROFILE_KEY, "POSTGRES_PASSWORD", "REDIS_PASSWORD")
+
+# The password stands in the command line of the redis service, which compose splits as
+# a shell would: `a;b` starts Redis with the password `a` and without --maxmemory.
+REDIS_PASSWORD_KEY = "REDIS_PASSWORD"  # nosec B105
+REDIS_PASSWORD_FORBIDDEN = re.compile(r"""[\s"'`\\;&|<>()]""")
+
+# No secrets, so nothing else tells them from a real value. Spelled out rather than
+# read from .env.example, which a fork fills with its own.
+EXAMPLE_MAIL_VALUES = {
+    "EMAIL_USER": "user@gmail.com",
+    "EMAIL_FROM_ADDRESS": "user@gmail.com",
+    "EMAIL_FROM_NAME": "string",
+}
 
 # `make init-project` renames these to the project; a box still carrying the
 # template's name accepts tokens of every other fork that skipped it too.
@@ -67,7 +86,7 @@ TOKEN_LIFETIME_KEYS = (
 WHOLE_NUMBER_PATTERN = re.compile(r"\+?([0-9]+(?:_[0-9]+)*)(?:\.0+)?")
 # The literals below are hostnames to match, not addresses to bind to, which is
 # what the linters read them as.
-LOCAL_HOSTNAMES = {"localhost", "::1", "0.0.0.0"}  # noqa: S104 # nosec B104
+LOCAL_HOSTNAMES = {"localhost", "::1", "::", "0.0.0.0"}  # noqa: S104 # nosec B104
 
 ENV_FILE = Path(".env")
 ENV_EXAMPLE_FILE = Path(".env.example")
@@ -96,6 +115,9 @@ BACKUP_FILE_REQUIRED_KEYS = (
     "PGBACKREST_REPO1_S3_KEY",
     "PGBACKREST_REPO1_S3_KEY_SECRET",
     "PGBACKREST_REPO1_CIPHER_PASS",
+    "BACKUP_HEARTBEAT_URL",
+    "BACKUP_ARCHIVE_HEARTBEAT_URL",
+    "BACKUP_EXPIRE_HEARTBEAT_URL",
 )
 # compose env_file, `docker run --env-file` and parse_value disagree on quotes,
 # "$" interpolation and "#" comments, so a value carrying one of them would
@@ -108,30 +130,45 @@ BACKUP_CIPHER_PASS_KEY = "PGBACKREST_REPO1_CIPHER_PASS"  # nosec B105
 BACKUP_CIPHER_PASS_PATTERN = re.compile(r"^[A-Za-z0-9]{32,}$")
 
 
-# Compose's dotenv reader: a quoted value is what lies between its quotes and
-# anything after the closing quote is ignored; an unquoted value ends at the
+# Compose's dotenv reader: a quoted value is what lies between its quotes, with
+# nothing but a comment allowed after them; an unquoted value ends at the
 # first "#" that follows whitespace. Reading it any other way lets
 # `DEBUG=true # temp` reach as_bool as "true # temp", parse as neither boolean,
 # and pass the gate while the container runs with DEBUG on.
 DOUBLE_QUOTED_VALUE = re.compile(r'"((?:[^"\\]|\\.)*)"')
-SINGLE_QUOTED_VALUE = re.compile(r"'([^']*)'")
+SINGLE_QUOTED_VALUE = re.compile(r"'((?:[^'\\]|\\.)*)'")
+ESCAPED_CHARACTER = re.compile(r"\\(.)")
 INLINE_COMMENT = re.compile(r"\s#")
+# `$name` and `${name}` become that variable, usually nothing, and `$$` becomes `$`.
+COMPOSE_EXPANSION = re.compile(r"\$[A-Za-z_{$]")
+# What follows a backslash that compose rewrites in double quotes: the control
+# characters, and `\0` with an octal code.
+COMPOSE_REWRITTEN_ESCAPES = set("abfnrtv0")
+
+
+def match_quoted(raw: str) -> tuple[re.Match[str] | None, str]:
+    """The quoted value a raw one starts with, and the characters a backslash
+    escapes in it."""
+    value = raw.strip()
+    if match := DOUBLE_QUOTED_VALUE.match(value):
+        return match, '"$\\'
+    return SINGLE_QUOTED_VALUE.match(value), "'"
 
 
 def parse_value(raw: str) -> str:
-    value = raw.strip()
-    for quoted in (DOUBLE_QUOTED_VALUE, SINGLE_QUOTED_VALUE):
-        if match := quoted.match(value):
-            return match.group(1)
-    # Split before stripping: in `KEY= # note` the whitespace ahead of "#" is
-    # what makes it a comment.
-    return INLINE_COMMENT.split(raw, maxsplit=1)[0].strip()
+    match, escapable = match_quoted(raw)
+    if match:
+        return ESCAPED_CHARACTER.sub(
+            lambda escape: escape[1] if escape[1] in escapable else escape[0], match[1]
+        )
+    # Stripped before the split: in `KEY= # note` compose reads `# note` as the value.
+    return INLINE_COMMENT.split(raw.strip(), maxsplit=1)[0].strip()
 
 
-def parse_raw_env(path: Path) -> dict[str, str]:
+def parse_raw_text(text: str) -> dict[str, str]:
     """Values exactly as written, quotes and inline comments included."""
     entries: dict[str, str] = {}
-    for line in path.read_text().strip().splitlines():
+    for line in text.strip().splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#") or "=" not in stripped:
             continue
@@ -140,8 +177,53 @@ def parse_raw_env(path: Path) -> dict[str, str]:
     return entries
 
 
+def parse_raw_env(path: Path) -> dict[str, str]:
+    return parse_raw_text(path.read_text())
+
+
+def parse_values(raw_env: dict[str, str]) -> dict[str, str]:
+    return {key: parse_value(raw) for key, raw in raw_env.items()}
+
+
 def parse_env(path: Path) -> dict[str, str]:
-    return {key: parse_value(raw) for key, raw in parse_raw_env(path).items()}
+    return parse_values(parse_raw_env(path))
+
+
+def collect_quoting_problems(raw_env: dict[str, str]) -> list[str]:
+    """Checks raw values (parse_raw_env): the containers would get another value than
+    the one written, or compose would refuse the file and print the value."""
+    problems = []
+    for key, raw in sorted(raw_env.items()):
+        value = raw.strip()
+        match, _ = match_quoted(raw)
+        rest = value[match.end() :].strip() if match else ""
+        if (value[:1] in ("'", '"') and not match) or (rest and rest[0] != "#"):
+            problems.append(
+                f"{key} has an unclosed quote or text after the closing one"
+            )
+        elif value.startswith("'"):
+            continue
+        elif not match and value.startswith("#"):
+            problems.append(
+                f"{key} has a comment where its value goes, and compose reads it as "
+                "the value: move it to a line of its own, or quote a value that "
+                "starts with #"
+            )
+        elif match and COMPOSE_REWRITTEN_ESCAPES.intersection(
+            ESCAPED_CHARACTER.findall(match[1])
+        ):
+            problems.append(
+                f"{key} holds a backslash escape that compose turns into another "
+                "character: put the value in single quotes"
+            )
+        # A backslash protects a $ in double quotes only.
+        elif COMPOSE_EXPANSION.search(
+            ESCAPED_CHARACTER.sub("_", match[1]) if match else parse_value(raw)
+        ):
+            problems.append(
+                f"{key} holds a $ that compose expands: put the value in single quotes"
+            )
+    return problems
 
 
 def as_bool(value: str) -> bool | None:
@@ -161,11 +243,16 @@ def as_positive_int(value: str) -> int | None:
 
 
 def points_at_localhost(value: str) -> bool:
-    hostname = urlparse(value.strip()).hostname
-    if not hostname:
-        return False
-    hostname = hostname.lower()
-    return hostname in LOCAL_HOSTNAMES or hostname.startswith("127.")
+    return is_local_hostname(urlparse(value.strip()).hostname or "")
+
+
+def is_local_hostname(hostname: str) -> bool:
+    hostname = hostname.lower().rstrip(".")
+    return (
+        hostname in LOCAL_HOSTNAMES
+        or hostname.startswith("127.")
+        or hostname.endswith(".localhost")
+    )
 
 
 def parse_queue_max(value: str) -> int | None:
@@ -294,6 +381,10 @@ def collect_problems(example: dict[str, str], actual: dict[str, str]) -> list[st
             f"{S3_VERIFY_SSL_KEY}=false is not allowed outside local development"
         )
 
+    sentry_enabled = as_bool(actual.get("SENTRY_ENABLED", "")) is True
+    if sentry_enabled and not actual.get("SENTRY_DSN", "").strip():
+        problems.append("SENTRY_DSN is empty: SENTRY_ENABLED=true needs it set")
+
     for key, value in sorted(actual.items()):
         skip_s3_placeholder = is_dormant_s3_key(key, s3_enabled)
         is_secret = bool(SECRET_KEY_PATTERN.search(key))
@@ -316,7 +407,19 @@ def collect_problems(example: dict[str, str], actual: dict[str, str]) -> list[st
             )
 
         if key in REQUIRED_IN_DEPLOY_KEYS and not value.strip():
-            problems.append(f"{key} is empty: a deploy needs it set")
+            needed = (
+                "the name of a profile in infra/resources"
+                if key == RESOURCE_PROFILE_KEY
+                else "it set"
+            )
+            problems.append(f"{key} is empty: a deploy needs {needed}")
+
+        if key == REDIS_PASSWORD_KEY and REDIS_PASSWORD_FORBIDDEN.search(value):
+            problems.append(
+                f"{key} holds whitespace or one of \" ' ` \\ ; & | < > ( ), which compose "
+                "changes in the command line of Redis: Redis would get another password "
+                "than the app"
+            )
 
         if key == BACKUP_FLAG_KEY and not value.strip():
             problems.append(f"{key} is empty: set true or false")
@@ -334,6 +437,18 @@ def collect_problems(example: dict[str, str], actual: dict[str, str]) -> list[st
                 f"{key}={value} is not a size pgBackRest accepts: a whole number "
                 "with an optional unit (MiB, GiB, TiB; MB, GB, TB read the same), "
                 "between 16MiB (one WAL segment) and 4PiB"
+            )
+
+        if value and value == EXAMPLE_MAIL_VALUES.get(key):
+            problems.append(f"{key} still holds the example value from .env.example")
+
+        if key == CORS_ORIGINS_KEY and any(
+            is_local_hostname(host.strip("[]"))
+            # JSON may write the slashes of an origin as `\/`.
+            for host in CORS_ORIGIN_HOST.findall(value.replace("\\/", "/"))
+        ):
+            problems.append(
+                f"{key} names localhost: list the deployed front-end's origins only"
             )
 
         if key in PUBLIC_URL_KEYS and points_at_localhost(value):
@@ -362,7 +477,8 @@ def check_env_file() -> None:
         print(f"File not found: {e}")
         raise SystemExit(1) from e
 
-    problems = collect_problems(example, actual)
+    problems = collect_quoting_problems(parse_raw_env(ENV_FILE))
+    problems.extend(collect_problems(example, actual))
     if backup_example is not None:
         backup_actual = (
             parse_raw_env(BACKUP_ENV_FILE) if BACKUP_ENV_FILE.exists() else None

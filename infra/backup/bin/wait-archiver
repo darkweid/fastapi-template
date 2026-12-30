@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Exits 0 when PostgreSQL archives its WAL, 1 with the way on when it does not.
+#
+# `pgbackrest check` and a backup look for a segment by its name, and the archive can hold
+# that name from another history of the database: then both pass while every push fails.
+# So no result and no restore command counts before this has passed.
+set -euo pipefail
+
+# After an outage the archiver sleeps up to a minute before it tries again.
+LIMIT="${ARCHIVER_WAIT_SECONDS:-300}"
+waited=0
+while true; do
+    # A waiting segment is a bad sign too until an attempt succeeds during this wait: a
+    # crash empties the statistics, and the next failure can be a minute away.
+    if ! stuck="$(psql -XAtq -U "${PGBACKREST_PG1_USER:-}" -d postgres -c \
+        "SELECT CASE
+             WHEN last_failed_time > coalesce(last_archived_time, '-infinity') THEN last_failed_wal
+             WHEN last_archived_time > now() - interval '$waited seconds' THEN NULL
+             ELSE (SELECT replace(min(name), '.ready', '') FROM pg_ls_archive_statusdir()
+                   WHERE name LIKE '%.ready')
+         END FROM pg_stat_archiver")"; then
+        echo "wait-archiver: cannot ask PostgreSQL about its archiver" >&2
+        exit 1
+    fi
+    [ -n "$stuck" ] || exit 0
+    [ "$waited" -lt "$LIMIT" ] || break
+    sleep 5
+    waited=$((waited + 5))
+done
+echo "wait-archiver: PostgreSQL has not been able to archive $stuck. Until it can, a new backup may not restore, and restoring over this server loses what it wrote. make logs s=postgres has the error. If it is [045], the repository holds other WAL under that name: set a new PGBACKREST_REPO1_PATH in .env.backup, deploy, then make backup-now type=full (docs/readme/backups.md, A lost timeline history). After any other error fix the cause, and PostgreSQL goes on by itself" >&2
+exit 1

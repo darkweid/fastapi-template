@@ -3,10 +3,16 @@
 **/*.pyo
 **/*.pyd
 .Python
-# Every env file, whatever its suffix: the image runs `COPY . .`, so a local
-# .env.prod or .env.backup would otherwise ship its secrets in a layer. The app
-# reads its settings from the container environment, never from a file here.
-.env*
+# Every env file, whatever its suffix and directory: the image runs `COPY . .`,
+# so a local .env.prod or .env.backup would otherwise ship its secrets in a layer.
+# The app reads its settings from the container environment, never from a file here.
+**/.env*
+# A build on the server runs in a checkout that also holds the database dumps and
+# the TLS key; an operator's one holds the Ansible inventory.
+backups/
+infra/nginx/certs/
+infra/ansible/
+.github/
 .venv
 **/*.log
 logs/

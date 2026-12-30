@@ -12,7 +12,6 @@
       ansible.builtin.command: fallocate -l {{ base_swap_size_mb }}M {{ base_swap_file }}
       args:
         creates: "{{ base_swap_file }}"
-      register: base_swap_allocated
 
     # Swap holds process memory; any local account could read a world-readable file.
     - name: Restrict the swap file to root
@@ -22,10 +21,18 @@
         group: root
         mode: "0600"
 
-    # Not a handler: swapon below needs the file formatted within this block.
-    - name: Format the swap file  # noqa: no-handler
+    # A run stopped after fallocate leaves a file that exists and is not swap yet.
+    # blkid exits with 2 when it finds no signature.
+    - name: Read the swap file's signature
+      ansible.builtin.command: blkid -p -s TYPE -o value {{ base_swap_file }}
+      register: base_swap_signature
+      changed_when: false
+      failed_when: base_swap_signature.rc not in [0, 2]
+      check_mode: false
+
+    - name: Format the swap file
       ansible.builtin.command: mkswap {{ base_swap_file }}
-      when: base_swap_allocated is changed
+      when: base_swap_signature.stdout != 'swap'
       changed_when: true
 
     - name: Turn the swap file on

@@ -9,7 +9,7 @@
 
 - name: Create deploy's SSH directory
   ansible.builtin.file:
-    path: /home/deploy/.ssh
+    path: ~deploy/.ssh
     state: directory
     owner: deploy
     group: deploy
@@ -28,7 +28,7 @@
 
 - name: Trust the git server's host keys
   ansible.builtin.known_hosts:
-    path: /home/deploy/.ssh/known_hosts
+    path: ~deploy/.ssh/known_hosts
     name: "{{ item.split()[0] }}"
     key: "{{ item }}"
     state: present

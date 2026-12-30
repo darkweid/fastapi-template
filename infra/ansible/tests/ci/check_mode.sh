@@ -20,6 +20,20 @@ printf '%s\n' "$output" | sed -n '/^PLAY RECAP/,$p'
 grep -qE 'changed=0 +unreachable=0 +failed=0' <<<"$(printf '%s\n' "$output" | sed -n '/^PLAY RECAP/,$p')" \
     || fail "the preview of an unchanged server reports changes"
 
+echo "== a preview of a server without the files the run writes"
+written=(/etc/systemd/journald.conf.d /etc/docker/daemon.json /etc/default/docker-user-firewall
+    /usr/local/sbin/docker-user-rules.sh /etc/systemd/system/docker-user-firewall.service)
+restore() {
+    local path
+    for path in "${written[@]}"; do
+        if sudo test -e "$path.ci"; then sudo mv "$path.ci" "$path"; fi
+    done
+}
+trap restore EXIT
+for path in "${written[@]}"; do sudo mv "$path" "$path.ci"; done
+.venv/bin/ansible-playbook -i tests/ci/inventory playbooks/site.yml --check || fail "the preview of a server without the files failed"
+restore
+
 echo "== a preview of a port move"
 .venv/bin/ansible-playbook -i tests/ci/inventory playbooks/site.yml --check --diff \
     -e sshd_port=2222 -e bootstrap_port=22022 || fail "the preview of a port move failed"

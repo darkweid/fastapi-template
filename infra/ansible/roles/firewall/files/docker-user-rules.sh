@@ -13,7 +13,7 @@ PUBLIC_TCP_PORTS="${PUBLIC_TCP_PORTS:-80,443}"
 TRUSTED_INTERFACES="${TRUSTED_INTERFACES:-}"
 
 rules() {
-    local interface
+    local interface port
     echo "*filter"
     # Declaring the chain flushes it within the same restore, so the old and new
     # rule sets swap atomically.
@@ -26,7 +26,11 @@ rules() {
     for interface in ${TRUSTED_INTERFACES//,/ }; do
         echo "-A DOCKER-USER -i ${interface} -j RETURN"
     done
-    echo "-A DOCKER-USER -p tcp -m multiport --dports ${PUBLIC_TCP_PORTS} -j RETURN"
+    # Docker has already rewritten the destination to the container's port, so only
+    # conntrack still knows the host port the client asked for.
+    for port in ${PUBLIC_TCP_PORTS//,/ }; do
+        echo "-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport ${port} --ctdir ORIGINAL -j RETURN"
+    done
     echo "-A DOCKER-USER -j DROP"
     # Never reached. dockerd appends `-j RETURN` at every start unless the chain
     # already has one, and this unit starts first; declaring it here keeps the

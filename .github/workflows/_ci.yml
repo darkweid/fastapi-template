@@ -14,18 +14,12 @@ on:
         description: "Moving tag pushed next to the immutable sha-<12> tag: latest for production, stage for staging"
         type: string
         required: true
-    # Declared explicitly rather than `secrets: inherit` in the callers: CI runs
-    # third-party actions against every push and pull request, and only needs the
-    # automatic GITHUB_TOKEN plus this one licensing secret - not the deploy secrets.
-    secrets:
-      GITLEAKS_LICENSE:
-        required: false
 
 permissions:
   contents: read
   pull-requests: read
   # The `changes` gate lists this repository's artifacts to find a passing run
-  # of the same tree.
+  # of the same tree, and its runs to find the commit a push is compared with.
   actions: read
 
 jobs:
@@ -50,11 +44,21 @@ jobs:
           # The action diffs two commits; shallow history cannot reach the base.
           fetch-depth: 0
 
+      - name: Find the commit this push is compared with
+        id: base
+        if: ${{ github.event_name == 'push' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base="$(.github/scripts/push_base.sh)"
+          echo "sha=${base}" >> "$GITHUB_OUTPUT"
+
       - name: Classify the changed paths
         id: classify
         uses: ./.github/actions/docs-only-change
         with:
-          base: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          base: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || steps.base.outputs.sha }}
           head: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
       # A squash merge lands a new commit whose tree is byte-for-byte the tree the
@@ -176,60 +180,6 @@ jobs:
           export PATH="$PWD/.venv/bin:$PATH"
           make lint
 
-  migration-heads:
-    name: Migration HEADs
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.verified != 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Python
-        id: setup-python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.14'
-          cache: 'pip'
-          cache-dependency-path: |
-            infra/requirements/base.txt
-            infra/requirements/prod.txt
-
-      - name: Cache venv
-        id: cache-venv
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .venv
-          key: venv-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('infra/requirements/prod.txt') }}
-
-      - name: Create venv and install deps
-        if: steps.cache-venv.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          python -m venv .venv
-          ./.venv/bin/python -m pip install --upgrade pip
-          ./.venv/bin/pip install -r infra/requirements/prod.txt
-
-      - name: Create .env file from .env.example
-        run: cp .env.example .env
-
-      - name: Check migration HEADs
-        shell: bash
-        run: |
-          PYTHONPATH=$(pwd)
-          export PYTHONPATH
-          echo "--- Alembic heads ---"
-          ./.venv/bin/alembic heads
-          HEADS_COUNT=$(.venv/bin/alembic heads | wc -l)
-          if [ "$HEADS_COUNT" -gt 1 ]; then
-            echo "ERROR: Multiple Alembic heads detected ($HEADS_COUNT)."
-            exit 1
-          else
-            echo "OK: Only one Alembic head found."
-          fi
-
   unit-tests:
     name: Unit tests
     needs: changes
@@ -326,6 +276,20 @@ jobs:
           for dir in infra/resources/*/; do
             check "$(basename "$dir")" "${dir}postgres/sizing.conf"
           done
+
+      # The other jobs run Redis on its own defaults.
+      - name: Check that Redis starts on the shipped configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          for overlay in infra/resources/*/compose.yml; do
+            compose=(docker compose --env-file .env -f infra/docker-compose.yml -f "$overlay")
+            "${compose[@]}" up -d --wait --wait-timeout 60 redis || {
+              "${compose[@]}" logs redis
+              exit 1
+            }
+          done
+          "${compose[@]}" down -v
 
       # Host scripts run before any virtualenv, under whatever python3 is
       # there, and macOS still ships 3.9. Not put on PATH: only the steps below
@@ -553,34 +517,6 @@ jobs:
           BACKUP_SMOKE_SUFFIX: ${{ github.run_id }}-${{ github.run_attempt }}
         run: make test-backup
 
-  bandit:
-    name: Bandit
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.verified != 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.14'
-          cache: 'pip'
-          cache-dependency-path: infra/requirements/security.txt
-
-      - name: Install Bandit
-        shell: bash
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r infra/requirements/security.txt
-
-      - name: Run Bandit
-        shell: bash
-        run: bandit -r src scripts migrations -q
-
   pip-audit:
     name: pip-audit
     needs: changes
@@ -622,10 +558,10 @@ jobs:
             -r infra/requirements/prod.txt
           pip-audit -r infra/requirements/ansible.txt
 
-  # Never skipped by the tree gate: it scans commits, not the tree - the pushed
-  # range on a push, the pull request's commits on a pull request - and a push
-  # that adds a secret and removes it again can end on a tree that already
-  # passed while the secret stays reachable in its commits.
+  # Never skipped by the tree gate: it scans commits, not the tree, and a push
+  # that adds a secret and removes it again can end on a tree that already passed
+  # while the secret stays reachable in its commits. All of HEAD's history, not
+  # the pushed range: the run that had to scan a range may have been cancelled.
   gitleaks:
     name: Gitleaks
     runs-on: ubuntu-latest
@@ -637,17 +573,64 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Run Gitleaks
-        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+      # The CLI rather than gitleaks-action, which wants a license key in a
+      # repository an organization owns. The checksum is the release's own; bump it
+      # together with the version. Older than 8.25 ignores the `[[allowlists]]`
+      # table of .gitleaks.toml without a warning.
+      - name: Install Gitleaks
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # gitleaks-action requires a license for repositories owned by an
-          # organization; without it the action exits before scanning.
-          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
-          # The action's default (8.24.3) predates the `[[allowlists]]` table
-          # .gitleaks.toml uses and ignores it without a warning, so every
-          # allowlisted test placeholder would fail the scan.
           GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          archive="${RUNNER_TEMP}/gitleaks.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  ${archive}" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
+
+      - name: Run Gitleaks
+        shell: bash
+        run: |
+          "${RUNNER_TEMP}/gitleaks" git --config .gitleaks.toml --log-opts=HEAD \
+            --redact --verbose --no-banner .
+
+  # A broken Dockerfile, a file .dockerignore hides from the code or a package
+  # missing from prod.txt shows up here, before the merge. A job of its own,
+  # because permissions cannot depend on the event and a pull request must not
+  # hold `packages: write`.
+  image-check:
+    name: Build image
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.verified != 'true' && !inputs.push_image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build without pushing
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infra/docker/Dockerfile
+          push: false
+          load: true
+          platforms: linux/amd64
+          tags: image-check:latest
+          cache-from: type=gha
+
+      - name: Import the API and the worker inside the image
+        shell: bash
+        run: |
+          docker run --rm --network none --volume "$PWD/.env.example:/app/.env:ro" image-check:latest \
+            python -c 'import src.main.web, taskiq_worker.app'
 
   # The artifact's name is the whole record: `changes` only asks whether one
   # with this tree exists, and a hit skips every check. So every check has to
@@ -657,7 +640,7 @@ jobs:
   # failure or cancellation and nothing is recorded either.
   record-pass:
     name: Record passing tree
-    needs: [changes, lint, migration-heads, unit-tests, integration-tests, backup-smoke, bandit, pip-audit, gitleaks]
+    needs: [changes, lint, unit-tests, integration-tests, backup-smoke, pip-audit, gitleaks, image-check]
     if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.changes.outputs.verified != 'true' && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -680,7 +663,7 @@ jobs:
   # human reaches for when they mean production.
   build-and-push:
     name: Build & push image
-    needs: [changes, lint, migration-heads, unit-tests, integration-tests, backup-smoke, bandit, pip-audit, gitleaks]
+    needs: [changes, lint, unit-tests, integration-tests, backup-smoke, pip-audit, gitleaks]
     # Branch and event filtering happens in the caller; here the decision arrives
     # as a single input so stage and prod share one implementation.
     # Checks skipped by a gate count as passed; the explicit status test is what

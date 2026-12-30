@@ -11,6 +11,7 @@ import yaml
 from scripts.ops.check_env import parse_env
 from src.main.config import AppConfig
 from taskiq_worker.broker import create_production_broker
+from taskiq_worker.receiver import IdempotencyReceiver
 from taskiq_worker.worker_heartbeat import MIN_UPTIME_SECONDS
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -69,6 +70,60 @@ def test_redis_gets_its_own_password_and_no_other_secret() -> None:
     assert "env_file" not in redis
     assert redis["environment"] == {"REDISCLI_AUTH": "${REDIS_PASSWORD}"}
     assert " -a " not in " ".join(redis["healthcheck"]["test"])
+
+
+def test_only_nginx_is_published_beyond_loopback() -> None:
+    """A port published on every address bypasses ufw: a database the internet
+    reaches."""
+    for path in (
+        PROJECT_ROOT / "infra/docker-compose.yml",
+        *RESOURCES_DIR.glob("*/compose.yml"),
+    ):
+        services = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]
+        published = {
+            name
+            for name, service in services.items()
+            for port in service.get("ports", [])
+            if not str(port).startswith("127.0.0.1:")
+        }
+        assert published <= {"nginx"}, path
+        assert not [n for n, s in services.items() if "network_mode" in s], path
+
+
+def test_redis_keeps_what_it_accepted() -> None:
+    """Sessions and queued tasks live here next to the cache: none may be evicted,
+    and none may be gone with a restart."""
+    settings = [
+        line.split()
+        for line in (PROJECT_ROOT / "infra/redis.conf").read_text().splitlines()
+        if line and not line.startswith("#")
+    ]
+
+    assert ["maxmemory-policy", "noeviction"] in settings
+    assert ["appendonly", "yes"] in settings
+    assert "./redis.conf:/etc/redis/redis.conf:ro" in (
+        _compose()["services"]["redis"]["volumes"]
+    )
+    # A flag on the command line wins over the file.
+    command = shlex.split(_compose()["services"]["redis"]["command"])
+    assert command[1:3] == ["/etc/redis/redis.conf", "--requirepass"]
+    assert len(command) == 4
+
+
+def test_the_worker_runs_the_receiver_that_drops_duplicates() -> None:
+    """taskiq's own receiver runs a task again on every redelivery."""
+    shell = shlex.split(_compose()["services"]["worker"]["command"])
+    argv = shlex.split(shell[-1])
+    receiver = argv[argv.index("--receiver") + 1]
+
+    assert receiver == f"{IdempotencyReceiver.__module__}:IdempotencyReceiver"
+
+
+def test_the_app_healthcheck_depends_on_nothing() -> None:
+    """On /ready/ a database outage would fail every deploy meant to fix it."""
+    test = _compose()["services"]["app"]["healthcheck"]["test"]
+
+    assert test[-1].endswith("/live/")
 
 
 RESOURCES_DIR = PROJECT_ROOT / "infra/resources"

@@ -1,6 +1,9 @@
 ---
 - name: Manage the ops account
-  ansible.builtin.import_tasks: ops.yml
+  ansible.builtin.import_tasks: ops_account.yml
+
+- name: Replace the operators' keys
+  ansible.builtin.import_tasks: replace_ops_keys.yml
 
 # Created here rather than by the Docker package, so this role does not depend
 # on the docker role having run first.
@@ -25,3 +28,17 @@
     key_options: >-
       restrict{{ (',from="' ~ users_deploy_allowed_from ~ '"') if users_deploy_allowed_from else '' }}
     exclusive: true
+
+# authorized_key leaves both alone when the keys already match the list, and sshd ignores
+# a file that its account cannot read or that others can write to.
+- name: Keep the key files readable by sshd
+  ansible.builtin.file:
+    path: "~{{ item }}/.ssh/authorized_keys"
+    state: file
+    owner: "{{ item }}"
+    mode: "0600"
+    follow: false
+  # With no key listed for deploy, authorized_key creates no file.
+  loop: "{{ ['ops'] + (['deploy'] if users_deploy_authorized_keys else []) }}"
+  # A preview does not create a file that is missing.
+  when: not ansible_check_mode

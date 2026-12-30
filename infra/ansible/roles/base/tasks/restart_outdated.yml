@@ -1,0 +1,14 @@
+---
+# For a run stopped between writing a file and restarting its unit: the next run finds
+# nothing to change and would leave the unit on the old settings.
+- name: Look for settings newer than the running {{ base_outdated_units | join(' and ') }}
+  ansible.builtin.shell: >-
+    find {{ base_outdated_paths | join(' ') }}
+    -newermt "$(systemctl show --timestamp=us+utc --property=InactiveExitTimestamp --value {{ item }})"
+  register: base_outdated_files
+  changed_when: base_outdated_files.stdout | length > 0 or base_outdated_written
+  # A preview (--check) of a server without these files has not created them.
+  failed_when: not ansible_check_mode and base_outdated_files.rc != 0
+  check_mode: false
+  notify: "{{ base_outdated_handler }}"
+  loop: "{{ base_outdated_units }}"

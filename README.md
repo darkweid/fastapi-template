@@ -85,8 +85,11 @@ pointing at localhost, so the example value cannot reach a deploy unnoticed. It 
 rejects `TESTING=true`, `EMAIL_USE_TLS` and `EMAIL_STARTTLS` with the same value, a mail
 sender (`EMAIL_FROM_ADDRESS`, or `EMAIL_USER` when it is blank) that is not an address,
 `S3_VERIFY_SSL=false` while S3 is enabled, a `*_TOKEN_EXPIRE_MINUTES` that is not a
-positive whole number, and an `ACCESS_TOKEN_EXPIRE_MINUTES` above
-`REFRESH_TOKEN_EXPIRE_MINUTES`.
+positive whole number, an `ACCESS_TOKEN_EXPIRE_MINUTES` above
+`REFRESH_TOKEN_EXPIRE_MINUTES`, a localhost CORS origin, the example `EMAIL_USER` (as
+`EMAIL_FROM_ADDRESS` too) or `EMAIL_FROM_NAME`, a blank Postgres or Redis password, Sentry enabled without a DSN, and
+a value compose would read differently (a bare `$`, an unclosed quote, a comment in
+place of the value).
 
 ## Delayed Email Attachments
 `EmailService.send_file_to_email_with_delay` queues `send_email_with_s3_attachments_task`
@@ -248,11 +251,10 @@ percent-encode its password. `.env` must carry the key, blank or not: the deploy
 ![Pre-commit](https://img.shields.io/badge/pre--commit-enabled-brightgreen?logo=pre-commit)
 
 ## Security Checks
-- CI runs dedicated security jobs in `.github/workflows/_ci.yml`.
-- `bandit` scans application, migration, and script code for insecure patterns.
+- CI runs these checks in `.github/workflows/_ci.yml`.
+- `bandit` scans application, migration, and script code for insecure patterns, as part of `make lint`.
 - `pip-audit` checks pinned files `infra/requirements/base.txt`, `infra/requirements/dev.txt`, and `infra/requirements/prod.txt` for known vulnerable packages, and `infra/requirements/ansible.txt` in a separate call (its pins conflict with the dev ones in a single resolve). It runs unfiltered: an advisory that cannot be fixed yet has to be ignored with an explicit `--ignore-vuln` in the workflow, and the reason belongs next to the flag.
-- `gitleaks` scans the repository for committed secrets.
-- `gitleaks` keeps history scanning enabled and uses a repo allowlist only for known example/test placeholders.
+- `gitleaks` scans the whole history for committed secrets and uses a repo allowlist only for known example/test placeholders.
 - These checks are intended to fail the pipeline on real findings, so dependency updates should keep the pinned requirement files current.
 
 ## Bare VPS to Production: Two Runs and a Deploy Key
@@ -378,12 +380,12 @@ for `app.conf` once the certificate is in place.
 - `make test-integration` — integration suite against a throwaway PostgreSQL and Redis; `make test-all` — both suites
 - `make deploy-prod` — deploy on the server, building the image there
 - `make deploy-image APP_IMAGE=ghcr.io/<owner>/<repo>:sha-<12>` — deploy an image built by CI (the same `BUILD=0` path CD runs through `infra/deploy/deploy.sh`)
-- Both run `infra/deploy/deploy.sh`, which rolls the app without downtime: the new container starts beside the serving one, nginx moves to it once it is healthy, and the old one drains its requests before it stops. One that never turns healthy is removed and the old one keeps serving (`docs/readme/infra.md`).
+- Both run `infra/deploy/deploy.sh`, which rolls the app without downtime: the new container starts beside the serving one, nginx moves to it once it is healthy, and the old one drains its requests before it stops. One that never turns healthy is removed and the old one keeps serving; an unhealthy worker or scheduler takes the whole stack back to the last version that deployed successfully (`docs/readme/infra.md`).
 - `make ansible-deps` / `make ansible-lint` — install / lint the server provisioning in `infra/ansible`
 - `make server-bootstrap ENV=<env>`, `make server-provision ENV=<env>`, `make server-reboot ENV=<env>` — prepare a fresh server, converge it again, reboot it and wait for the stack (`infra/ansible/README.md`)
 - `make backup` — dump the database to `backups/<UTC timestamp>.dump`
 - `make restore f=backups/<file>.dump` — restore the database from a dump
-- `make backup-info` / `make backup-now type=full|diff` / `make backup-verify [target="..."]` / `make backup-restore [target="..."] CONFIRM=1` / `make backup-bucket BUCKET=... REGION=...` — pgBackRest backups with point-in-time recovery, off until `BACKUP_ENABLED=true` and `.env.backup` exist; `make test-backup` checks the chain against a local MinIO. Env: `BACKUP_ENABLED` and `BACKUP_ARCHIVE_QUEUE_MAX` in `.env`, the bucket keys and passphrase in `.env.backup` (`docs/readme/backups.md`)
+- `make backup-info` / `make backup-now type=full|diff` / `make backup-verify [target="..."] [backup=LABEL]` / `make backup-restore [target="..."] [backup=LABEL] CONFIRM=1` / `make backup-bucket BUCKET=... REGION=...` — pgBackRest backups with point-in-time recovery, off until `BACKUP_ENABLED=true` and `.env.backup` exist; `make test-backup` checks the chain against a local MinIO. Env: `BACKUP_ENABLED` and `BACKUP_ARCHIVE_QUEUE_MAX` in `.env`, the bucket keys and passphrase in `.env.backup` (`docs/readme/backups.md`)
 - `make psql` / `make redis-cli` — open an interactive shell inside the Postgres / Redis container
 - `make create-admin` — bootstrap the first admin account (env: `ADMIN_EMAIL`, `ADMIN_PASSWORD`) — see *Bootstrap the First Admin* below
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The half of scripts/ops/backup_verify.sh that runs inside the throwaway
 # postgres container, as postgres, with the scratch volume at /restore. It reads
-# RESTORE_TARGET, RESTORE_TIMELINE, MAX_AGE, RECOVERY_TIMEOUT and LIVE_ARCHIVED_WAL from
-# the environment.
+# RESTORE_TARGET, RESTORE_TIMELINE, RESTORE_BACKUP, MAX_AGE, RECOVERY_TIMEOUT and
+# LIVE_ARCHIVED_WAL from the environment.
 set -euo pipefail
 
 mkdir -m 0700 /restore/data
@@ -19,6 +19,9 @@ if [ -n "${RESTORE_TARGET:-}" ]; then
 fi
 if [ -n "${RESTORE_TIMELINE:-}" ]; then
   set -- "$@" "--target-timeline=$RESTORE_TIMELINE"
+fi
+if [ -n "${RESTORE_BACKUP:-}" ]; then
+  set -- "$@" "--set=$RESTORE_BACKUP" --no-checksum-page-error
 fi
 # Every object against its checksum, older backups and WAL too; the restore below proves
 # only the backup it uses. It exits 0 over a damaged object and over a missing manifest

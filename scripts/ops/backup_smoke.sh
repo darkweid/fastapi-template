@@ -8,11 +8,13 @@
 # between two rows, which must return only the first. Last, the live restore of
 # `make backup-restore` onto a fresh volume, as on a replacement box: it must
 # return every row and ship the new timeline's history file to the repository.
-# Before the rows, an S3 outage: the server must not restart, a long session must
+# Before the rows, backups switched off and on again, which the hourly check has to
+# notice, and an S3 outage: the server must not restart, a long session must
 # survive, and archiving must recover when the bucket returns. After the restore,
-# what must fail: a target past a fork, a hole in the WAL, an open gap, a hidden
-# manifest and a damaged object; and an expire under Object Lock, which leaves delete
-# markers over locked versions and a repository the drill still restores.
+# what must fail: a target and a backup past a fork, a hole in the WAL, an open gap,
+# a damaged page, a hidden manifest, a damaged object and a lost timeline history;
+# and an expire under Object Lock, which leaves delete markers over locked versions
+# and a repository the drill still restores.
 # Needs Docker and openssl, no secret and no network beyond the image registries.
 #
 # BACKUP_SMOKE_SUFFIX names the compose project and the image tag (CI passes the
@@ -64,6 +66,12 @@ pgbackrest_smoke() {
   "${COMPOSE[@]}" exec -T -u postgres postgres pgbackrest --stanza=main "$@"
 }
 
+# The label of a backup in the list: 0 the oldest, -1 the newest.
+backup_label() {
+  pgbackrest_smoke --output=json info \
+    | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["backup"][int(sys.argv[1])]["label"])' "$1"
+}
+
 # MinIO reads public.crt/private.key from its certs directory and wants CAs/
 # beside them. Readable by the container user whatever uid it runs as.
 mkdir -p "$SMOKE_CERTS_DIR/CAs"
@@ -106,6 +114,11 @@ pgbackrest_smoke stanza-create
 "${COMPOSE[@]}" exec -T -u postgres postgres touch /var/lib/postgresql/pgbackrest/state/stanza-ready
 pgbackrest_smoke check
 
+echo "[smoke] an archive with no backup is not a success"
+if "${COMPOSE[@]}" run --rm --no-deps -T backup check-archive; then
+  fail "check-archive passed with no backup in the repository"
+fi
+
 echo "[smoke] full backup from the sidecar-shaped container"
 "${COMPOSE[@]}" run --rm --no-deps -T backup run-backup full
 "${COMPOSE[@]}" run --rm --no-deps -T backup check-archive
@@ -114,6 +127,24 @@ grep -q 'pgbackrest/backup/main/.*/bundle/' "$WORK_DIR/objects" \
   || fail "the full backup left no bundle/ object: bundling is off"
 "${COMPOSE[@]}" run --rm --no-deps -T backup pgrep -V >/dev/null \
   || fail "the image has no pgrep: a drill cannot see a running expire"
+
+echo "[smoke] backups off and on again: the hourly check closes the hole"
+gap_open() {
+  "${COMPOSE[@]}" exec -T -u postgres postgres test -e /var/lib/postgresql/pgbackrest/state/gap-open
+}
+SMOKE_BACKUP_ENABLED=false "${COMPOSE[@]}" up -d --wait postgres
+psql_smoke "CREATE TABLE smoke_off (id int PRIMARY KEY)"
+psql_smoke "SELECT pg_switch_wal()" >/dev/null
+for _ in $(seq 1 30); do
+  gap_open && break
+  sleep 1
+done
+"${COMPOSE[@]}" up -d --wait postgres
+gap_open || fail "the WAL skipped while backups were off left no gap marker"
+"${COMPOSE[@]}" run --rm --no-deps -T backup check-archive
+if gap_open; then
+  fail "check-archive passed with the gap still open"
+fi
 
 # A crash of the cluster, from the postmaster's log. Nothing else prints these; an
 # untracked child that exits 0 is harmless, so that line alone does not count.
@@ -266,8 +297,27 @@ verify --target "$fork_second" --timeline "$parent_timeline" || fail "the drill 
 grep -Eq '^public\.smoke_fork -?[0-9]+ 2$' "$WORK_DIR/verify.out" \
   || fail "the drill on the named timeline does not hold the parent's rows"
 
+echo "[smoke] a backup past a fork: the check, the drill and the restore refuse it, the label they name restores"
+"${COMPOSE[@]}" run --rm --no-deps -T backup run-backup diff
+RESTORE_TARGET="$on_branch" restore || fail "the restore to the moment before the backup did not finish"
+if "${COMPOSE[@]}" run --rm --no-deps -T backup check-archive; then
+  fail "check-archive passed while a restore to latest cannot start from the newest backup"
+fi
+if verify; then
+  fail "the drill passed over a backup past a fork"
+fi
+grep -q 'is past a fork' "$WORK_DIR/verify.out" || fail "the drill failed for another reason than the backup past a fork"
+if restore 2> "$WORK_DIR/refused"; then
+  fail "a restore from a backup past a fork was not refused"
+fi
+named_backup="$(sed -nE 's/.*before it with backup=([^ ,]+),.*/\1/p' "$WORK_DIR/refused")"
+[ -n "$named_backup" ] || { cat "$WORK_DIR/refused" >&2; fail "the refusal names no backup to start from"; }
+RESTORE_BACKUP="$named_backup" restore || fail "the restore from the backup the refusal names did not finish"
+[ "$(psql_smoke "SELECT string_agg(id::text, ',' ORDER BY id) FROM smoke_fork")" = "1,100" ] \
+  || fail "the restore from the backup the refusal names holds the wrong rows"
+
 echo "[smoke] expire under Object Lock: delete markers over locked versions, a drill after"
-oldest_backup="$(pgbackrest_smoke --output=json info | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["backup"][0]["label"])')"
+oldest_backup="$(backup_label 0)"
 # Time-based retention counts whole days and the smoke cannot wait one; the count type
 # drives the same removal against the same locked bucket.
 retain_one=(-e PGBACKREST_REPO1_RETENTION_FULL_TYPE=count -e PGBACKREST_REPO1_RETENTION_FULL=1)
@@ -358,9 +408,34 @@ RESTORE_TIMELINE="$(awk 'END {print $1}' <<< "$hole_history")" restore \
 [ "$(psql_smoke "SELECT string_agg(id::text, ',' ORDER BY id) FROM smoke_hole")" = "1,2,3,4" ] \
   || fail "the restore of the branch below the failed one did not bring back the rows past the hole"
 
+echo "[smoke] a damaged page fails the backup, the drill and the restore; the clean backup before it brings the page back"
+psql_smoke "CREATE TABLE smoke_damaged AS SELECT repeat('x', 200) AS body FROM generate_series(1, 5000)"
+"${COMPOSE[@]}" run --rm --no-deps -T backup run-backup full
+clean_backup="$(backup_label -1)"
+damaged_file="$(psql_smoke "SELECT pg_relation_filepath('smoke_damaged')")"
+"${COMPOSE[@]}" stop postgres
+# shellcheck disable=SC2016  # expanded by the shell inside the container
+"${COMPOSE[@]}" run --rm --no-deps -T -u postgres postgres sh -c \
+  'printf GARBAGE | dd of="$PGDATA/$0" bs=1 seek=$((8192 * 10 + 4000)) conv=notrunc' "$damaged_file"
+"${COMPOSE[@]}" up -d --wait postgres
+if "${COMPOSE[@]}" run --rm --no-deps -T backup run-backup diff 2>&1 | tee "$WORK_DIR/damaged"; then
+  fail "a backup with a damaged page succeeded"
+fi
+grep -q 'holds damaged pages' "$WORK_DIR/damaged" || fail "the backup failed for another reason than the page"
+if verify; then
+  fail "the drill passed over a backup with a damaged page"
+fi
+if restore 2> "$WORK_DIR/refused"; then
+  fail "a restore from a backup with a damaged page was not refused"
+fi
+grep -q "backup=$clean_backup" "$WORK_DIR/refused" || fail "the refusal does not name the clean backup"
+RESTORE_BACKUP="$clean_backup" restore || fail "the restore from the clean backup did not finish"
+[ "$(psql_smoke "SELECT count(*) FROM smoke_damaged")" = "5000" ] \
+  || fail "the restore from the clean backup did not repair the page"
+
 echo "[smoke] a hidden manifest fails the drill"
 "${COMPOSE[@]}" run --rm --no-deps -T backup run-backup full
-newest_backup="$(pgbackrest_smoke --output=json info | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["backup"][-1]["label"])')"
+newest_backup="$(backup_label -1)"
 "${COMPOSE[@]}" run --rm --no-deps -T backup run-backup full
 "${COMPOSE[@]}" run --rm --no-deps -T mc --insecure rm \
   "smoke/backups/pgbackrest/backup/main/$newest_backup/backup.manifest" \
@@ -390,5 +465,45 @@ if verify; then
 fi
 grep -q 'the repository holds damaged objects' "$WORK_DIR/verify.out" \
   || fail "the repository check let a damaged object through"
+
+echo "[smoke] a lost timeline history: the restore refuses, the way out it names ends on a new repository path"
+"${COMPOSE[@]}" up -d --wait postgres
+restore || fail "the restore before the lost history did not finish"
+psql_smoke "CREATE TABLE smoke_lost (id int PRIMARY KEY)"
+# Enough segments under this timeline for a backup on the reused number to find its own names.
+for _ in 1 2 3 4 5; do pgbackrest_smoke check; done
+lost_timeline="$(psql_smoke "SELECT substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8)")"
+"${COMPOSE[@]}" run --rm --no-deps -T mc --insecure ls --recursive smoke/backups > "$WORK_DIR/objects"
+lost_history="$(grep -m1 -oE "pgbackrest/archive/main/.*/${lost_timeline}\.history" "$WORK_DIR/objects" || true)"
+[ -n "$lost_history" ] || fail "no history file of timeline $lost_timeline"
+"${COMPOSE[@]}" run --rm --no-deps -T mc --insecure rm "smoke/backups/$lost_history"
+if "${COMPOSE[@]}" run --rm --no-deps -T backup check-archive; then
+  fail "check-archive passed with the history of the running timeline lost"
+fi
+if restore 2> "$WORK_DIR/refused"; then
+  fail "a restore without the history of the newest timeline was not refused"
+fi
+grep -q "lacks ${lost_timeline}.history" "$WORK_DIR/refused" || fail "the refusal does not name the lost history"
+RESTORE_TIMELINE=current restore > "$WORK_DIR/reused" || fail "the restore without the lost history did not finish"
+grep -q 'set a new PGBACKREST_REPO1_PATH' "$WORK_DIR/reused" \
+  || fail "the restore does not say that its timeline number is taken"
+psql_smoke "SELECT pg_switch_wal()" >/dev/null
+# Both run at once, with no segment old and, at first, no failed attempt on record.
+for command in "run-backup full" check-archive; do
+  # shellcheck disable=SC2086  # the command and its argument
+  if "${COMPOSE[@]}" run --rm --no-deps -T -e ARCHIVER_WAIT_SECONDS=20 backup $command 2> "$WORK_DIR/stuck"; then
+    fail "$command passed while archiving fails"
+  fi
+  grep -q 'has not been able to archive' "$WORK_DIR/stuck" || { cat "$WORK_DIR/stuck" >&2; fail "$command failed for another reason than the stuck segment"; }
+  if grep -q 'backup-restore' "$WORK_DIR/stuck"; then
+    fail "$command names a restore while archiving fails"
+  fi
+done
+gap_open || fail "a backup taken while archiving fails left no gap marker"
+echo "PGBACKREST_REPO1_PATH=/pgbackrest-2" >> "$SMOKE_BACKUP_ENV_FILE"
+"${COMPOSE[@]}" up -d --wait postgres
+pgbackrest_smoke stanza-create
+"${COMPOSE[@]}" run --rm --no-deps -T backup run-backup full
+"${COMPOSE[@]}" run --rm --no-deps -T backup check-archive || fail "archiving did not recover on the new repository path"
 
 echo "[smoke] PASS"

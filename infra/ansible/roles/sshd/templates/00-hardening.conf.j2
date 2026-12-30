@@ -11,6 +11,8 @@ PermitRootLogin no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PubkeyAuthentication yes
+# The default also reads authorized_keys2, which no role manages.
+AuthorizedKeysFile .ssh/authorized_keys
 AllowUsers ops deploy
 LoginGraceTime {{ sshd_login_grace_time }}
 X11Forwarding no
