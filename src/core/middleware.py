@@ -278,10 +278,10 @@ class RequestIdMiddleware:
             await send(message)
 
         token = request_id_var.set(resolved_id)
-        try:
-            await self.app(scope, receive, send_with_id)
-        finally:
-            request_id_var.reset(token)
+        await self.app(scope, receive, send_with_id)
+        # Not in a `finally`: the server and Sentry record what escapes from here
+        # after this frame is gone, and the request's task ends right after.
+        request_id_var.reset(token)
 
 
 def register_middlewares(app: FastAPI) -> None:

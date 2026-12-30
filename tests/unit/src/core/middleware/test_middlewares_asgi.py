@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 import logging
 from typing import Annotated, Any
@@ -163,6 +164,22 @@ def test_the_request_id_reaches_the_handler_the_stream_and_the_background_task(
         "stream": REQUEST_ID,
         "task": REQUEST_ID,
     }
+    assert middleware.request_id_var.get() is None
+
+
+async def test_the_request_id_outlives_an_error_the_server_still_has_to_log() -> None:
+    async def fail(scope: Scope, receive: Receive, send: Send) -> None:
+        raise RuntimeError("late")
+
+    async def serve() -> str | None:
+        _, raised = await _call(middleware.RequestIdMiddleware(fail), scope)
+        assert isinstance(raised, RuntimeError)
+        return middleware.request_id_var.get()
+
+    scope = _http_scope("/", headers=[(b"x-request-id", REQUEST_ID.encode())])
+
+    # A task of its own, as the server gives every request.
+    assert await asyncio.create_task(serve()) == REQUEST_ID
     assert middleware.request_id_var.get() is None
 
 
