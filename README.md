@@ -231,16 +231,15 @@ The cache runs on the application's Redis unless `CACHE_REDIS_URL` names an
 instance of its own; the API and the worker then both cache there, while
 sessions, one-time challenges, rate limits and the task queue stay on the main
 instance. That instance may run `maxmemory-policy allkeys-lru`: an evicted
-version counter is a miss, never a stale hit. A cached read
-fails open either way: an unreachable Redis turns it into a miss after at most
-half a second, and one that refuses writes (`OOM`, `MISCONF`, `READONLY`,
-`NOREPLICAS`) drops the writes while hits keep serving, except under `MISCONF` on
-a connection idle for 30 seconds: Redis refuses its health check too, and the read
-is a miss. An invalidation such a Redis refuses is raised as a 503, since the stale
-value is still being served. Sentry hears of it once per cooldown, and of the
+version counter is a miss, never a stale hit. A cached read fails open either way: an
+unreachable Redis turns it into a miss after at most half a second, and one that
+refuses writes (`OOM`, `MISCONF`, `READONLY`, `NOREPLICAS`) drops the writes while
+hits keep serving, with one exception in `docs/readme/security.md` → *Cache
+Architecture*. An invalidation such a Redis refuses is raised as a 503, since the
+stale value is still being served. Sentry hears of it once per cooldown, and of the
 recovery at the first write that succeeds after a minute without a failure, so
-`/health/` does not probe the cache instance. A custom `CACHE_REDIS_URL` must percent-encode its
-password. `.env` must carry the key, blank or not: the deploy gate
+`/health/` does not probe the cache instance. A custom `CACHE_REDIS_URL` must
+percent-encode its password. `.env` must carry the key, blank or not: the deploy gate
 (`scripts/ops/check_env.py`) requires every key of `.env.example`.
 
 ## Tooling

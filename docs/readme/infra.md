@@ -122,13 +122,13 @@ own, and the worker and scheduler healthchecks open one connection per probe.
 
 A command that finds no free connection waits up to 5 seconds. The queue is not
 fair: a caller that has just arrived may take a freed connection before one that
-waits. None of these
-clients runs a blocking command (the broker reads its stream on its own pool), so
-a full pool means a burst or a Redis that answers slowly. When the wait runs out
-the call fails with `MaxConnectionsError`: the cache and the rate limiter fall back
-as in an outage and report `Redis connection pool is full` to Sentry instead of
-`Redis is degraded`, a cache invalidation answers 503 and everything else 500. Code that needs a blocking
-command or a subscription opens a client of its own.
+waits. None of these clients runs a blocking command (the broker reads its stream on
+its own pool), so a full pool means a burst or a Redis that answers slowly. When the
+wait runs out the call fails with `MaxConnectionsError`: the cache and the rate
+limiter fall back as in an outage and report `Redis connection pool is full` to
+Sentry instead of `Redis is degraded`, a cache invalidation answers 503 and
+everything else 500. Code that needs a blocking command or a subscription opens a
+client of its own.
 
 - Keep `maxmemory-policy noeviction` (`infra/redis.conf`). One instance holds
   sessions and refresh-token state, OTP and one-time challenges, rate-limit
