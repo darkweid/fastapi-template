@@ -58,6 +58,9 @@ async def test_the_fake_refuses_a_relative_path_like_the_client() -> None:
         "/users/.\t./admin",
         "/users/..?a=1",
         "/users/..#a",
+        "/users/..;/admin",
+        "/users/.;v=1/admin",
+        "/users/%2e%2e%3b/admin",
     ],
 )
 async def test_a_path_that_leaves_the_base_url_is_refused(path: str) -> None:

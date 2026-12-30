@@ -29,9 +29,10 @@ RequestData = Mapping[str, str] | bytes | str
 def _has_dot_segment(path: str) -> bool:
     # Tabs and line breaks go first because yarl drops them from a URL, and the
     # path is decoded twice because a proxy and its backend may each decode it.
+    # A Java backend drops what follows a ";" in a segment and reads "..;" as "..".
     raw = re.split(r"[?#]", re.sub(r"[\t\r\n]", "", path), maxsplit=1)[0]
     segments = re.split(r"[/\\]", unquote(unquote(raw)))
-    return "." in segments or ".." in segments
+    return any(segment.partition(";")[0] in (".", "..") for segment in segments)
 
 
 def validate_request(
