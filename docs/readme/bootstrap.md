@@ -203,11 +203,14 @@ changing either later signs every session out and voids every emailed link.
 - `EMAIL_LOGO_URL` — the logo above every mail, as an absolute URL a mail client
   can load. Blank sends mail without a logo. The team and service names are in
   `src/core/email_service/templates/base.html`.
-- `CORS_ALLOWED_ORIGINS` — JSON list.
+- `CORS_ALLOWED_ORIGINS` — JSON list of origins as a browser sends them:
+  `https://app.example.com`, in lowercase, no path, no trailing slash, no default
+  port. Startup refuses any other spelling, which would allow nobody.
 - `COOKIE_DOMAIN`, `COOKIE_SAMESITE`, `COOKIE_SECURE` — see the README
   *Auth Cookie & CSRF Configuration* section for the cross-origin SPA case.
 - `TRUST_PROXY_HOSTS` — the real proxy hops. `*` is rejected at startup, as is
-  any range wider than `/8` (IPv4) or `/32` (IPv6), `0.0.0.0/0` included. The
+  any range wider than `/8` (IPv4) or `/32` (IPv6), `0.0.0.0/0` included, a host
+  name, and an IPv4 address written as IPv6 (`::ffff:10.0.0.1`). The
   default trusts loopback and `172.30.0.128/25`, the range compose assigns on
   `app-network` (pinned in `infra/docker-compose.yml`), where nginx sits. The
   network's gateway, `172.30.0.1`, stays outside it: Docker forwards

@@ -22,6 +22,8 @@ ALLOWED_FORWARDED_SCHEMES = frozenset({"http", "https", "ws", "wss"})
 MIN_TRUSTED_IPV4_PREFIX = 8
 MIN_TRUSTED_IPV6_PREFIX = 32
 
+_IPV4_MAPPED = IPv6Network("::ffff:0:0/96")
+
 
 def too_wide_trusted_networks(values: Sequence[str]) -> list[str]:
     """Entries naming a network wider than the prefix floor, as written."""
@@ -38,6 +40,27 @@ def too_wide_trusted_networks(values: Sequence[str]) -> list[str]:
         if network.prefixlen < floor:
             too_wide.append(value)
     return too_wide
+
+
+def _can_match_a_hop(value: str) -> bool:
+    try:
+        network = ip_network(value.strip(), strict=False)
+    except ValueError:
+        return False
+    return isinstance(network, IPv4Network) or not network.subnet_of(_IPV4_MAPPED)
+
+
+def unmatchable_trusted_hosts(values: Sequence[str]) -> list[int]:
+    """
+    Positions, from 1, of the entries no hop can equal: a name, a typo, or an
+    IPv4-mapped IPv6 range, since a mapped peer is compared as the IPv4 address
+    it is.
+    """
+    return [
+        position
+        for position, value in enumerate(values, start=1)
+        if not _can_match_a_hop(value)
+    ]
 
 
 def _normalize_trusted_hosts(
