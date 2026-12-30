@@ -18,11 +18,12 @@
     path: /home/ops/.ssh/authorized_keys2
   register: users_ops_second_file
 
-# For the address this run comes from, so a Match block counts as it will at the
+# For this connection's addresses and port, so a Match block counts as it will at the
 # next login.
 - name: Read what the server requires of a key
   ansible.builtin.command: >-
-    /usr/sbin/sshd -T -C user=ops,host={{ base_operator_address }},addr={{ base_operator_address }}
+    /usr/sbin/sshd -T
+    -C user=ops,host={{ base_operator_address }},addr={{ base_operator_address }},laddr={{ base_server_address }},lport={{ base_server_port }}
   register: users_ops_sshd_effective
   changed_when: false
   check_mode: false

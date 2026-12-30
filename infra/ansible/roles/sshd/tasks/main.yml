@@ -89,14 +89,20 @@
   changed_when: false
   check_mode: false
 
+# With the server's own address and the port the next login uses: sshd -T fails on a
+# Match LocalAddress or LocalPort block when it is not told them.
 - name: Read the effective settings for ops
-  ansible.builtin.command: /usr/sbin/sshd -T -C user=ops,host=localhost,addr=127.0.0.1
+  ansible.builtin.command: >-
+    /usr/sbin/sshd -T
+    -C user=ops,host=localhost,addr=127.0.0.1,laddr={{ base_server_address }},lport={{ sshd_port }}
   register: sshd_effective_ops
   changed_when: false
   check_mode: false
 
 - name: Read the effective settings for deploy
-  ansible.builtin.command: /usr/sbin/sshd -T -C user=deploy,host=localhost,addr=127.0.0.1
+  ansible.builtin.command: >-
+    /usr/sbin/sshd -T
+    -C user=deploy,host=localhost,addr=127.0.0.1,laddr={{ base_server_address }},lport={{ sshd_port }}
   register: sshd_effective_deploy
   changed_when: false
   check_mode: false
@@ -104,7 +110,8 @@
 # A Match Address block shows only to the address it names.
 - name: Read the effective settings for ops at the operator's address
   ansible.builtin.command: >-
-    /usr/sbin/sshd -T -C user=ops,host={{ base_operator_address }},addr={{ base_operator_address }}
+    /usr/sbin/sshd -T
+    -C user=ops,host={{ base_operator_address }},addr={{ base_operator_address }},laddr={{ base_server_address }},lport={{ sshd_port }}
   register: sshd_effective_operator
   changed_when: false
   check_mode: false

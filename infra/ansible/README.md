@@ -217,7 +217,7 @@ trusted on 22 alone. Bootstrap moves it to 22022 on the way. The scripts after i
 cover published ports as a client outside the host sees them, over IPv4 and IPv6
 (`published_ports.sh`), a `CHECK=1` preview (`check_mode.sh`), the run after an
 interrupted one (`interrupted_run.sh`), a change of the operators' keys
-(`operator_keys.sh`), a provider drop-in that adds a user or a key file
+(`operator_keys.sh`), a provider drop-in that adds a user, a key file or a password login
 (`provider_dropin.sh`), a run before the deploy key is added
 (`missing_deploy_key.sh`), and port moves (`port_change.sh`): to a port it cannot reach, onto a port another service holds,
 and to a new port and back. It never runs on a self-hosted runner: it hardens the

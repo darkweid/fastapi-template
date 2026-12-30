@@ -62,8 +62,9 @@ refuse ops ops2
 echo "== a list with a key of a type the server does not accept"
 echo "PubkeyAcceptedAlgorithms ssh-ed25519" | sudo tee "$planted" >/dev/null
 refuse ops rsa
-echo "== the same setting in a Match block for the operator's address"
-printf 'Match Address 127.0.0.2\n    PubkeyAcceptedAlgorithms ssh-ed25519\n' | sudo tee "$planted" >/dev/null
+echo "== the same setting in a Match block for the operator's address and this server's own"
+printf 'Match Address 127.0.0.2 LocalAddress 127.0.0.1 LocalPort 22022\n    PubkeyAcceptedAlgorithms ssh-ed25519\n' |
+    sudo tee "$planted" >/dev/null
 common_args="$from_second_address" refuse ops rsa
 
 echo "== a server whose sshd settings cannot be read"

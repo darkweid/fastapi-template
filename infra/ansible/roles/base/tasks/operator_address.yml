@@ -1,7 +1,7 @@
 ---
 # sudo drops SSH_CONNECTION, and an ansible_become variable beats the become keyword, so
 # this is a variable too.
-- name: Read the address this run comes from
+- name: Read the addresses of this connection
   ansible.builtin.command: printenv SSH_CONNECTION
   vars:
     ansible_become: false
@@ -12,7 +12,7 @@
 
 - name: Refuse to go on without that address
   ansible.builtin.assert:
-    that: base_ssh_connection.stdout is match('[0-9a-fA-F]*[.:][0-9a-fA-F.:]*(%[^ ,]+)? [0-9]+ ')
+    that: base_ssh_connection.stdout is match('([0-9a-fA-F]*[.:][0-9a-fA-F.:]*(%[^ ,]+)? [0-9]+( |$)){2}$')
     fail_msg: >-
       The address this run comes from is unknown (SSH_CONNECTION is
       "{{ base_ssh_connection.stdout }}"), so sshd's settings for it cannot be checked.
@@ -20,6 +20,8 @@
       themselves.
     quiet: true
 
-- name: Keep the address
+- name: Keep the addresses
   ansible.builtin.set_fact:
-    base_operator_address: "{{ base_ssh_connection.stdout.split() | first }}"
+    base_operator_address: "{{ base_ssh_connection.stdout.split()[0] }}"
+    base_server_address: "{{ base_ssh_connection.stdout.split()[2] }}"
+    base_server_port: "{{ base_ssh_connection.stdout.split()[3] }}"

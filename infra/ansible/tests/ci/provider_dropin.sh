@@ -56,6 +56,8 @@ refuse 'Match User ops\n    AuthorizedKeysFile .ssh/authorized_keys .ssh/authori
 refuse 'Match User deploy\n    AuthorizedKeysFile /etc/ssh/provider_keys'
 refuse 'Match Address 127.0.0.2\n    PasswordAuthentication yes'
 refuse 'Match Address 127.0.0.2\n    PasswordAuthentication yes' -i "$become"
+refuse 'Match LocalPort 22022\n    PasswordAuthentication yes'
+refuse 'Match LocalAddress 127.0.0.1\n    PasswordAuthentication yes'
 
 # This address reads authorized_keys2 alone, so the file must survive the refused run,
 # and the login must work on the configuration that run left behind.
@@ -71,7 +73,7 @@ sudo rm "$planted"
 sudo systemctl restart ssh.socket ssh.service
 sudo rm "$second_file"
 
-provision 'Match Address 127.0.0.2\n    PasswordAuthentication no' -i "$become" || {
+provision 'Match Address 127.0.0.2 LocalPort 22022\n    PasswordAuthentication no' -i "$become" || {
     echo "FAIL: the run refused a block that changes nothing" >&2
     exit 1
 }
