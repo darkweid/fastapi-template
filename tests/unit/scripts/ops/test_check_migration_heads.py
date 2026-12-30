@@ -60,6 +60,16 @@ def test_a_tuple_down_revision_is_read_in_full() -> None:
     assert parents == ("bbb", "ccc")
 
 
+def test_a_tuple_split_over_lines_is_read_in_full() -> None:
+    """black splits a tuple of three parents."""
+    _, parents = parse_revision(
+        'down_revision: str | Sequence[str] | None = (\n    "bbb",\n    "ccc",\n)\n'
+        'branch_labels = "ddd"\n'
+    )
+
+    assert parents == ("bbb", "ccc")
+
+
 def test_the_projects_own_migrations_have_one_head() -> None:
     """Fails here even when nobody runs the hook."""
     assert len(find_heads(Path("migrations/versions"))) == 1

@@ -10,7 +10,9 @@ import sys
 
 VERSIONS_PATH = Path("migrations/versions")
 REVISION_RE = re.compile(r"^revision(?::\s*str)?\s*=\s*(.+)$", re.MULTILINE)
-DOWN_REVISION_RE = re.compile(r"^down_revision(?::[^=]+)?\s*=\s*(.+)$", re.MULTILINE)
+DOWN_REVISION_RE = re.compile(
+    r"^down_revision(?::[^=]+)?\s*=\s*(\([^)]*\)|.+)", re.MULTILINE
+)
 IDENTIFIER_RE = re.compile(r"""['"]([^'"]+)['"]""")
 
 
