@@ -112,7 +112,17 @@ The rate limiter runs on the application client: `lifespan` hands it to
 - Scheduler: the broker, the retry schedule source and the heartbeat client.
 
 Size `maxclients` of each instance from that count, not from one pool per
-process; the cache clients count against the cache instance only.
+process; the cache clients count against the cache instance only. Every
+client `create_redis_client` builds holds at most `REDIS_MAX_CONNECTIONS` (50)
+connections per process; the broker and the retry source size their own pools.
+
+A command that finds no free connection waits up to 5 seconds. None of these
+clients runs a blocking command (the broker reads its stream on its own pool), so
+a full pool means a burst or a Redis that answers slowly. When the wait runs out
+the call fails with `MaxConnectionsError`: the cache and the rate limiter fall back
+as in an outage and report `Redis connection pool is full` to Sentry instead of
+`Redis is degraded`, everything else answers 500. Code that needs a blocking
+command or a subscription opens a client of its own.
 
 - Keep `maxmemory-policy noeviction` (`infra/redis.conf`). One instance holds
   sessions and refresh-token state, OTP and one-time challenges, rate-limit

@@ -118,6 +118,8 @@ class RedisConfig(BaseSettings):
     REDIS_PASSWORD: str
     REDIS_DATABASE: str
     REDIS_TASKS_DATABASE: str = "1"
+    # Per client and process. A command above it waits for a free connection.
+    REDIS_MAX_CONNECTIONS: int = Field(50, gt=0)
 
     model_config = SettingsConfigDict(extra="ignore")
 
