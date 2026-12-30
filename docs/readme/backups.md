@@ -10,7 +10,7 @@ archive command, and as PID 1 the postmaster would read its failure during an S3
 as a crashed child and restart the cluster.
 
 Backups are off by default. `BACKUP_ENABLED=false` makes the archive command a no-op and
-starts no sidecar.
+starts no sidecar, and every deploy ends with `BACKUPS ARE OFF`.
 
 ## In an emergency
 
@@ -31,6 +31,7 @@ Then read *What a restore loses*, and pick the case:
 | One table or a few rows are wrong, the rest is fine | A restore costs every write since, so repair by hand if you can; a `make backup` dump gives back one table with `pg_restore --table`. The drill to a moment (`make backup-verify target="..."`) shows row counts, not the rows. Otherwise save what must survive and restore |
 | A bad migration | *Restore after a bad migration* |
 | The database is corrupted, the box still runs | *Restore on the same box* |
+| The backup heartbeat is red and its log says `damaged pages` | *Damaged pages* |
 | The box is gone | *Full loss: a replacement box* |
 | A bucket key leaked | *A stolen bucket key* |
 
@@ -61,6 +62,17 @@ the key. Lifecycle removes noncurrent versions 10 days after they become noncurr
 why the bucket does not grow without bound, and also the window for undoing a stolen key's
 delete markers (*A stolen bucket key* below).
 
+### What is not
+
+- **Redis**: sessions, one-time tokens (password reset, email verification), rate limits, the
+  cache and the tasks waiting in the queue. It survives a restart (`appendonly yes`), not a lost
+  box: every user signs in again and queued tasks are gone. A task that must not be lost goes
+  through the outbox, which is a PostgreSQL table.
+- **Uploaded files** in the S3 bucket of `S3_BUCKET_NAME`. A database restored to an earlier
+  moment can name a file deleted since. Turn versioning on for that bucket, with a lifecycle rule
+  that keeps noncurrent versions at least 14 days, so a deleted file can come back too.
+- **`.env` and `.env.backup`**: keep both in the password manager.
+
 The passphrase is the one thing the bucket cannot give back. Keep a copy outside the server
 (a password manager); without it every backup in the bucket is unreadable.
 
@@ -84,9 +96,10 @@ The passphrase is the one thing the bucket cannot give back. Keep a copy outside
    after applying the rules before you write to the bucket: they can take that long to reach
    every node. Where aws-cli cannot read a lifecycle, `show` says so instead of crashing; look
    at the bucket in the Hetzner console then.
-4. Create three Fettle heartbeats (or any monitor that takes a URL ping):
+4. Create three Fettle heartbeats (or any monitor that takes a URL ping). `check_env.py`
+   refuses an empty URL, since nothing else reports a backup that stopped:
    - backup: `period` 86400 s, `grace` 21600 s. A scheduled run pings `/start`, then the
-     bare URL on success or `/fail` on failure. A failed attempt is retried after 5, 10, 15
+     bare URL on success or `/fail` on failure, a backup with damaged pages included. A failed attempt is retried after 5, 10, 15
      and 15 minutes (`BACKUP_RETRY_PAUSES`), and the last retry starts within an hour of the
      start (`BACKUP_RETRY_WINDOW_SECONDS`): a short outage of the bucket pages nobody.
    - archive: `period` 3600 s, `grace` 1800 s. The hourly check pings the bare URL when
@@ -105,8 +118,8 @@ The passphrase is the one thing the bucket cannot give back. Keep a copy outside
    `GiB`, `TiB`), at least `16MiB`. `check_env.py` refuses any other spelling, because
    pgBackRest would reject it at every archive call and nothing would bound the queue.
 8. Deploy. `deploy.sh` runs `stanza-create` and `pgbackrest check`, then starts the sidecar,
-   and refuses to continue when either fails. Take the first full backup right away rather
-   than waiting for Sunday: `make backup-now type=full`. Then check that the lock really
+   and refuses to continue when either fails. Take the first full backup right away:
+   `make backup-now type=full`. Until there is one the archive heartbeat is red. Then check that the lock really
    lands on what pgBackRest writes; this must print `COMPLIANCE` and a date about 9 days ahead:
 
    ```bash
@@ -117,14 +130,15 @@ The passphrase is the one thing the bucket cannot give back. Keep a copy outside
      --query '[ObjectLockMode,ObjectLockRetainUntilDate]' --output text
    ```
 
-A box that already runs backups needs `BACKUP_EXPIRE_HEARTBEAT_URL` in `.env.backup` (empty
-is allowed) before its next deploy, or `check_env.py` refuses it. Like any change to that file
-it recreates the postgres container.
-
 `BACKUP_ENABLED` and every value in `.env.backup` are part of the postgres container's
 environment, so changing either (steps 5 and 7 here, a rotated key, turning backups off) makes
 the next deploy recreate the postgres container: the database restarts and the app sees a few
 seconds of refused connections. Deploy such a change at a quiet hour.
+
+While backups are off PostgreSQL throws its WAL away, so switching them on again leaves a hole
+after the last backup. The hourly check finds it and takes a differential, and until that is done
+a restore cannot pass the hole. Do not wait for it: `make backup-now type=diff` right after the
+deploy.
 
 `make backup-info` lists the backups and the WAL range in the repository.
 
@@ -139,8 +153,8 @@ the backup running at that moment, and the heartbeat goes red.
 
 | Heartbeat | Red means | Do |
 | --- | --- | --- |
-| archive | `pgbackrest check` failed: WAL is not reaching the bucket, or a segment was dropped from the queue and a gap is open | `make logs s=backup` and `make logs s=postgres`; test the bucket and keys with `make backup-info`; fix the cause, then `make backup-now type=diff` if the gap is still open |
-| backup | the last scheduled backup failed or did not start | `make logs s=backup`; fix the cause, run `make backup-now type=full` |
+| archive | `pgbackrest check` failed: WAL is not reaching the bucket; or a segment was dropped from the queue, or skipped while backups were off, and a gap is open; or the repository holds no backup of this cluster | `make logs s=backup` and `make logs s=postgres`; test the bucket and keys with `make backup-info`; fix the cause, then `make backup-now type=diff` if the gap is still open, `type=full` if there is no backup |
+| backup | the last scheduled backup failed, did not start, or holds damaged pages | `make logs s=backup`; on `damaged pages` go to *Damaged pages*; otherwise fix the cause, run `make backup-now type=full` |
 | expire | no expire finished for days. Backups are safe; the repository only grows | `make logs s=backup`; run one between 06:00 and 20:00 UTC, not alongside a drill: `docker compose --env-file .env -f infra/docker-compose.yml --profile backup exec backup run-expire` |
 
 The archive heartbeat also goes red when the async queue hit `archive-push-queue-max`
@@ -156,6 +170,34 @@ Until then a restore reaches only the moment before the hole.
 
 The causes seen most often: the bucket or endpoint is unreachable, a key was revoked, the
 disk is full, or `.env.backup` lost a value after an edit.
+
+## Damaged pages
+
+pgBackRest checks the checksum of every page it copies. On a wrong one it warns, finishes the
+backup and exits 0, and later refuses to restore the file. So `run-backup` reads the result, fails
+the backup and turns the heartbeat red: the live database has a damaged file, usually from a
+failing disk. Every new backup copies the damage until it is repaired, and the last clean backup
+expires after 14 days.
+
+1. Find the file: `make logs s=backup` shows
+   `invalid page checksum found in file .../base/<database>/<number> at page <n>`.
+2. Find what it is, in `make psql` (`<number>` without a suffix such as `.1`):
+   `SELECT relname, relkind FROM pg_class WHERE oid = pg_filenode_relation(0, <number>);`
+3. An index (`relkind` `i`) is rebuilt from its table: `REINDEX INDEX <name>;`. Go to step 6.
+4. Anything else comes from the last clean backup. The WAL after it holds every later write, so
+   nothing is lost. `make backup-verify` refuses the damaged backup and names the clean one:
+
+   ```bash
+   make backup-verify                                   # prints backup=<label>
+   make backup-verify backup=<label>                    # the drill from the clean one
+   make backup-restore backup=<label> CONFIRM=1
+   ```
+
+   With no clean backup left, `backup=<label of the damaged one>` restores it as it is: the server
+   starts, and reading the damaged page fails as it does now.
+5. Deploy to start the rest of the stack.
+6. Check the disk (`dmesg`, `smartctl`, the provider's status page) before you trust the box again.
+7. `make backup-now type=full` must finish without `damaged pages`.
 
 ## Why expire runs on its own
 
@@ -179,6 +221,7 @@ That is safe, the next run goes on from where it stopped.
 make backup-verify
 make backup-verify target="2026-10-30 14:03:00+00"
 make backup-verify target="2026-10-30 14:03:00+00" timeline=2
+make backup-verify backup=<label>
 ```
 
 Start it between 06:00 and 20:00 UTC: an expire removes objects the repository check has
@@ -190,7 +233,10 @@ PostgreSQL in a throwaway container, prints the last replayed transaction and th
 tables with their row counts, and removes the container and volume. It never touches the
 live data volume and never archives. `VERIFY_MEMORY` and `VERIFY_CPUS` (default `1g` and `1`)
 cap the container so the drill cannot starve the live server. Ctrl-C stops it and removes
-both. Run it on the live box once a month and after any change to the backup settings.
+both. The copy shares the disk with the live database, so the drill first compares the free space
+with what it needs, the size of the data and a quarter more plus 4 GiB, and refuses when it is
+short. It runs as well on any other box with this checkout, `.env` and `.env.backup`.
+Run it on the live box once a month and after any change to the backup settings.
 
 Read the table counts against what you know the database holds. Then judge the age check:
 without `target` the drill fails when the last replayed transaction is older than two
@@ -238,6 +284,7 @@ The drill also fails on what would stop a real restore:
   a delete marker can come back (*A stolen bucket key*); otherwise `make backup-now type=diff`
   closes it for the future, and the moments inside the hole are lost.
 - **A target past a fork**: see *Restore on the same box*.
+- **A backup with damaged pages**: see *Damaged pages*.
 
 With no live server running (a replacement box) the two live checks are skipped, and the drill
 says so.
@@ -277,7 +324,8 @@ make backup-restore target="2026-10-30 14:03:00+00" CONFIRM=1
 Stop the deploys first (*In an emergency*). `make backup-restore` refuses without `CONFIRM=1`:
 it replaces the live database. It first checks the repository, and while anything can still
 refuse it stops nothing: the repository must answer and hold a backup, the target must be a real
-moment between the oldest backup and now, and not lie past a fork. Then it stops
+moment between the oldest backup and now, and not lie past a fork, and the backup it starts from
+must hold no damaged page (*Damaged pages*) and be of this major version. Then it stops
 app, worker, scheduler, the sidecar and postgres, restores over the data directory
 (`--delta`, only the changed files), starts postgres, and waits until PostgreSQL leaves
 recovery (bounded by `RESTORE_RECOVERY_TIMEOUT_SECONDS`, default 21600, six hours). Without
@@ -326,23 +374,43 @@ migration again.
 1. Stop the deploys and read *What a restore loses*.
 2. Pick the moment just before the migration from the deploy log, and run the drill to it.
 3. `make backup-restore target="..." CONFIRM=1`, then check the data with `make psql`.
-4. Revert the migration in `main`, and compare what the code wants with what the database holds:
+4. Revert the migration in `main`, and compare what that code applies with what the database
+   holds. On your own machine, in an up-to-date checkout of `main` (`alembic heads` reads only the
+   files; on the box it would read the image, which still holds the bad migration):
 
    ```bash
-   docker compose --env-file .env -f infra/docker-compose.yml run --rm --no-deps app alembic heads
+   alembic heads
    ```
+
+   On the box, in `make psql`:
 
    ```sql
    SELECT version_num FROM alembic_version;
    ```
 
-   Run the first on a checkout of the reverted code. The two must match before you deploy.
+   When they match, the deploy migrates nothing. When they differ,
+   `alembic history -r <version_num>:head` lists what the deploy will apply after `<version_num>`:
+   the bad migration must not be there.
 5. Enable the workflow, deploy, and take a full backup: `make backup-now type=full`.
 
 ## Full loss: a replacement box
 
 Stop the deploys first (*In an emergency*): one that lands on the new box would start an empty
-database. Then:
+database.
+
+Then make sure the old box cannot come back. Two boxes with one `.env.backup` write into one
+repository, and nothing reports it: both heartbeats stay green while a backup of the old box
+becomes the newest, and a restore to latest then fails with
+`target timeline N forked from backup timeline M`.
+
+- The provider's console opens: power the old server off and delete it. Keep a snapshot if you
+  want to look at its disk.
+- It answers over SSH: `docker compose --env-file .env -f infra/docker-compose.yml --profile backup down`,
+  and `BACKUP_ENABLED=false` in its `.env`.
+- Neither works: create a new bucket key, delete the old one, and use the new one on the new box.
+
+If it did come back, stop it and take `make backup-now type=full` on the new box; until that is
+done, restore with `backup=<label of the new box's last backup>`.
 
 1. Provision the server (`make server-bootstrap`, `make server-provision`; see
    `infra/ansible/README.md`) and clone the repository.
@@ -370,6 +438,77 @@ database. Then:
 `deploy.sh` fails on a box whose volume holds a cluster other than the one in the bucket's
 stanza: a fresh empty volume against an existing bucket is exactly that, and it is the reason
 to restore first. Do not delete the stanza to get past it.
+
+## A new major version of PostgreSQL
+
+A major version keeps its data in a directory of its own (`/var/lib/postgresql/<major>/main`) and
+cannot read the old one, so the data moves through a dump. The deploy refuses to start the new
+version on an empty directory while the volume holds another cluster. The app is down from step 3
+to step 8: practise on a copy first and time it.
+
+The change itself is a pull request with the new major in every place
+`tests/unit/test_postgres_image_pins.py` checks. Disable the deploy workflow before you merge it
+(*In an emergency*). On the box, in the checkout, still at the old version:
+
+1. Define the compose command with the box's profile, and take a backup:
+
+   ```bash
+   dc() { docker compose --env-file .env -f infra/docker-compose.yml \
+     -f "infra/resources/$(python3 scripts/ops/check_env.py --get RESOURCE_PROFILE)/compose.yml" --profile backup "$@"; }
+   make backup-now type=full
+   ```
+
+2. Check the free disk: `df -h /var/lib/docker .` must have room for a second copy of the database
+   and for the dump.
+3. Stop what writes, then dump and stop the old server:
+
+   ```bash
+   dc stop app worker scheduler backup
+   make backup
+   dc stop postgres
+   ```
+
+4. Move the checkout to the merged commit and build the new image:
+
+   ```bash
+   git fetch origin && git checkout <commit>
+   make backup-image
+   ```
+
+5. Remove the marker that lets the server archive, or the new cluster cannot finish its first
+   start, and start it:
+
+   ```bash
+   dc run --rm --no-deps -T -u postgres postgres rm -f /var/lib/postgresql/pgbackrest/state/stanza-ready
+   dc up -d --no-deps --wait postgres
+   ```
+
+6. Load the dump: `make restore f=backups/<file>.dump`. In `make psql` compare the row counts of
+   the main tables with what you expect, and run `ANALYZE;`.
+7. Tell the repository about the new cluster:
+
+   ```bash
+   dc exec -T -u postgres postgres pgbackrest --stanza=main stanza-upgrade
+   ```
+
+8. Deploy (`make deploy-prod`, or enable the workflow and rerun it), then
+   `make backup-now type=full`. Until that backup is done the archive heartbeat is red.
+9. After a week without trouble remove the old cluster:
+   `dc exec -T postgres rm -rf /var/lib/postgresql/<old major>`.
+
+To go back before step 7: `dc stop postgres`, check out the old commit, deploy it, and take a full
+backup. The old cluster is untouched; what was written to the new one stays there.
+
+To restore a moment from before the upgrade, from the backups of the old version, use the old
+version: check out the old commit, and
+
+```bash
+make backup-restore target="..." backup=<label from make backup-info> CONFIRM=1
+dc exec -T -u postgres postgres pgbackrest --stanza=main stanza-upgrade
+```
+
+then deploy that commit and take a full backup. Always name a `target`: without one the restore
+compares the end of the replay with the WAL of the new version and reports a hole.
 
 ## A stolen bucket key
 
@@ -428,7 +567,8 @@ in that box's `.env.backup` (pgBackRest reads it over `repo1-path` in
 | Need | Use |
 | --- | --- |
 | Lost box, corrupted cluster, bad migration, any moment in the last 14 days | pgBackRest: `make backup-restore` |
-| Copy one database to a laptop or another server, move between PostgreSQL major versions | logical dump: `make backup` / `make restore f=...` |
+| Copy one database to a laptop or another server | logical dump: `make backup` / `make restore f=...` |
+| Move to a new PostgreSQL major version | logical dump, with the steps of *A new major version of PostgreSQL* |
 | A dump taken before a risky manual change, kept beside the work | `make backup` |
 
 `make backup` is a snapshot at one instant of one database. It cannot replay to a moment and
@@ -441,8 +581,8 @@ lives on the same box unless copied off.
 | `make backup-bucket BUCKET=... REGION=...` | applies Object Lock default and lifecycle to the bucket |
 | `make backup-info` | lists backups and the WAL range |
 | `make backup-now type=full\|diff` | takes a backup now, reports to no heartbeat |
-| `make backup-verify [target="..."] [timeline=N]` | restore drill in a throwaway container |
-| `make backup-restore [target="..."] [timeline=N] CONFIRM=1` | restores the live database |
+| `make backup-verify [target="..."] [timeline=N] [backup=LABEL]` | restore drill in a throwaway container |
+| `make backup-restore [target="..."] [timeline=N] [backup=LABEL] CONFIRM=1` | restores the live database |
 | `make test-backup` | end-to-end check against a local MinIO |
 
 The targets build the postgres image on the box first (`make backup-image`) and start
