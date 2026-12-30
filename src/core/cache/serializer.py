@@ -5,10 +5,13 @@ import json
 from typing import Any, TypeVar
 from uuid import UUID
 
-from pydantic import BaseModel, SecretBytes, SecretStr, TypeAdapter
-from pydantic.types import _serialize_secret
+from pydantic import BaseModel, Secret, SecretBytes, SecretStr, TypeAdapter
 
 T = TypeVar("T")
+
+# `Secret[...]` leaves no class in its schema, only this function.
+_secret_schema: Any = TypeAdapter(Secret[int]).core_schema
+_SERIALIZE_SECRET = _secret_schema["serialization"]["function"]
 
 # functools.lru_cache's stub types __call__ as accepting only Hashable, which
 # type[Any] does not satisfy under strict mypy - a plain dict cache sidesteps that.
@@ -22,8 +25,7 @@ def _refuse_lossy_fields(model: Any, schema: Any, name: str = "") -> None:
         secret = schema.get("cls")
         if isinstance(secret, type) and issubclass(secret, (SecretStr, SecretBytes)):
             raise TypeError(f"Cache cannot store {model}: it holds a {secret.__name__}")
-        # `Secret[...]` leaves no class in its schema, only this function.
-        if schema.get("function") is _serialize_secret:
+        if schema.get("function") is _SERIALIZE_SECRET:
             raise TypeError(f"Cache cannot store {model}: it holds a Secret")
         # `exclude` and `exclude_if` alike; a dataclass field carries its own name.
         if any(key.startswith("serialization_exclude") for key in schema):
