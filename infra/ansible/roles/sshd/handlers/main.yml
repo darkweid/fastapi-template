@@ -5,8 +5,8 @@
     daemon_reload: true
   listen: Restart sshd
 
-# Restarting ssh.socket alone is refused while ssh.service runs. Open sessions
-# survive both forms: ssh.service has KillMode=process.
+# ssh.socket alone cannot restart while ssh.service runs. Open sessions survive:
+# ssh.service has KillMode=process.
 - name: Restart socket-activated sshd
   ansible.builtin.command: systemctl restart ssh.socket ssh.service  # noqa: command-instead-of-module
   listen: Restart sshd

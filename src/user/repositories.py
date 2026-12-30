@@ -26,9 +26,8 @@ class UserRepository(SoftDeleteRepository[User]):
         """Ids of the next unverified users past `after_id`, ascending and locked.
 
         Blocked ones are left out: deleting one would free its address to register
-        again and so lift the block.
-        A row someone else holds is skipped, so an empty list ends a keyset
-        walk without proving that none is left.
+        again and so lift the block. A row someone else holds is skipped, so an
+        empty list does not prove that none is left.
         """
         query = (
             select(self.model.id)
@@ -49,8 +48,8 @@ class UserRepository(SoftDeleteRepository[User]):
     async def soft_delete_unverified(
         self, session: AsyncSession, ids: Sequence[UUID], *, created_before: datetime
     ) -> list[UserIdentity]:
-        """Soft delete those of `ids` that are still unverified, not blocked and
-        old enough."""
+        """Soft delete those of `ids` that still meet the conditions of
+        `lock_unverified_ids`."""
         now = get_utc_now()
         result = await session.execute(
             update(self.model)

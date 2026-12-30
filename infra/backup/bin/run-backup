@@ -3,16 +3,13 @@
 set -euo pipefail
 
 STATE_DIR="${STATE_DIR:-/var/lib/postgresql/pgbackrest/state}"
-# pgBackRest's LockAcquireError: another backup of the stanza holds the lock.
+# pgBackRest's LockAcquireError.
 LOCK_HELD=50
-# Pauses before each new attempt after a failure. pgBackRest gives up on an S3 error
-# after about 3 minutes (2 retries), and Hetzner Object Storage has answered 504 for
-# that long. Empty means one attempt: the hourly gap backup, backup-now and the smoke.
+# Pauses between attempts, in seconds. One attempt gives up on an S3 error after about 3
+# minutes, and Hetzner has answered 504 for that long. Empty means one attempt.
 read -r -a RETRY_PAUSES <<< "${BACKUP_RETRY_PAUSES-300 600 900 900}"
-# No retry starts later than this many seconds after the run began: the expire of
-# 00:00 takes the lock two hours after the backup of 22:00, and an attempt begun
-# within the hour has the other hour to finish. The pauses above, with attempts of
-# about 3 minutes, fit inside it.
+# Seconds after the start in which a retry may begin: the expire of 00:00 takes the lock
+# two hours after the backup of 22:00, so the last attempt has an hour to finish.
 RETRY_WINDOW="${BACKUP_RETRY_WINDOW_SECONDS:-3600}"
 
 heartbeat() {
@@ -27,27 +24,16 @@ case "${1:-}" in
         exit 2
         ;;
 esac
-case "${BACKUP_RETRY_PAUSES-}" in
-    *$'\n'*)
-        echo "run-backup: BACKUP_RETRY_PAUSES must be one line" >&2
-        heartbeat /fail
-        exit 2
-        ;;
-esac
-for value in "${RETRY_PAUSES[@]+"${RETRY_PAUSES[@]}"}" "$RETRY_WINDOW"; do
-    case "$value" in
-        # Leading zeros read as octal in arithmetic; seven digits are past any sane wait.
-        '' | *[!0-9]* | 0?* | ???????*)
-            echo "run-backup: BACKUP_RETRY_PAUSES and BACKUP_RETRY_WINDOW_SECONDS take whole seconds, got '$value'" >&2
-            heartbeat /fail
-            exit 2
-            ;;
-    esac
-done
+
+# Used only after a failed attempt, where a bad value would end the run with no report.
+if ! [[ "${RETRY_PAUSES[*]} $RETRY_WINDOW" =~ ^[0-9\ ]+$ ]]; then
+    echo "run-backup: BACKUP_RETRY_PAUSES and BACKUP_RETRY_WINDOW_SECONDS take whole seconds" >&2
+    heartbeat /fail
+    exit 2
+fi
 
 mkdir -p "$STATE_DIR"
-# Its own file: a run that steps aside from the lock must not move the start of the run
-# that holds it.
+# Its own file: a run that steps aside from the lock must not move the holder's start.
 started="$(mktemp "${TMPDIR:-/tmp}/run-backup.XXXXXX")"
 trap 'rm -f "$started"' EXIT
 heartbeat /start
@@ -59,18 +45,17 @@ while true; do
     pgbackrest --stanza=main --type="$1" backup || status=$?
     if [ "$status" -eq 0 ]; then
         if ! "$(dirname "$0")/wait-archiver"; then
-            # The WAL this backup needs may be of another history, and it stays so when
-            # archiving works again: the marker makes check-archive take another one then.
+            # The WAL this backup needs may be of another history: the marker makes check-archive take
+            # another backup once archiving works.
             touch "$STATE_DIR/gap-open"
             break
         fi
         newest="$("$(dirname "$0")/newest-backup")" || newest=""
         case "$newest" in
-            # The second closes the hole on the timeline of this server, and the restore back
-            # to it is refused while the marker stands.
+            # The second closes the hole on this server's timeline; the marker would block a restore
+            # to it.
             *" ok" | "replaced ok "*)
-                # A hole made while the backup ran can lie past its end. find compares
-                # below a second, and equal times keep the marker.
+                # A hole made while the backup ran can lie past its end; equal times keep the marker.
                 if [ -f "$STATE_DIR/gap-open" ] && [ -n "$(find "$started" -newer "$STATE_DIR/gap-open")" ]; then
                     rm -f "$STATE_DIR/gap-open"
                 fi
@@ -103,10 +88,9 @@ while true; do
         # Another attempt would copy the same pages.
         break
     fi
-    # Only at the first attempt: the backup holding the lock reports its own result and,
-    # when it succeeds, clears a gap-open older than its start. On a retry the holder may
-    # be a gap backup failing on the same outage, a backup-now or an expire, none of which
-    # speaks for this run, so the lock counts as one more failure.
+    # Only at the first attempt: the backup holding the lock reports its own result. On a retry
+    # the holder may be a gap backup, a backup-now or an expire, which does not speak for this
+    # run, so the lock is one more failure.
     if [ "$status" -eq "$LOCK_HELD" ] && [ "$attempt" -eq 1 ]; then
         echo "run-backup: another backup is running; leaving the heartbeat to it" >&2
         exit "$LOCK_HELD"

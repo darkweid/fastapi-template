@@ -9,7 +9,6 @@ import pytest_asyncio
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.database.repositories import BaseRepository
 from src.core.database.uow import ApplicationUnitOfWork
 from src.event_log.actor import Actor
@@ -19,6 +18,7 @@ from src.user.repositories import UserRepository
 from src.user.schemas import UserProfileUpdateModel
 from src.user.usecases.update_profile import UpdateUserProfileUseCase
 from tests.factories.user_factory import build_user
+from tests.fakes.cache import InMemoryCache
 from tests.helpers.races import WAIT_SECONDS, write_behind_a_change
 from tests.integration.conftest import ScratchDatabase
 
@@ -148,10 +148,8 @@ async def test_a_locked_read_returns_what_the_lock_returned(
 async def test_transactions_that_inserted_children_can_both_write_the_parent(
     scratch_database: ScratchDatabase, write: str
 ) -> None:
-    """Each insert holds KEY SHARE on the owner. A lock stronger than the write
-    needs waits for the other transaction's, and the two deadlock.
-
-    The child table is made here: the application's own ones may all go."""
+    """Each insert holds KEY SHARE on the owner, so a lock stronger than the write needs
+    makes the two deadlock."""
     owner = _user()
     engine = scratch_database.engine
     async with AsyncSession(engine, expire_on_commit=False) as session:

@@ -9,30 +9,24 @@ from src.core.schemas import Base
 from src.event_log.actor import Actor
 from src.event_log.enums import ObjectType
 
-# A column of its own in the journal; repeating it inside the payload would let
-# the two copies drift apart.
+# A column of its own in the journal.
 _PAYLOAD_EXCLUDED_FIELDS = {"object_id"}
 
 
 class DomainEvent(Base):
     """One logged action. Subclass fields become the row's payload.
 
-    A module declares its own events in `<module>/events.py`. `code` is the
-    value stored in `event_logs.event_type`, prefixed with that module;
-    `tests/unit/src/event_log/test_catalog.py` pins the prefix, the uniqueness
-    of the value and that it fits the column.
-
-    Keep a subclass's fields to what a reader of the row needs and what is safe
-    to keep after the object it describes is gone: the payload outlives the
-    entity, and nothing prunes it.
+    A module declares its events in `<module>/events.py`; `code` is stored in
+    `event_logs.event_type` and starts with that module's name. The payload outlives
+    the entity and nothing prunes it, so it holds only what is safe to keep.
     """
 
     model_config = ConfigDict(use_enum_values=False)
 
     code: ClassVar[str]
     object_type: ClassVar[ObjectType | None] = None
-    # False for an occurrence that is nobody's action and tells a reader of the
-    # log nothing (a reminder coming due): subscribers get it, the journal not.
+    # False for an occurrence that is nobody's action (a reminder coming due):
+    # subscribers get it, the journal not.
     journaled: ClassVar[bool] = True
 
     object_id: UUID | None = None
@@ -40,9 +34,8 @@ class DomainEvent(Base):
 
 @dataclass(frozen=True, slots=True)
 class PublishedEvent:
-    """One occurrence of a `DomainEvent`, as the journal and every subscriber
-    see it. `id` names the occurrence everywhere (the journal row's id, a
-    subscriber's dedupe key) and `occurred_at` is the one instant they share."""
+    """One occurrence of a `DomainEvent`. `id` names it everywhere: the journal row's
+    id, a subscriber's dedupe key."""
 
     id: UUID
     actor: Actor

@@ -6,9 +6,8 @@ from src.core.errors.codes import ErrorCode
 class CoreException(Exception):
     """Base project exception.
 
-    Subclasses declare response behaviour as class attributes; a single generic
-    handler serializes any of them, so adding an error type means adding a
-    subclass, not a handler.
+    Subclasses declare response behaviour as class attributes, and one generic
+    handler serializes them all.
     """
 
     status_code: ClassVar[int] = 400
@@ -40,9 +39,8 @@ class InfrastructureException(CoreException):
 class ServiceUnavailableException(CoreException):
     """A dependency the caller needs right now is unreachable (HTTP 503).
 
-    Deliberately never captured to Sentry: readiness probes poll every few
-    seconds, so a minute of downtime would file dozens of identical events for
-    a state the orchestrator already sees through the 503.
+    Never captured to Sentry: probes poll every few seconds and would file dozens of
+    identical events for one outage.
     """
 
     status_code = 503
@@ -81,8 +79,8 @@ class UnauthorizedException(CoreException):
         additional_info: dict[str, Any] | None = None,
     ):
         super().__init__(message, additional_info)
-        # Set it only for schemes the client is expected to answer, such as the
-        # Basic challenge that makes a browser show a login prompt for the docs.
+        # Only for schemes the client is expected to answer, such as the Basic
+        # challenge of the docs.
         self.www_authenticate = www_authenticate
 
     def response_headers(self) -> dict[str, str]:

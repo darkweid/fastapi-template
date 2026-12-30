@@ -86,7 +86,7 @@ async def _call(app: Any, scope: Scope) -> tuple[list[Message], Exception | None
 async def test_a_response_that_breaks_is_never_completed(
     error: Exception, captured: Mock
 ) -> None:
-    """A final empty chunk once told the client that a cut download was whole."""
+    """A final empty chunk would tell the client that a cut download is whole."""
 
     async def broken(scope: Scope, receive: Receive, send: Send) -> None:
         await send({"type": "http.response.start", "status": 200, "headers": []})

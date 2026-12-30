@@ -51,7 +51,6 @@ class FailingMailer(AbstractMailer):
         raise RuntimeError("send failed")
 
 
-@pytest.mark.asyncio
 async def test_send_template_email_valid(
     email_service: EmailService, mock_mailer: MockMailer
 ):
@@ -69,7 +68,6 @@ async def test_send_template_email_valid(
     assert mock_mailer.sent_template_emails[0]["template_data"] == body.model_dump()
 
 
-@pytest.mark.asyncio
 async def test_send_template_email_with_invalid_and_valid_emails(
     email_service: EmailService, mock_mailer: MockMailer
 ):
@@ -89,7 +87,6 @@ async def test_send_template_email_with_invalid_and_valid_emails(
     assert "invalid-email" not in recipients
 
 
-@pytest.mark.asyncio
 async def test_send_template_email_all_invalid(email_service: EmailService):
     with pytest.raises(ValueError, match="No valid recipient emails provided."):
         await email_service.send_template_email(
@@ -100,7 +97,6 @@ async def test_send_template_email_all_invalid(email_service: EmailService):
         )
 
 
-@pytest.mark.asyncio
 async def test_send_email_with_one_attachment(
     tmp_path: Path, email_service: EmailService, mock_mailer: MockMailer
 ):
@@ -121,7 +117,6 @@ async def test_send_email_with_one_attachment(
     assert file_path.exists()  # cleanup defaults to False
 
 
-@pytest.mark.asyncio
 async def test_send_email_with_attachment_all_invalid(
     email_service: EmailService, tmp_path: Path
 ):
@@ -139,7 +134,6 @@ async def test_send_email_with_attachment_all_invalid(
     assert file_path.exists()  # cleanup defaults to False
 
 
-@pytest.mark.asyncio
 async def test_send_email_with_multiple_attachments(
     tmp_path: Path, email_service: EmailService, mock_mailer: MockMailer
 ):
@@ -161,7 +155,6 @@ async def test_send_email_with_multiple_attachments(
     assert all(p.exists() for p in [file1, file2])  # cleanup defaults to False
 
 
-@pytest.mark.asyncio
 async def test_send_email_with_multiple_attachments_cleanup_true_removes_files(
     tmp_path: Path, email_service: EmailService, mock_mailer: MockMailer
 ):
@@ -182,7 +175,6 @@ async def test_send_email_with_multiple_attachments_cleanup_true_removes_files(
     assert all(not p.exists() for p in [file1, file2])
 
 
-@pytest.mark.asyncio
 async def test_send_template_email_recipient_as_string(
     email_service: EmailService, mock_mailer: MockMailer
 ):
@@ -199,7 +191,6 @@ async def test_send_template_email_recipient_as_string(
     assert mock_mailer.sent_template_emails[0]["recipients"] == ["string@example.com"]
 
 
-@pytest.mark.asyncio
 async def test_send_email_with_attachment_unusual_file_types(
     tmp_path: Path, email_service: EmailService, mock_mailer: MockMailer
 ):
@@ -217,7 +208,6 @@ async def test_send_email_with_attachment_unusual_file_types(
     assert file_path.exists()  # cleanup defaults to False
 
 
-@pytest.mark.asyncio
 async def test_send_template_email_empty_recipients(email_service: EmailService):
     body = MailTemplateDataBody(title="Empty", link="none")
 
@@ -230,7 +220,6 @@ async def test_send_template_email_empty_recipients(email_service: EmailService)
         )
 
 
-@pytest.mark.asyncio
 async def test_send_template_email_with_delay_queues_task(
     email_service: EmailService, email_dispatcher: AsyncMock
 ):
@@ -253,7 +242,6 @@ async def test_send_template_email_with_delay_queues_task(
     )
 
 
-@pytest.mark.asyncio
 async def test_send_file_to_email_with_delay_queues_task(
     email_service: EmailService,
     email_dispatcher: AsyncMock,
@@ -281,7 +269,6 @@ async def test_send_file_to_email_with_delay_queues_task(
     assert email_dispatcher.enqueue.await_args.kwargs == {"cleanup": True}
 
 
-@pytest.mark.asyncio
 async def test_send_file_to_email_with_delay_raises_when_s3_disabled(
     email_service: EmailService,
     email_dispatcher: AsyncMock,
@@ -299,7 +286,6 @@ async def test_send_file_to_email_with_delay_raises_when_s3_disabled(
     email_dispatcher.enqueue.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_send_template_email_with_delay_raises_without_dispatcher(
     mock_mailer: MockMailer,
 ) -> None:
@@ -315,7 +301,6 @@ async def test_send_template_email_with_delay_raises_without_dispatcher(
         )
 
 
-@pytest.mark.asyncio
 async def test_send_template_email_raises_when_mailer_fails() -> None:
     email_service = EmailService(FailingMailer())
 
@@ -328,7 +313,6 @@ async def test_send_template_email_raises_when_mailer_fails() -> None:
         )
 
 
-@pytest.mark.asyncio
 async def test_send_email_with_attachments_cleans_up_on_error(
     tmp_path: Path,
 ) -> None:
@@ -348,7 +332,6 @@ async def test_send_email_with_attachments_cleans_up_on_error(
     assert not file_path.exists()
 
 
-@pytest.mark.asyncio
 async def test_send_email_with_attachments_keeps_file_on_error_without_cleanup(
     tmp_path: Path,
 ) -> None:

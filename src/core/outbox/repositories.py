@@ -25,15 +25,11 @@ class OutboxRepository(BaseRepository[OutboxMessage]):
         min_age: timedelta,
         after: tuple[datetime, UUID] | None = None,
     ) -> Sequence[OutboxMessage]:
-        """
-        Lock a FIFO batch of pending rows older than `min_age`; SKIP LOCKED keeps
-        concurrent sweeps disjoint. `after` is the `(created_at, id)` of the last
-        row of the previous batch.
+        """Lock a FIFO batch of pending rows older than `min_age`, starting after the
+        `(created_at, id)` in `after`; SKIP LOCKED keeps concurrent sweeps disjoint.
 
-        A younger row may still be in its after-commit publish, which kiqs and
-        marks the row published in two steps: taking it here would publish it a
-        second time. Age is measured on the database clock, the same one that
-        stamped `created_at`, so app-server skew cannot shrink the window.
+        A younger row may still be in its after-commit publish. Age is measured on
+        the database clock that stamped `created_at`.
         """
         query = (
             select(self.model)
@@ -86,18 +82,15 @@ class OutboxRepository(BaseRepository[OutboxMessage]):
         *,
         limit: int,
     ) -> int:
-        """
-        Delete at most `limit` rows that reached `status` before `cutoff`, skipping
-        rows another transaction holds.
-        """
-        # A row has no failure time of its own: `updated_at` is when it failed,
-        # because nothing writes a FAILED row again.
+        """Delete at most `limit` rows that reached `status` before `cutoff`, skipping
+        locked ones."""
+        # `updated_at` is when it failed: nothing writes a FAILED row again.
         reached_at = {
             OutboxMessageStatus.PUBLISHED: self.model.published_at,
             OutboxMessageStatus.FAILED: self.model.updated_at,
         }[status]
-        # MATERIALIZED: inlined, the planner may run the LIMIT subquery more than
-        # once and delete more than `limit` rows.
+        # MATERIALIZED: inlined, the planner may run the LIMIT subquery more
+        # than once and delete more than `limit` rows.
         batch = (
             select(self.model.id)
             .where(self.model.status == status, reached_at < cutoff)

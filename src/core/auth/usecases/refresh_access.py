@@ -17,23 +17,11 @@ logger = get_logger(__name__)
 
 
 class RefreshAccessUseCase(Generic[PrincipalT]):
-    """
-    Rotate a refresh token and mint a new access token for the same session.
+    """Rotate a refresh token and mint a new access token for the same session.
 
-    A principal that fails the realm's admission gate is told the real reason,
-    unlike login: the caller already proved possession of a valid refresh
-    token, so there is nothing left to enumerate. Realm-agnostic code has no
-    email to mask, so the rejection is logged against the subject id.
-
-    Rotation detects reuse, and a detected reuse ends the token's session
-    rather than only failing this request; a replay of a token rotated moments
-    ago, whose successor refresh token has not been rotated yet, gets that
-    pair again. Both tokens name the refresh
-    token's subject, which is the one the principal was loaded from.
-
-    Side effects:
-    - Awaits the realm's `on_refresh_reuse`, if it has one, when rotation ended
-      the session over a reuse.
+    A principal that fails admission is told the real reason, unlike at login: the
+    caller has proved possession of a valid refresh token. A detected reuse ends the
+    token's session and awaits `on_refresh_reuse`, if the realm has one.
     """
 
     def __init__(

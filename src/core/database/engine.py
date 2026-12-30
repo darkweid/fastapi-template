@@ -28,15 +28,11 @@ def session_timeouts(
     statement_timeout_seconds: float = 0,
     idle_in_transaction_timeout_seconds: float = 0,
 ) -> dict[str, Any]:
-    """
-    asyncpg `connect_args` that set session-level timeouts at connection startup.
+    """asyncpg `connect_args` that set session-level timeouts at connection startup.
 
-    They are session defaults, so `set_local_statement_timeout` still raises
-    or lowers the statement cap for one transaction. Both are always sent: a 0
-    goes out as "0", so "no limit" holds even where the server has a global
-    timeout of its own (ALTER SYSTEM, postgresql.conf). Values are whole
-    milliseconds, rounded up so a sub-millisecond setting does not become 0 and
-    switch the limit off.
+    Both are always sent: "0" means no limit even where the server has a global
+    timeout. Rounded up, so a sub-millisecond setting does not become 0 and switch
+    the limit off.
     """
     settings = {
         name: str(math.ceil(seconds * 1000))
@@ -57,18 +53,12 @@ def connect_or_operational_error(
     cargs: list[Any],
     cparams: dict[str, Any],
 ) -> DBAPIConnection:
-    """
-    `do_connect` listener: a server that cannot be reached is an OperationalError,
-    and one that stops answering later is a lost connection (`BoundedConnection`).
-
-    asyncpg raises a bare OSError there (refused, unresolved host, connect
-    timeout), which SQLAlchemy lets through unwrapped. Past this point it could
-    not be told from a failed SMTP or HTTP call, so nothing else may turn an
-    OSError or a TimeoutError into a database outage.
+    """`do_connect` listener: a server that cannot be reached is an OperationalError,
+    where asyncpg raises a bare OSError that reads like a failed SMTP or HTTP call.
 
     It opens the connection itself, which ends the event: a listener that edits
-    `cparams` (a rotated password) must be registered before this one, at the end
-    of this module, or it never runs. SQLAlchemy ignores `insert=True` here.
+    `cparams` (a rotated password) must be registered before this one. SQLAlchemy
+    ignores `insert=True` here.
     """
     try:
         connection: Any = dialect.connect(*cargs, **cparams)
@@ -95,9 +85,8 @@ def connect_or_operational_error(
 engine = create_async_engine(
     DATABASE_URL,
     echo=config.postgres.DB_ECHO,
-    # A driver error otherwise renders its bound values into str(exc)
-    # ("[parameters: ...]"), which reaches logs and Sentry: phones, emails,
-    # password hashes. Every engine, migrations included, hides them.
+    # A driver error otherwise renders its bound values (phones, emails,
+    # password hashes) into str(exc), which reaches logs and Sentry.
     hide_parameters=True,
     pool_size=config.postgres.DB_POOL_SIZE,
     max_overflow=config.postgres.DB_MAX_OVERFLOW,
@@ -115,12 +104,9 @@ engine = create_async_engine(
     },
 )
 
-# Isolated pool for background-task workers. Defaults sum to 20 to match
-# --max-async-tasks 20 on the worker command (infra/docker-compose.yml):
-# even if every concurrent task grabs a session, nobody hits pool_timeout.
-# Migrations build their own engine (migrations/env.py) with a lock limit only and
-# without the listener below: a command has no 503 to answer, and its operator
-# is served better by the original error.
+# Isolated pool for background tasks. Its defaults sum to the worker's
+# --max-async-tasks (infra/docker-compose.yml), so no task waits for a
+# connection. Migrations build an engine of their own in migrations/env.py.
 tasks_engine = create_async_engine(
     DATABASE_URL,
     echo=config.postgres.DB_ECHO,

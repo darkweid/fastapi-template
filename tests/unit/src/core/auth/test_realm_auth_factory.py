@@ -20,10 +20,9 @@ class FakePrincipalRepository:
 
 
 def attach(principal: User) -> Session:
-    """Make the principal persistent, the state a loaded row is in, without a
-    database: a detached instance added to a session is persistent at once.
-    The caller holds the returned session open around the call under test,
-    since an instance whose session is closed is no longer persistent."""
+    """Make the principal persistent, the state a loaded row is in: a detached instance
+    added to a session is persistent at once, for as long as the returned session is
+    open."""
     make_transient_to_detached(principal)
     holder = Session()
     holder.add(principal)
@@ -59,7 +58,7 @@ async def test_a_token_minted_for_one_realm_is_rejected_by_another(
         admission=lambda _principal: None,
     )
     token = await create_access_token(
-        {"sub": str(principal.id)}, fake_redis, realm=FIRST_REALM, session_id="s1"
+        str(principal.id), fake_redis, realm=FIRST_REALM, session_id="s1"
     )
 
     with pytest.raises(UnauthorizedException):
@@ -74,14 +73,8 @@ async def test_a_token_minted_for_one_realm_is_rejected_by_another(
 async def test_a_token_minted_for_one_realm_is_accepted_by_that_same_realm(
     fake_redis: object,
 ) -> None:
-    """Pins the positive half of the cross-realm check.
-
-    Without this, a `verify_jti` regression that ignored `realm` entirely and
-    read a hardcoded secret would still pass the rejection test above - the
-    token would simply be signed with neither realm's secret. Only a case
-    that must succeed against its own realm can prove the realm's secret is
-    the one actually used.
-    """
+    """A `verify_jti` that ignored `realm` would still pass the rejection test above:
+    only a case that must succeed proves the realm's own secret is used."""
     principal = build_user()
     first_auth = build_realm_auth(
         realm=FIRST_REALM,
@@ -90,7 +83,7 @@ async def test_a_token_minted_for_one_realm_is_accepted_by_that_same_realm(
         admission=lambda _principal: None,
     )
     token = await create_access_token(
-        {"sub": str(principal.id)}, fake_redis, realm=FIRST_REALM, session_id="s1"
+        str(principal.id), fake_redis, realm=FIRST_REALM, session_id="s1"
     )
 
     authenticated = await first_auth.authenticate(

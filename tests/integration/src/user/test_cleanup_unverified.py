@@ -10,13 +10,13 @@ import pytest_asyncio
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.utils.datetime_utils import get_utc_now
 from src.event_log.models import EventLog
 from src.user import tasks
 from src.user.models import User
 from src.user.repositories import UserRepository
 from tests.factories.user_factory import build_user
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.redis import InMemoryRedis
 from tests.helpers.races import WAIT_SECONDS
 

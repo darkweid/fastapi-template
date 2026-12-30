@@ -10,17 +10,16 @@
     name: openssh-server
     state: present
 
-# Before ufw opens the port, so a refused one is not left exposed. A
-# Docker-published port or any other daemon on sshd_port would take the
-# connection the run moves to; a port sshd already holds is the move resuming.
+# Before ufw opens the port. Another daemon on sshd_port would take the connection the run
+# moves to; a port sshd already holds is the move resuming.
 - name: Read what listens on the SSH port
   ansible.builtin.command: ss -Hltnp "sport = :{{ sshd_port }}"
   register: sshd_port_listeners
   changed_when: false
   check_mode: false
 
-# ss names systemd as the owner of every socket-activated listener, so systemd
-# counts as sshd only where ssh.socket itself listens on the port.
+# ss names systemd as the owner of every socket-activated listener, so it counts as sshd
+# only where ssh.socket itself listens on the port.
 - name: Read the ports ssh.socket listens on
   ansible.builtin.command: systemctl show --property=Listen --value ssh.socket  # noqa: command-instead-of-module
   register: sshd_socket_listen
@@ -46,8 +45,8 @@
     name: firewall
     tasks_from: ssh_rule
 
-# sshd -t refuses to run without it, and it is gone after a reboot until the
-# first connection on a socket-activated sshd.
+# sshd -t needs it, and on a socket-activated sshd a reboot removes it until the first
+# connection.
 - name: Create the privilege separation directory
   ansible.builtin.file:
     path: /run/sshd
@@ -56,7 +55,7 @@
     group: root
     mode: "0755"
 
-# A command, not systemd_service: the module fails on a server without ssh.socket.
+# Not systemd_service, which fails on a server without ssh.socket.
 - name: Read whether sshd is socket-activated
   ansible.builtin.command: systemctl is-enabled ssh.socket  # noqa: command-instead-of-module
   register: sshd_socket
@@ -74,9 +73,8 @@
     validate: /usr/sbin/sshd -t -f %s
   register: sshd_dropin
 
-# After the drop-in, so a drop-in that fails validation leaves sshd on the
-# provider's port. OpenSSH adds up Port lines across files rather than keeping
-# the first, so a provider's Port in sshd_config would stay open beside sshd_port.
+# After the drop-in, so one that fails validation leaves sshd on the provider's port.
+# OpenSSH adds up Port lines across files, so the provider's would stay open.
 - name: Leave the port to the drop-in
   ansible.builtin.replace:
     path: /etc/ssh/sshd_config
@@ -89,8 +87,7 @@
   changed_when: false
   check_mode: false
 
-# With the server's own address and the port the next login uses: sshd -T fails on a
-# Match LocalAddress or LocalPort block when it is not told them.
+# sshd -T fails on a Match LocalAddress or LocalPort block when it is not told them.
 - name: Read the effective settings for ops
   ansible.builtin.command: >-
     /usr/sbin/sshd -T
@@ -116,7 +113,7 @@
   changed_when: false
   check_mode: false
 
-# Equality, not presence: an extra Port or AllowUsers from another file must fail.
+# Equality: an extra Port or AllowUsers from another file must fail.
 - name: Require exactly the declared settings
   ansible.builtin.assert:
     that:
@@ -143,8 +140,8 @@
   # A preview (--check) does not write the drop-in, so sshd still reports the old one.
   when: not (ansible_check_mode and (sshd_dropin is changed or sshd_main_port is changed))
 
-# Last in the role: force_handlers runs a notified restart even after a failed task,
-# and sshd does not come back on a configuration the checks above refused.
+# Last: force_handlers runs a notified restart even after a failed task, and sshd does not
+# come back on a configuration the checks above refused.
 - name: Restart sshd if its settings are newer
   ansible.builtin.import_role:
     name: base

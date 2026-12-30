@@ -17,8 +17,8 @@
   failed_when: false
   check_mode: false
 
-# Read over the connection the operator already verified, so SSH_KNOWN_HOSTS
-# needs no ssh-keyscan. ssh looks a non-22 port up as [host]:port.
+# Read over the verified connection, so SSH_KNOWN_HOSTS needs no ssh-keyscan. ssh looks a
+# port other than 22 up as [host]:port.
 - name: Show the CD values for this environment
   ansible.builtin.debug:
     msg: >-

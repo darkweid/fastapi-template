@@ -10,13 +10,12 @@ from src.core.errors.scrubbed import scrubbed
 
 logger = get_logger(__name__)
 
-# What a realm does about a detected reuse, given the caller's address. It runs
-# after the session has ended, and must bring its own database session: the
-# rate limiter that usually detects the reuse has none.
+# What a realm does about a detected reuse, given the caller's address. It
+# brings its own database session: the rate limiter that usually detects the
+# reuse has none.
 RefreshReuseCallback = Callable[[RefreshTokenReuseError, str | None], Awaitable[None]]
 
-# The callback runs inside the request it belongs to, which must get its 401
-# even while the database hangs.
+# The request must get its 401 even while the database hangs.
 REUSE_CALLBACK_TIMEOUT_SECONDS = 5
 
 
@@ -25,8 +24,8 @@ async def report_refresh_reuse(
     error: RefreshTokenReuseError,
     ip: str | None,
 ) -> None:
-    """Run the realm's callback, if it has one. Never raises: the caller goes on
-    to answer 401, and a failure to record must not turn that into a 500."""
+    """Run the realm's callback, if it has one. Never raises: a failure to record must
+    not turn the 401 into a 500."""
     if callback is None:
         return
     try:

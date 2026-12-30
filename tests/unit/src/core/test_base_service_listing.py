@@ -32,7 +32,6 @@ class ServiceModelRepository(BaseRepository[ServiceModel]):
     sortable_fields = ("name",)
 
 
-@pytest.mark.asyncio
 async def test_base_service_passes_list_query_to_repository() -> None:
     repository = ServiceModelRepository()
     repository.get_paginated_list = AsyncMock(return_value=([], 0))

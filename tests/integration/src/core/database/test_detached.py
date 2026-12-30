@@ -1,9 +1,5 @@
-"""What `detached_read` leaves behind on a real session.
-
-A SAVEPOINT rollback does not expire instances it never touched, so only a
-top-level rollback on a real engine shows whether the detached graph survives,
-and only a real pool shows whether the connection went back.
-"""
+"""A SAVEPOINT rollback does not expire instances it never touched, so only a top-level
+rollback on a real engine shows whether the detached graph survives."""
 
 from collections.abc import AsyncGenerator
 
@@ -95,10 +91,8 @@ async def _load_shelf(session: AsyncSession) -> Shelf:
 async def test_detached_graph_stays_readable_after_a_top_level_rollback(
     engine: AsyncEngine,
 ) -> None:
-    """A rollback expires every instance its session holds, and reading an
-    expired attribute lazy-loads outside any greenlet. `expunge` does not
-    cascade along relationships, so the eager-loaded rows under the root are
-    as exposed as the root itself."""
+    """`expunge` does not cascade along relationships, so the eager-loaded rows under
+    the root are as exposed as the root itself."""
     async with AsyncSession(engine, expire_on_commit=False) as session:
         async with detached_read(session) as read:
             shelf = await _load_shelf(session)

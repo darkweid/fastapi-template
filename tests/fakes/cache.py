@@ -13,19 +13,10 @@ from src.core.utils.datetime_utils import get_utc_now
 class _Entry:
     raw: str
     expires_at: datetime
-    ttl: int
 
 
 class InMemoryCache(BaseCache):
-    """
-    Process-local cache with the same version-counter semantics as RedisCache.
-
-    A missing counter is a miss, a reservation starts every missing counter with a
-    generation never handed out before, a write lands only while each counter still
-    holds its reserved generation, and invalidation deletes counters. The process
-    never evicts or expires a counter, but keeping the rules identical is what lets
-    the shared cache contract run against both implementations.
-    """
+    """Process-local cache with the same version-counter rules as RedisCache."""
 
     def __init__(
         self,
@@ -53,11 +44,6 @@ class InMemoryCache(BaseCache):
                 return None
             versions.append(version)
         return value_key(self._prefix, key.namespace, ".".join(versions), key.suffix)
-
-    def ttl_of(self, key: CacheKey) -> int | None:
-        current_key = self._current_key(key)
-        entry = None if current_key is None else self._entries.get(current_key)
-        return None if entry is None else entry.ttl
 
     async def _read_raw(self, key: CacheKey) -> str | None:
         current_key = self._current_key(key)
@@ -89,7 +75,6 @@ class InMemoryCache(BaseCache):
         self._entries[current_key] = _Entry(
             raw=raw,
             expires_at=get_utc_now() + timedelta(seconds=ttl),
-            ttl=ttl,
         )
 
     async def _drop(self, key: CacheKey) -> None:

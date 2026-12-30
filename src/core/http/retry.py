@@ -11,15 +11,14 @@ RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 class RetryPolicy:
     """When a request is repeated.
 
-    `retry_connect_errors` repeats exchanges that never reached the server,
-    which is safe for any method. `retry_sent_errors` and `retry_statuses`
-    repeat a request the server may already have acted on, so they apply to
-    a non-idempotent method only with `allow_non_idempotent`, meant for an API
-    that deduplicates by an idempotency key. A `Retry-After` longer than
-    `max_retry_after_seconds` ends the retries and hands the answer back.
-    No retry starts once elapsed time plus the backoff exceeds
-    `max_elapsed_seconds`; the attempt it starts may run its full timeout past
-    it, so the worst case is the cap plus one attempt's timeout.
+    `retry_connect_errors` repeats exchanges that never reached the server, safe for
+    any method. `retry_sent_errors` and `retry_statuses` may repeat work already
+    done, so a non-idempotent method needs `allow_non_idempotent`, meant for an API
+    that deduplicates by an idempotency key.
+
+    A `Retry-After` longer than `max_retry_after_seconds` ends the retries, and none
+    starts past `max_elapsed_seconds`. The last attempt may run its full timeout past
+    it, so the worst case is the cap plus one timeout.
     """
 
     max_attempts: int = 3
@@ -73,8 +72,7 @@ class RetryPolicy:
         return self.retry_sent_errors if request_sent else self.retry_connect_errors
 
     def backoff(self, attempt: int, rng: Callable[[], float]) -> float:
-        """Full jitter: a random pause up to the exponential cap, so clients
-        that failed together do not come back together."""
+        """Full jitter, so clients that failed together do not come back together."""
         cap = min(
             self.backoff_max_seconds, self.backoff_base_seconds * 2.0 ** (attempt - 1)
         )
@@ -89,7 +87,7 @@ RETRY_IDEMPOTENT = RetryPolicy(
 
 def parse_retry_after(value: str | None, now: datetime) -> float | None:
     """Seconds to wait from delta-seconds or an HTTP-date; None when absent or
-    unreadable, so the caller falls back to its backoff."""
+    unreadable."""
     if value is None:
         return None
     value = value.strip()

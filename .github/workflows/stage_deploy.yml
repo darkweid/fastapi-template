@@ -1,9 +1,5 @@
-# Staging CD: runs after CI (stage) succeeds on the stage branch, then deploys
-# the image that run pushed to GHCR.
-#
-# workflow_run always executes the version of this file that sits on the default
-# branch. Edits made on the stage branch take effect only once they are merged
-# into main.
+# workflow_run executes the version of this file on the default branch, so an edit takes
+# effect only once it is merged into main.
 name: CD (stage)
 
 on:
@@ -20,8 +16,7 @@ on:
 
 jobs:
   deploy:
-    # See prod_deploy.yml: the gate has to be a repository variable, because
-    # neither secrets nor environment variables are readable in a job-level `if`.
+    # A repository variable: see prod_deploy.yml.
     if: ${{ vars.STAGE_DEPLOY_ENABLED == 'true' }}
     uses: ./.github/workflows/_deploy.yml
     with:
@@ -29,9 +24,7 @@ jobs:
       branch: stage
       image_tag: ${{ inputs.image_tag || '' }}
     secrets: inherit
-    # The ceiling for _deploy.yml, which reads the triggering CI run's jobs to
-    # learn whether it built an image and pulls that image with the workflow
-    # token: a called workflow never holds more than the job that calls it.
+    # The ceiling for the jobs of _deploy.yml.
     permissions:
       contents: read
       actions: read

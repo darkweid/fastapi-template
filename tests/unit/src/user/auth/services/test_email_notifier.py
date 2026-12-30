@@ -59,7 +59,6 @@ def build_notifier(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("task", "throttle_message", "log_label", "throttle_namespace"), NOTIFIER_CONFIGS
 )
@@ -105,7 +104,6 @@ async def test_the_request_time_travels_as_an_optional_keyword(
     assert kwargs["requested_at"] == requested_at.isoformat()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("task", "throttle_message", "log_label", "throttle_namespace"), NOTIFIER_CONFIGS
 )
@@ -164,7 +162,6 @@ async def test_each_notifier_waits_for_the_lifetime_of_its_own_link(
     assert (verification.link_ttl_minutes, reset.link_ttl_minutes) == (70, 50)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("task", "throttle_message", "log_label", "throttle_namespace"), NOTIFIER_CONFIGS
 )
@@ -188,7 +185,6 @@ async def test_email_notifier_cleans_throttle_key_when_queueing_fails(
     assert await fake_redis.exists(throttle_key) == 0
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("task", "throttle_message", "log_label", "throttle_namespace"), NOTIFIER_CONFIGS
 )
@@ -211,7 +207,6 @@ async def test_release_throttle_deletes_key(
     assert await fake_redis.exists(throttle_key) == 0
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("task", "throttle_message", "log_label", "throttle_namespace"), NOTIFIER_CONFIGS
 )
@@ -232,7 +227,6 @@ async def test_release_throttle_swallows_redis_errors(
     redis_client.zrem.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_the_queued_task_carries_the_slot_the_send_answers(
     fake_redis: InMemoryRedis,
     fake_uow: FakeUnitOfWork,

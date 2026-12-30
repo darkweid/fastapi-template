@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Waits for the postgres service of a live restore (`make backup-restore`) to
-# finish replaying WAL and leave recovery. Its healthcheck turns green at the
-# consistency point, long before that, and a target past the end of the WAL
-# makes the server exit FATAL and come back under `restart: always`, so this
-# polls pg_is_in_recovery() and fails on a restart.
+# Waits until the postgres service of a live restore has left recovery. Its healthcheck turns
+# green long before, at the consistency point, and a target past the end of the WAL makes
+# the server exit and restart, which fails the wait.
 #
 #   scripts/ops/backup_restore_wait.sh docker compose --env-file .env -f ...
 #

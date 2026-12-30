@@ -8,6 +8,7 @@ from taskiq.acks import AckController
 from taskiq.receiver import Receiver
 from taskiq.result import TaskiqResult
 
+from src.core.redis.delete_if_value import DELETE_IF_VALUE_SCRIPT
 from src.core.request_context import get_request_id
 from taskiq_worker import receiver as receiver_module
 from taskiq_worker.broker import STREAM_IDLE_TIMEOUT_SECONDS
@@ -15,7 +16,6 @@ from taskiq_worker.receiver import (
     CLAIM_RENEW_INTERVAL_SECONDS,
     IDEMPOTENCY_MARKER_TTL_SECONDS,
     MAX_UNKNOWN_TASK_DELIVERIES,
-    RELEASE_CLAIM_SCRIPT,
     RENEW_CLAIM_SCRIPT,
     RUNNING_CLAIM_TTL_SECONDS,
     UNKNOWN_TASK_COUNTER_TTL_SECONDS,
@@ -116,7 +116,7 @@ async def test_success_sets_marker_with_ttl() -> None:
     )
     token = client.set.await_args_list[0].args[1]
     client.eval.assert_awaited_once_with(
-        RELEASE_CLAIM_SCRIPT, 1, build_running_claim_key("abc"), token
+        DELETE_IF_VALUE_SCRIPT, 1, build_running_claim_key("abc"), token
     )
 
 
@@ -134,7 +134,7 @@ async def test_error_result_sets_no_marker() -> None:
     # Released, so a retry of the failed run is not taken for a duplicate.
     token = client.set.await_args_list[0].args[1]
     client.eval.assert_awaited_once_with(
-        RELEASE_CLAIM_SCRIPT, 1, build_running_claim_key("abc"), token
+        DELETE_IF_VALUE_SCRIPT, 1, build_running_claim_key("abc"), token
     )
 
 
@@ -375,7 +375,7 @@ def delivery(
 async def test_an_unknown_task_waits_for_a_worker_that_knows_it(
     captured: MagicMock,
 ) -> None:
-    """taskiq acks it at once: during a deploy the old worker dropped the tasks of
+    """taskiq acks it at once, so during a deploy the old worker would drop the tasks of
     the new release."""
     client = InMemoryRedis()
     receiver = make_receiver(client)  # type: ignore[arg-type]

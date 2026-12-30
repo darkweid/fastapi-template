@@ -36,9 +36,6 @@ def _collected_ids(hash_seed: str) -> list[str]:
 
 
 def test_two_collections_give_the_same_test_ids() -> None:
-    """Every xdist worker collects the suite itself and the run stops when two
-    disagree, in the ids or in their order. An id built from `uuid4()` or the
-    clock (a parametrize value rendered into the id) disagrees on every run or,
-    for a timestamp, on one run in many; pass such a parameter an explicit
-    `ids=`."""
+    """Every xdist worker collects the suite, and the run stops when two disagree in the ids or
+    their order. A parameter with a `uuid4()` or clock value needs explicit `ids=`."""
     assert _collected_ids("0") == _collected_ids("1")

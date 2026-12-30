@@ -1,8 +1,5 @@
-"""A mailed link spent while the account behind it is blocked or deleted.
-
-The other session holds its change uncommitted until PostgreSQL reports the
-link's flow waiting on the row; the flow's own session has loaded the old row.
-"""
+"""A mailed link spent while the account behind it is blocked or deleted. The other
+session holds its change uncommitted until the link's flow waits on the row."""
 
 import asyncio
 from collections.abc import AsyncGenerator
@@ -16,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.sql.dml import UpdateBase
 
 from src.core.auth.errors import RefreshTokenReuseError
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.database.uow import ApplicationUnitOfWork
 from src.core.utils.security import verify_password
 from src.event_log.models import EventLog
@@ -30,6 +26,7 @@ from tests.factories.token_factory import (
     build_verification_token,
 )
 from tests.factories.user_factory import build_user
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.redis import InMemoryRedis
 from tests.helpers.races import WAIT_SECONDS, pause, wait_for_lock_wait
 

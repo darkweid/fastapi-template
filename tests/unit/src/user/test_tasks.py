@@ -3,11 +3,10 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
-from redis.exceptions import ConnectionError as RedisConnectionError
+import redis.exceptions as redis_exc
 from sqlalchemy.exc import DBAPIError
 
 from src.core.auth.challenges import ActiveChallengeRegistry
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.database.filters import FilterCondition
 from src.core.utils.datetime_utils import get_utc_now
 from src.event_log.actor import Actor
@@ -20,6 +19,7 @@ from src.user.cache_keys import user_cache_keys
 from src.user.dto import UserIdentity
 from src.user.repositories import UserRepository
 from src.user.tasks import UNVERIFIED_USER_MAX_AGE, cleanup_unverified_users
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
 from tests.helpers.providers import ProvideValue
@@ -194,7 +194,7 @@ async def test_a_redis_outage_ends_the_cleanup_and_is_reported_once(
     users = FakeUsersRepository(_ids(1), _ids(1))
     run = CleanupRun(monkeypatch, users, fake_redis, cache)
     monkeypatch.setattr(
-        fake_redis, "delete", AsyncMock(side_effect=RedisConnectionError("down"))
+        fake_redis, "delete", AsyncMock(side_effect=redis_exc.ConnectionError("down"))
     )
 
     assert await run() == "Deleted 0 unverified users."
@@ -209,7 +209,6 @@ def test_cleanup_task_registration() -> None:
     assert cleanup_unverified_users.labels["schedule"] == [{"cron": "0 */10 * * *"}]
 
 
-@pytest.mark.asyncio
 async def test_batch_soft_delete_raises_value_error_on_empty_filters(
     fake_session: FakeAsyncSession,
 ) -> None:

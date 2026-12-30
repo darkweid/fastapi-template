@@ -17,8 +17,7 @@ OBJECT_TOO_LARGE = "The file exceeds the size limit."
 
 @dataclass(frozen=True, slots=True)
 class StoredObject:
-    """One object as the bucket reports it. `etag` comes without the quotes
-    S3 wraps it in, so two reports of one object compare equal."""
+    """One object as the bucket reports it; `etag` comes without S3's quotes."""
 
     key: str
     size: int
@@ -27,8 +26,8 @@ class StoredObject:
 
 
 def validate_presign(key: str, expires_in: int, content_length: int = 0) -> None:
-    """The checks every `S3ClientProtocol` runs before signing a link, so a test
-    fake refuses what the real adapter refuses."""
+    """The checks every `S3ClientProtocol` runs before signing a link, so a test fake
+    refuses what the real adapter refuses."""
     if "://" in key:
         raise InstanceProcessingException("S3 object key must not be a URL.")
     if not 1 <= expires_in <= MAX_PRESIGN_SECONDS:

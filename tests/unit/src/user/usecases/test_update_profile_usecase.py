@@ -4,12 +4,12 @@ from uuid import uuid4
 import pytest
 
 from src.core.cache.interface import CacheKey
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.errors.exceptions import InstanceNotFoundException
 from src.event_log.actor import Actor
 from src.user.schemas import UserProfileUpdateModel
 from src.user.usecases.update_profile import UpdateUserProfileUseCase
 from tests.factories.user_factory import build_user
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.users import FakeUsersRepository
 
@@ -20,7 +20,6 @@ def build_uow(
     return FakeUnitOfWork(session=session, repositories={"users": users_repo})
 
 
-@pytest.mark.asyncio
 async def test_profile_update_bumps_cache_namespace(
     fake_session: FakeAsyncSession, cache: InMemoryCache
 ) -> None:
@@ -41,14 +40,11 @@ async def test_profile_update_bumps_cache_namespace(
     uow.commit.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_profile_update_bumps_cache_before_and_after_commit(
     fake_session: FakeAsyncSession, cache: InMemoryCache
 ) -> None:
-    # Pre-commit bump covers the crash direction; the post-commit bump closes
-    # the race where a reader re-caches stale data between bump and commit.
-    # The interleaving matters: two bumps both before commit would silently
-    # reintroduce that race, so the test records the order of events.
+    # The second bump, after the commit, retires what a reader cached in
+    # between, so the order is what the test records.
     user = build_user()
     users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
@@ -82,7 +78,6 @@ async def test_profile_update_bumps_cache_before_and_after_commit(
     assert events == ["invalidate", "commit", "invalidate"]
 
 
-@pytest.mark.asyncio
 async def test_missing_user_raises_not_found(
     fake_session: FakeAsyncSession, cache: InMemoryCache
 ) -> None:
@@ -100,7 +95,6 @@ async def test_missing_user_raises_not_found(
     uow.commit.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_cache_is_cold_when_commit_fails(
     fake_session: FakeAsyncSession, cache: InMemoryCache
 ) -> None:
@@ -123,7 +117,6 @@ async def test_cache_is_cold_when_commit_fails(
     uow.rollback.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_profile_update_logs_the_names_of_changed_fields(
     fake_session: FakeAsyncSession, cache: InMemoryCache
 ) -> None:
@@ -145,7 +138,6 @@ async def test_profile_update_logs_the_names_of_changed_fields(
     assert event.fields == ["first_name"]
 
 
-@pytest.mark.asyncio
 async def test_profile_update_that_changes_nothing_logs_nothing(
     fake_session: FakeAsyncSession, cache: InMemoryCache
 ) -> None:

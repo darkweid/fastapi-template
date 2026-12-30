@@ -4,12 +4,9 @@ from src.core.errors.exceptions import InfrastructureException
 class HttpTransportError(InfrastructureException):
     """No status came back, or the answer was refused.
 
-    `str(error)` names the caller's operation and the failure class only: the URL
-    may hold a token, and aiohttp's own messages quote the URL and sometimes
-    request headers. `request_sent` is False only when nothing was written to
-    a connection, so repeating the request cannot duplicate it; `transient` is
-    False when retrying cannot help. The defaults claim the least: possibly
-    sent, not worth repeating.
+    `str(error)` carries no URL, which may hold a token. `request_sent` is False
+    only when nothing was written to a connection, so repeating the request cannot
+    duplicate it; `transient` is False when retrying cannot help.
     """
 
     def __init__(

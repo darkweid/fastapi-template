@@ -9,8 +9,8 @@ base_packages:
   - python3
   - ufw
   - unattended-upgrades
-# 0 disables it. Created only on a server with no active swap at all, since some
-# providers give a swap partition.
+# 0 disables it. Created only on a server without active swap: some providers give a
+# partition.
 base_swap_size_mb: 2048
 base_swap_file: /swapfile
 base_journald_max_use: 2G

@@ -1,5 +1,5 @@
 ---
-# For a run stopped between writing a file and restarting its unit: the next run finds
+# After a run stopped between writing a file and restarting its unit, the next one finds
 # nothing to change and would leave the unit on the old settings.
 - name: Look for settings newer than the running {{ base_outdated_units | join(' and ') }}
   ansible.builtin.shell: >-

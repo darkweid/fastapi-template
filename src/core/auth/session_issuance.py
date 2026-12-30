@@ -21,32 +21,24 @@ async def issue_session_pair(
     redis_client: Redis,
     session_id: str | None = None,
 ) -> TokenModel:
-    """
-    Issue an access and a refresh token belonging to one logical session.
-
-    The session id is generated here rather than inside each token issuer, so
-    the pair cannot drift apart: two ids would leave a refresh token that
-    rotates a session its access token never belonged to.
-    """
+    """Both tokens get one session id: a refresh token must rotate the session its
+    access token belongs to."""
     session_id = session_id or str(uuid4())
-    data = {"sub": subject_id}
 
     access_token = await create_access_token(
-        data, redis_client, realm=realm, session_id=session_id
+        subject_id, redis_client, realm=realm, session_id=session_id
     )
     refresh_token = await create_refresh_token(
-        data, redis_client, realm=realm, session_id=session_id
+        subject_id, redis_client, realm=realm, session_id=session_id
     )
     return TokenModel(access_token=access_token, refresh_token=refresh_token)
 
 
 class LoginThrottle:
-    """
-    Window-scoped limit on the password checks of one login identifier.
+    """Window-scoped limit on the password checks of one login identifier.
 
-    An attempt takes its slot before the password is hashed, so parallel guesses
-    cannot all pass the limit before the first of them is counted. The caller
-    gives the slot back when the attempt refused no password.
+    The slot is taken before the password is hashed, so parallel guesses cannot all
+    pass the limit. The caller gives it back when no password was refused.
     """
 
     def __init__(self, realm: AuthRealm, limit: int, window_seconds: int) -> None:
@@ -60,7 +52,7 @@ class LoginThrottle:
             Awaitable[int],
             redis_client.eval(
                 TAKE_LOGIN_SLOT_SCRIPT,
-                1,  # Number of keys
+                1,
                 self._realm.keys.login_failures(identifier),
                 str(self._limit),
                 str(self._window_seconds),
@@ -76,7 +68,7 @@ class LoginThrottle:
             Awaitable[int],
             redis_client.eval(
                 GIVE_BACK_LOGIN_SLOT_SCRIPT,
-                1,  # Number of keys
+                1,
                 self._realm.keys.login_failures(identifier),
             ),
         )

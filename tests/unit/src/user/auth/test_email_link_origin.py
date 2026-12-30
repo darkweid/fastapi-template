@@ -26,18 +26,12 @@ def disable_rate_limiter(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_forged_host_does_not_reach_the_reset_link(
     app_with_fakes: FastAPI,
     dependency_overrides,
     fake_session: FakeAsyncSession,
 ) -> None:
-    """
-    Given: a password reset request carrying an attacker-controlled Host header.
-    When: the endpoint queues the reset email.
-    Then: the queued task carries no host taken from the request, so the link in
-          the email can only be built from PUBLIC_BASE_URL.
-    """
+    """The link in the email can only be built from PUBLIC_BASE_URL."""
     user = build_user(email="user@example.com")
     uow = FakeUnitOfWork(
         session=fake_session,
@@ -64,11 +58,7 @@ async def test_forged_host_does_not_reach_the_reset_link(
 
 
 def test_auth_module_builds_no_links_from_the_request() -> None:
-    """
-    Guards the fix itself: a link assembled from request.base_url is exactly the
-    poisoning bug, and it reappears the moment someone reaches for the request
-    again instead of PUBLIC_BASE_URL.
-    """
+    """A link built from request.base_url is the Host header poisoning bug."""
     offenders = [
         path.name
         for path in AUTH_SOURCE_DIR.rglob("*.py")

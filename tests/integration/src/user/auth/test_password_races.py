@@ -1,8 +1,5 @@
-"""Sign-in against a concurrent password change or reset.
-
-Each race is forced: one side is paused at a known point while the other runs to
-completion, or to a lock wait PostgreSQL itself reports.
-"""
+"""Sign-in against a concurrent password change or reset. One side is paused at a known
+point while the other runs to completion, or to a lock wait PostgreSQL reports."""
 
 import asyncio
 from collections.abc import AsyncGenerator
@@ -16,7 +13,6 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from src.core.auth.errors import InvalidCredentialsError
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.database.uow import ApplicationUnitOfWork
 from src.core.utils.security import hash_password, verify_password
 from src.event_log.actor import Actor
@@ -27,6 +23,7 @@ from src.user.auth.usecases import login, reset_password_confirm
 from src.user.models import User
 from src.user.usecases import update_password
 from tests.factories.token_factory import build_reset_password_token
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.redis import InMemoryRedis
 from tests.helpers.races import WAIT_SECONDS, pause, wait_for_lock_wait
 

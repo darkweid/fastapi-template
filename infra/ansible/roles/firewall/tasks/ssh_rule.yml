@@ -1,6 +1,6 @@
 ---
-# Also imported by the sshd role, before it moves the port: sshd must never
-# listen on a port ufw drops, even if the run dies right after.
+# The sshd role imports it before it moves the port: sshd must never listen on a port ufw
+# drops, even if the run dies right after.
 - name: Allow SSH in ufw
   community.general.ufw:
     rule: allow

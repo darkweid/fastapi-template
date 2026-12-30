@@ -23,15 +23,10 @@ class CacheUnavailableError(Exception):
 
 
 class BaseCache(ABC):
-    """
-    Semantics shared by every Cache implementation.
+    """Semantics shared by every Cache implementation.
 
-    Subclasses supply storage only - reading, writing, dropping a key, reserving and
-    retiring version counters - and raise `CacheUnavailableError` from a read, a
-    reservation or a write that an outage prevented. TTL validation, the `enabled`
-    switch, serialization, key composition and the rule that a payload of another
-    shape is a miss live here, so the in-memory implementation the tests run against
-    cannot drift from the Redis one that serves production traffic.
+    Subclasses supply storage only and raise `CacheUnavailableError` from a read, a
+    reservation or a write that an outage prevented.
     """
 
     def __init__(
@@ -48,20 +43,14 @@ class BaseCache(ABC):
         self._enabled = enabled
 
     def _counter_keys(self, key: CacheKey) -> list[str]:
-        """
-        Every version counter an entry's address is composed from.
-
-        Order is fixed - namespace first, then tags in the key's own sorted order -
-        because the composed version string is part of the value key: a different
-        order would address a different entry.
-        """
+        """The order is part of the value key: another order addresses another entry."""
         counters = [version_key(self._prefix, key.namespace)]
         counters.extend(tag_version_key(self._prefix, tag) for tag in key.tags)
         return counters
 
     def _resolve_ttl(self, ttl: int | None) -> int:
-        # TTL validation runs before the enabled check, so a disabled cache never
-        # hides a configuration error until the day someone turns it on.
+        # Before the `enabled` check, so a disabled cache does not hide a bad
+        # ttl.
         resolved = self._default_ttl if ttl is None else ttl
         if resolved <= 0:
             raise ValueError(
@@ -76,7 +65,8 @@ class BaseCache(ABC):
         try:
             return CacheLookup(is_hit=True, value=self._serializer.loads(raw, model))
         except ValueError:
-            # Written by an older shape of the model. The next write replaces it.
+            # Written by an older shape of the model. The next write replaces
+            # it.
             logger.warning("[Cache] stale payload for %s, reading it as a miss", key)
             return _MISS
 
@@ -148,12 +138,8 @@ class BaseCache(ABC):
         await self._retire_counters([version_key(self._prefix, namespace)])
 
     async def invalidate_tags(self, *tags: str) -> None:
-        """
-        Drop every entry carrying any of these tags, across all namespaces.
-
-        Each tag is one counter, so the cost is one key deletion per tag regardless
-        of how many entries carry it - nothing is scanned and nothing is listed.
-        """
+        """Drop every entry carrying any of these tags, across all namespaces, at one
+        key deletion per tag."""
         if not self._enabled or not tags:
             return
         counters = [tag_version_key(self._prefix, tag) for tag in dict.fromkeys(tags)]
@@ -169,8 +155,7 @@ class BaseCache(ABC):
     ) -> T:
         found = await self.read_or_reserve(key, model=model)
         if found.value is not None:
-            # A lookup is untyped because JsonSerializer.loads is untyped without a
-            # model; get_or_set's own contract guarantees the stored value is T.
+            # JsonSerializer.loads is untyped without a model.
             return cast(T, found.value)
         # A stored None counts as a miss here, and a hit carries no reservation.
         reservation = await self.reserve(key) if found.is_hit else found.reservation

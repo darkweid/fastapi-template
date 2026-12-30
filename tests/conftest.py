@@ -8,12 +8,10 @@ from unittest.mock import AsyncMock
 
 from dotenv import dotenv_values
 
-# An xdist worker works in a PostgreSQL database of its own, `<POSTGRES_DB>_<worker>`,
-# which tests/integration/conftest.py creates. Set here, before any src import, because
-# the settings and the application engine read POSTGRES_DB at import time. A subprocess
-# that keeps the worker's environment inherits POSTGRES_DB already renamed, so the name
-# this file set is kept in TEST_WORKER_DATABASE; a suffix alone proves nothing, since a
-# base database may itself be called `<name>_gw0`.
+# Set before any src import: the settings and the application engine read
+# POSTGRES_DB then. A subprocess that keeps the worker's environment inherits
+# the renamed value, so TEST_WORKER_DATABASE holds the name set here; a suffix
+# proves nothing, since a base database may itself be called `<name>_gw0`.
 _POSTGRES_IDENTIFIER_BYTES = 63
 _XDIST_WORKER = os.environ.get("PYTEST_XDIST_WORKER")
 if _XDIST_WORKER:
@@ -44,7 +42,6 @@ import httpx2
 import pytest
 import pytest_asyncio
 
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.cache.runtime import get_cache, reset_cache, set_cache
 from src.core.cache.serializer import JsonSerializer
 from src.core.database.session import get_session, get_unit_of_work
@@ -54,6 +51,7 @@ from src.core.redis.dependencies import get_redis_client
 from src.core.storage.s3.dependencies import get_s3_adapter
 from src.main.config import Config, get_settings
 from src.main.web import get_application
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.email import MockMailer
 from tests.fakes.redis import InMemoryRedis
@@ -88,9 +86,7 @@ def dependency_overrides(app: FastAPI) -> Generator[DependencyOverrides]:
 
 @pytest.fixture(autouse=True)
 def cache() -> Generator[InMemoryCache]:
-    # Autouse for every test, not only app_with_fakes: @cached_route resolves the
-    # cache via get_cache_instance() at call time, so any test hitting a decorated
-    # route through the plain async_client fixture needs a bound instance too.
+    # For every test: @cached_route resolves the cache at call time.
     instance = InMemoryCache(
         serializer=JsonSerializer(),
         default_ttl=60,

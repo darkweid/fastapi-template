@@ -34,44 +34,24 @@ from src.user.policies import (
 
 logger = get_logger(__name__)
 
-# Soft per-email throttle: window-scoped counter, no permanent lockout. The
-# threshold is far above any legitimate retry pattern, so only distributed
-# credential stuffing reaches it; per-IP limiting alone cannot see that attack.
-# Deliberate trade-off: anyone who knows the email can fill the window with
-# wrong passwords and block login for its remainder. The escape hatch is the
-# password-reset flow, which proves mailbox ownership and clears the counter.
+# Per email, for credential stuffing spread over many addresses; far above any
+# honest retry. Anyone who knows the email can fill the window and block login
+# for its remainder: a password reset clears it.
 LOGIN_FAILURES_LIMIT = 25
 LOGIN_FAILURES_WINDOW_SECONDS = 15 * 60
 
 
 class LoginUserUseCase:
-    """
-    Log in a user and issue an access and refresh token pair.
+    """Log in a user and issue an access and refresh token pair.
 
-    The attempt takes a slot of the per-email window before any database or
-    password hash work, so a flood of guesses costs one Redis call each. An
-    unknown email is still verified against a dummy hash, so timing does not
-    reveal whether the account exists. A refused password keeps the slot and a
-    sign-in clears the window. Every other failure gives the slot back: an
-    admission failure proved the password, an outage judged none. Two attempts
-    keep it until the window ends: a cancelled one, since its hash may still be
-    running, and one that took the slot but lost the Redis reply.
+    The attempt takes a slot of the per-email window before any database or hash
+    work. A refused password keeps it, a sign-in clears the window, and any other
+    failure gives it back, except a cancelled attempt, whose hash may still be
+    running, and one that lost the Redis reply.
 
-    Wrong credentials, an unverified account and a blocked account all answer
-    InvalidCredentialsError under one code, by design - the client learns that
-    login failed and nothing else.
-
-    Side effects:
-    - Appends `user.signed_in` or `user.sign_in_failed` to the event log. The
-      success row is written only once the session exists, so it cannot claim
-      a sign-in whose credentials never reached the caller; a failure commits
-      its row on its own before raising, so the trail of a credential-stuffing
-      run survives the rejection it describes.
-    - Persists a rehashed password when the stored hash uses outdated parameters.
-
-    Errors:
-    - TooManyRequestsException: the email has exhausted its failure window.
-    - InvalidCredentialsError: wrong credentials, unverified or blocked account.
+    Wrong credentials, an unverified and a blocked account all answer
+    InvalidCredentialsError, and an unknown email is verified against a dummy hash,
+    so neither the answer nor its timing tells them apart.
     """
 
     def __init__(
@@ -91,22 +71,20 @@ class LoginUserUseCase:
         data: LoginUserModel,
         ip: str | None = None,
     ) -> TokenModel:
-        # data.email is already normalized by EmailNormalizationMixin, so the
-        # counter key cannot be split across spellings of one address.
         await self.throttle.take(data.email, self.redis_client)
         try:
             return await self._sign_in(data, ip)
         except Exception:
             if not self._password_refused:
-                # The attempt's own error is the one to answer; a slot that
-                # could not be returned expires with the window.
+                # The attempt's own error is the one to answer; the slot expires
+                # with the window.
                 with suppress(RedisError):
                     await self.throttle.give_back(data.email, self.redis_client)
             raise
 
     async def _sign_in(self, data: LoginUserModel, ip: str | None) -> TokenModel:
-        # Argon2 runs before any transaction: it waits for a bounded executor,
-        # and a pooled connection held through that wait starves the API.
+        # Outside any transaction: Argon2 waits for a bounded executor, and a
+        # pooled connection held through that wait starves the API.
         async with detached_read(self.uow.session) as read:
             candidate = await self.uow.users.get_single(
                 self.uow.session, email=data.email
@@ -149,15 +127,14 @@ class LoginUserUseCase:
                     mask_email(data.email),
                     violation,
                 )
-                # The password already matched, so this attempt is the
-                # account owner's and the row is attributed to them.
+                # The password matched, so the attempt is the account owner's.
                 await uow.publish(
                     Actor.user(user.id, ip=ip),
                     UserSignInFailed(email=data.email, reason=violation),
                 )
                 await uow.commit()
-                # Raised here rather than after the block: the commit above
-                # completed the UoW, so nothing may touch it again.
+                # After the commit, which completed the UoW: nothing may touch
+                # it again.
                 ensure_can_authenticate(user)
 
             # A row rehashed or changed meanwhile keeps its own newer hash.
@@ -165,13 +142,9 @@ class LoginUserUseCase:
                 await uow.users.update(
                     uow.session, {"password_hash": new_hash}, id=user.id
                 )
-            # The session is issued before the row that records it, and the
-            # commit is the last thing that happens: a Redis failure in either
-            # call below must leave no `user.signed_in` claiming a sign-in the
-            # caller never got credentials for. The reverse order costs less -
-            # a commit failure here strands a session in Redis that nothing can
-            # reach, since its tokens only exist in a response that never
-            # arrives, and it expires on its own.
+            # The session before the row that records it, the commit last: a
+            # Redis failure must leave no `user.signed_in`. A failed commit
+            # strands a session nobody holds tokens for, and it expires.
             tokens = await issue_session_pair(
                 realm=USER_AUTH_REALM,
                 subject_id=str(user.id),
@@ -198,11 +171,10 @@ class LoginUserUseCase:
             mask_email(email),
             reason,
         )
-        # Set before the write below: its failure must not return the slot.
+        # Before the write below: its failure must not return the slot.
         self._password_refused = True
-        # Anonymous even for an existing account: nothing here proves who made
-        # the attempt. Nothing else is pending, so this commit carries only the
-        # failed attempt.
+        # Anonymous even for an existing account: nothing proves who made the
+        # attempt.
         await uow.publish(
             Actor.anonymous(ip=ip), UserSignInFailed(email=email, reason=reason)
         )
@@ -210,8 +182,8 @@ class LoginUserUseCase:
         raise InvalidCredentialsError(INVALID_CREDENTIALS_MESSAGE)
 
     async def _rehash_if_needed(self, user: User, raw_password: str) -> str | None:
-        # An account that fails admission is not rehashed: the extra Argon2
-        # call would tell a correct password from a wrong one by timing.
+        # An account that fails admission is not rehashed: the extra Argon2 call
+        # would tell a correct password from a wrong one by timing.
         if account_access_violation(user) is not None:
             return None
         if not needs_password_rehash(user.password_hash):

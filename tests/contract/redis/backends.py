@@ -17,10 +17,8 @@ REDIS_BACKENDS = [
 def require_throwaway_instance(target: str) -> None:
     """Fail unless the run names `target` (`host:port`) as a disposable Redis.
 
-    Only `make test-integration` and the CI job set the flag, each to the Redis
-    it started itself. Naming the address, not just `1`, keeps a flag left
-    exported in a shell from vouching for whatever Redis the settings reach
-    later. Fail rather than skip: a skipped real half looks green.
+    The address and not just `1`, so a flag left exported in a shell cannot vouch
+    for another Redis. A skip would look green.
     """
     declared = os.environ.get(REAL_INSTANCE_FLAG)
     if declared != target:

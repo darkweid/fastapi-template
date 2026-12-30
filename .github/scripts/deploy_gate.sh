@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Prints `true` when the CI run that triggered CD built an image and no later push
-# run of that workflow on the branch built another, `false` when there is nothing to
-# deploy. Fails when GitHub's answer does not say.
-# Needs RUN_ID, RUN_ATTEMPT, RUN_NUMBER, WORKFLOW_ID, BRANCH and HEAD_SHA of the
-# triggering run.
+# Prints `true` when the CI run that triggered CD built an image and no later push run on
+# the branch built another, `false` when there is nothing to deploy. Fails when GitHub's
+# answer does not say. The variables it needs are those of the triggering run.
 set -euo pipefail
 
 runs="repos/${GITHUB_REPOSITORY}/actions/runs"

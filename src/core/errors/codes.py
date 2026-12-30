@@ -2,12 +2,8 @@ from enum import StrEnum
 
 
 class ErrorCode(StrEnum):
-    """Stable machine-readable error codes: the `code` field of every error body.
-
-    This enum is the complete client-facing registry, including the codes
-    produced only by the nginx error pages (`infra/nginx/error_pages.inc`). A frontend
-    keeps a `code -> translation` map; `message` is the English fallback.
-    """
+    """The complete client-facing registry of the `code` field, including the codes only
+    the nginx error pages (`infra/nginx/error_pages.inc`) produce."""
 
     INTERNAL_ERROR = "internal_error"
     INFRASTRUCTURE_ERROR = "infrastructure_error"
@@ -30,7 +26,7 @@ class ErrorCode(StrEnum):
     INVALID_QUERY = "invalid_query"
     PROCESSING_ERROR = "processing_error"
     METHOD_NOT_ALLOWED = "method_not_allowed"
-    # Produced only by the nginx error pages, never by the application.
+    # Only from the nginx error pages, never from the application.
     BAD_REQUEST = "bad_request"
     URI_TOO_LONG = "uri_too_long"
     MISDIRECTED_REQUEST = "misdirected_request"

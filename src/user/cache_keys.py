@@ -4,20 +4,15 @@ from fastapi import Request
 
 from src.core.cache.interface import CacheKey
 
-# Every user entry carries this tag, so a write that touches many users at once -
-# a bulk import, a role migration - flushes all of them with a single
-# `cache.invalidate_tags(USER_CACHE_TAG)` instead of one call per namespace.
+# On every user entry: a write that touches many users flushes them all with one
+# `cache.invalidate_tags(USER_CACHE_TAG)`.
 USER_CACHE_TAG = "users"
 
 
 class UserCacheKeys:
-    """Build cache keys for the user domain."""
-
     def namespace(self, user_id: UUID | str) -> str:
-        # Coerced through UUID so every non-canonical spelling FastAPI accepts for a
-        # `UUID` path param (uppercase, dash-less, braced, `urn:uuid:`) collapses to
-        # the same namespace an invalidate() call addresses - the parse cannot raise
-        # here because FastAPI has already validated the value as a UUID upstream.
+        # Every spelling FastAPI accepts for a UUID path parameter collapses to
+        # the namespace an invalidation addresses.
         return f"user:{UUID(str(user_id))}"
 
     def summary(self, user_id: UUID | str) -> CacheKey:

@@ -1,10 +1,8 @@
-"""Turns a fresh copy of the template into a named project: compose project,
-container, image, volume and network names, the pinned IPv6 subnet and, on
-request, the IPv4 one with the values that move with them, and a `.env` with
-generated secrets.
+"""Turns a fresh copy of the template into a named project: the names Docker sees, the
+pinned subnets, and a `.env` with generated secrets.
 
-Runs once, on the host, before the virtualenv exists: standard library only,
-and syntax the macOS system python3 (3.9) still reads."""
+Runs once, on the host, before the virtualenv exists: standard library only, and syntax
+that Python 3.9, the system python3 of macOS, still reads."""
 
 from __future__ import annotations
 
@@ -22,11 +20,7 @@ import sys
 import tempfile
 from typing import Union
 
-try:
-    from scripts.ops import check_env
-except ModuleNotFoundError:
-    # Started by path, as make does: only this directory is importable then.
-    import check_env  # type: ignore[no-redef]
+from scripts.ops import check_env
 
 Network = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
 
@@ -39,32 +33,26 @@ PRIVATE_IPV4_RANGES = tuple(
     ipaddress.IPv4Network(network)
     for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
-# docker0 takes this range on every Docker host; a project network inside it
-# fails to start or shadows the default bridge.
+# docker0 takes this range on every Docker host.
 DOCKER_DEFAULT_BRIDGE = ipaddress.IPv4Network("172.17.0.0/16")
-# Inside double quotes compose's dotenv reader interpolates `$`, and a quote or
-# a backslash ends or escapes the value; a backtick is refused with them so the
-# value is inert in a shell as well. Control characters and Unicode line
-# breaks are caught by isprintable().
+# In double quotes compose expands `$`, and a quote or a backslash changes the value; a
+# backtick would act in a shell. isprintable() catches control characters.
 FORBIDDEN_TITLE_CHARACTERS = re.compile(r'["\\$`]')
 
 COMPOSE_FILE = "infra/docker-compose.yml"
 ENV_EXAMPLE_FILE = ".env.example"
 NAME_PREFIX = "template-"
-# How many `template-` names each file carries today. A different count means
-# the template moved on without this script; renaming the rest would leave one
-# container, image or volume colliding with every other fork on the host.
+# `template-` names per file. Another count means that the template changed without this
+# script, and a name left behind would collide with other forks on the host.
 NAME_PREFIX_COUNTS = {
     COMPOSE_FILE: 17,
     "infra/docker-compose.override.yml": 4,
-    "infra/docker-compose.test.yml": 3,
+    "infra/docker-compose.test.yml": 1,
     "infra/deploy/deploy.sh": 1,
     "Makefile": 1,
     ".github/dependabot.yml": 1,
 }
-# Files holding an address of the default subnets: the network itself, the
-# TRUST_PROXY_HOSTS default and its example, and the gateway nginx denies on
-# the probes. They move together (see the comment on app-network in compose).
+# Addresses of the default subnets per file. They move together (app-network in compose).
 SUBNET_ADDRESS_COUNTS = {
     COMPOSE_FILE: 3,
     "src/main/config.py": 1,
@@ -77,24 +65,19 @@ IPV6_ADDRESS_COUNTS = {
     ENV_EXAMPLE_FILE: 3,
     "infra/nginx/proxy.inc": 1,
 }
-# Only the Docker name: the compose key `app-network` is what services, tests
-# and docs refer to, and it never leaves the project.
+# Only the Docker name; services and docs refer to the compose key `app-network`.
 NETWORK_NAME_LINE = "    name: app-network\n"
 PROJECT_NAME_LINE = re.compile(r"^PROJECT_NAME=.*$", re.MULTILINE)
-# The three addresses of the default subnet, never a prefix of a longer one
-# (172.30.0.1 is a prefix of 172.30.0.128).
+# 172.30.0.1 is a prefix of 172.30.0.128, hence the lookahead.
 DEFAULT_SUBNET_ADDRESS = re.compile(
     r"(?<![\d.])172\.30\.0\.(?:(?P<subnet>0/24)|(?P<range>128/25)|1)(?![\d./])"
 )
 DEFAULT_IPV6_ADDRESS = re.compile(
     r"fd2b:584c:9394:(?:(?P<subnet>:/64)|(?P<range>0:8000::/65)|:1)(?![\da-f:./])"
 )
-# Signing secrets, distinct per purpose (docs/readme/bootstrap.md, "Signing
-# secrets"). Matched by suffix, so the keys a new realm adds to .env.example
-# are generated without touching this script.
+# By suffix, so the keys a new realm adds to .env.example are generated too.
 SECRET_KEY_SUFFIX = "_SECRET_KEY"  # nosec B105
-# token_urlsafe is ASCII, which DOCS_PASSWORD needs (HTTP Basic reaches FastAPI
-# as ASCII), and 32 bytes encode to 43 characters, above SECRET_MIN_LENGTH.
+# token_urlsafe gives the ASCII that DOCS_PASSWORD needs, above SECRET_MIN_LENGTH.
 PASSWORD_KEYS = ("POSTGRES_PASSWORD", "REDIS_PASSWORD", "DOCS_PASSWORD")
 SECRET_BYTES = 48
 PASSWORD_BYTES = 32
@@ -172,8 +155,7 @@ class Options:
 
 
 def ipv6_subnet(name: str) -> ipaddress.IPv6Network:
-    """A private /64 of the project's own. Docker refuses two networks on one
-    subnet, so it comes from the name, which already differs on a shared host."""
+    """A private /64 derived from the name, since Docker refuses two networks on one subnet."""
     prefix = b"\xfd" + hashlib.sha256(name.encode()).digest()[:5]
     return ipaddress.IPv6Network((prefix.ljust(16, b"\0"), 64))
 
@@ -183,8 +165,8 @@ def gateway_address(subnet: Network) -> ipaddress.IPv4Address | ipaddress.IPv6Ad
 
 
 def trusted_proxy_range(subnet: Network) -> Network:
-    """The upper half of the subnet: where compose hands out container
-    addresses, the gateway left outside it."""
+    """The upper half of the subnet: compose gives containers addresses there, and the gateway
+    stays outside."""
     _, upper = subnet.subnets()
     return upper
 
@@ -218,11 +200,9 @@ def _move_subnet(
 
 
 def plan_edits(root: Path, options: Options) -> dict[str, str]:
-    """Computes every edit before any write, so a drifted file aborts the run
-    with the tree untouched.
-
-    Returns the new text of each file whose text changes, keyed by its path
-    relative to `root`."""
+    """Computes every edit before any write, so a drifted file aborts the run with the tree
+    untouched. Returns the new text of each changed file by its path relative to `root`.
+    """
     planned: dict[str, str] = {}
     for path in EDITED_FILES:
         try:
@@ -230,8 +210,7 @@ def plan_edits(root: Path, options: Options) -> dict[str, str]:
         except (OSError, UnicodeDecodeError) as error:
             raise InitError(f"{path}: cannot be read ({error})") from None
         text = original
-        # `fastapi-template` holds no `template-`, so this leaves the project
-        # name to its own counted replacement below.
+        # `fastapi-template` holds no `template-`: its own replacement is below.
         if path in NAME_PREFIX_COUNTS:
             text = _replace_counted(
                 path, text, NAME_PREFIX, f"{options.name}-", NAME_PREFIX_COUNTS[path]
@@ -288,8 +267,8 @@ def plan_edits(root: Path, options: Options) -> dict[str, str]:
 
 
 def build_env(example_text: str) -> str:
-    """Fills the secrets and passwords of an (already edited) .env.example and
-    keeps every other line, so check_env.py finds each example key in .env."""
+    """Fills the secrets and passwords of an (already edited) .env.example and keeps every
+    other line."""
     lines = []
     for line in example_text.splitlines(keepends=True):
         key, separator, _ = line.partition("=")
@@ -306,7 +285,6 @@ def build_env(example_text: str) -> str:
 
 
 def pending_before_deploy(example_text: str, env_text: str) -> tuple[str, ...]:
-    """The problems check_env.py would report for this .env, in its own words."""
     example = check_env.parse_raw_text(example_text)
     raw_env = check_env.parse_raw_text(env_text)
     return (
@@ -386,8 +364,7 @@ def _ensure_can_run(root: Path) -> None:
             f"already initialized: {COMPOSE_FILE} no longer names the project "
             f"{check_env.TEMPLATE_PROJECT_NAME}"
         )
-    # .env is gitignored, so --untracked-files=no never reports it and an
-    # existing one never blocks the run.
+    # .env is gitignored, so an existing one never blocks the run.
     dirty = _git(
         root, "status", "--porcelain", "--untracked-files=no", "--", *EDITED_FILES
     )
@@ -398,15 +375,13 @@ def _ensure_can_run(root: Path) -> None:
             "commit or stash the uncommitted changes in the files this edits first:\n"
             + dirty.stdout.rstrip()
         )
-    # A dangling symlink reads as absent, and writing through any symlink puts
-    # the secrets wherever it points.
+    # A dangling symlink reads as absent, and a write would follow it.
     if (root / ENV_FILE).is_symlink():
         raise InitError(f"{ENV_FILE} is a symlink; replace it with a file or remove it")
 
 
 def _replace_file(target: Path, text: str) -> None:
-    """Swaps the file in one rename, so a failure leaves either the old text or
-    the new one, never half of it; the mode (deploy.sh is executable) is kept."""
+    """Swaps the file in one rename and keeps its mode."""
     descriptor, temporary = tempfile.mkstemp(
         dir=target.parent, prefix=f".{target.name}.", suffix=".init-project"
     )
@@ -421,22 +396,20 @@ def _replace_file(target: Path, text: str) -> None:
 
 
 def _create_env(path: Path, text: str) -> None:
-    # O_EXCL fails rather than follow a symlink or overwrite a file that
-    # appeared since the check.
+    # O_EXCL refuses a symlink or a file that appeared since the check.
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, ENV_FILE_MODE)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             stream.write(text)
     except BaseException:
-        # A truncated .env left in place would read as the developer's own on
-        # the next run and never be regenerated.
+        # The next run would take a truncated .env for the developer's own.
         path.unlink(missing_ok=True)
         raise
 
 
 def _write(root: Path, planned: dict[str, str], env_text: str | None) -> None:
-    """The compose file goes last: its project name is the initialized marker,
-    so a run that fails before it can be reset and run again."""
+    """The compose file goes last: its project name is the initialized marker, so a run that
+    fails before it can be reset and run again."""
     order = sorted(planned, key=lambda path: path == COMPOSE_FILE)
     written: list[str] = []
     env_created = False

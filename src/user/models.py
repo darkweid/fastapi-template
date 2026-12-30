@@ -42,13 +42,7 @@ class User(Base, UUID7IDMixin, TimestampMixin, SoftDeleteMixin):
 
     @validates("password_hash")
     def validate_password_hash(self, _: str, value: str) -> str:
-        """
-        Reject a plaintext password assigned straight to the column.
-
-        The guard is on the ORM attribute rather than in the service layer so
-        that no code path - a script, a fixture, a future use case - can store
-        an unhashed value by forgetting to hash it first.
-        """
+        """On the attribute, so no code path can store a plaintext password."""
         if not is_password_hash(value):
             raise ValueError("Password hash must be a valid hash.")
         return value

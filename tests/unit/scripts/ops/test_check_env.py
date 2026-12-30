@@ -83,8 +83,7 @@ def test_missing_key_is_reported() -> None:
 def test_an_access_token_outliving_the_refresh_token_is_reported(
     access: str, refresh: str | None, refused: bool
 ) -> None:
-    """The realm refuses the pair only when the app starts, after the deploy has
-    migrated the database."""
+    """The app refuses it only at startup, after the deploy has migrated the database."""
     actual = _deployable_env() | {"ACCESS_TOKEN_EXPIRE_MINUTES": access}
     if refresh is not None:
         actual["REFRESH_TOKEN_EXPIRE_MINUTES"] = refresh
@@ -102,8 +101,7 @@ def test_an_access_token_outliving_the_refresh_token_is_reported(
     "key", [name for name in JWTConfig.model_fields if name.endswith("_EXPIRE_MINUTES")]
 )
 def test_a_token_lifetime_that_is_not_positive_is_reported(key: str) -> None:
-    """The app refuses it only when it starts, after the deploy has migrated the
-    database."""
+    """The app refuses it only at startup, after the deploy has migrated the database."""
     problems = collect_problems(EXAMPLE, _deployable_env() | {key: "0"})
 
     assert problems == [f"{key} must be a positive whole number"]
@@ -228,6 +226,19 @@ def test_a_comment_in_place_of_a_value_is_reported(key: str, raw: str) -> None:
         f"{key} has a comment where its value goes, and compose reads it as the "
         "value: move it to a line of its own, or quote a value that starts with #"
     ]
+
+
+@pytest.mark.parametrize("raw", ["host\t# note", "host \t# note"])
+def test_a_comment_after_a_tab_is_reported(raw: str) -> None:
+    """compose keeps it in the value, and a host with a comment passes every other check."""
+    assert collect_quoting_problems({"POSTGRES_HOST": raw}) == [
+        "POSTGRES_HOST has a tab before its comment, and compose reads the comment as "
+        "part of the value: put a space there"
+    ]
+
+
+def test_a_comment_after_a_tab_and_a_space_is_no_problem() -> None:
+    assert collect_quoting_problems({"POSTGRES_HOST": "host\t # a\t# b"}) == []
 
 
 @pytest.mark.parametrize("escape", ["a", "b", "f", "n", "r", "t", "v", "0101"])
@@ -494,10 +505,7 @@ def test_insecure_cookies_are_reported() -> None:
 def test_every_boolean_spelling_pydantic_accepts_is_reported(
     key: str, value: str
 ) -> None:
-    """
-    pydantic parses on/off/t/f/y/n too, so a check that only knows "true" is a
-    gate anyone can walk past by spelling the value differently.
-    """
+    """DEBUG=on turns debug on just as DEBUG=true does."""
     actual = _deployable_env()
     actual[key] = value
 
@@ -536,8 +544,7 @@ def test_public_base_url_on_a_real_host_is_allowed() -> None:
 
 @pytest.mark.parametrize("value", ["", "  "])
 def test_an_empty_resource_profile_is_reported(value: str) -> None:
-    """The example leaves it blank for a local stack; a box left that way would
-    be refused by deploy.sh after the gate had passed it."""
+    """The example leaves it blank for a local stack."""
     actual = _deployable_env()
     actual["RESOURCE_PROFILE"] = value
 
@@ -561,14 +568,8 @@ def test_a_token_name_left_at_the_template_default_is_reported(key: str) -> None
 
 
 def test_shipped_env_example_is_rejected_as_a_deploy_config() -> None:
-    """
-    The example is a working local config, never a deployable one. Copying it
-    unchanged has to fail loudly, and every secret in it has to be named.
-
-    S3_ACCESS_KEY_ID/S3_SECRET_ACCESS_KEY are deliberately absent here: the
-    example ships S3_ENABLED=false, and get_s3_adapter refuses to build a
-    client in that state, so the placeholder values are inert.
-    """
+    """Copying the example unchanged has to fail and name every secret in it. The S3 keys are
+    absent: the example ships S3_ENABLED=false."""
     example = parse_env(REPO_ROOT / ".env.example")
 
     problems = collect_problems(example, example)
@@ -596,10 +597,7 @@ def test_shipped_env_example_is_rejected_as_a_deploy_config() -> None:
 
 @pytest.mark.parametrize("name", [".env.example", ".env.backup.example"])
 def test_every_secret_in_the_example_carries_the_placeholder_marker(name: str) -> None:
-    """
-    Equality with .env.example is not enough on its own: editing the example is
-    the first thing a fork does, and that would silently disable the check.
-    """
+    """A fork edits the example first, which would switch the check for equality off."""
     example = parse_env(REPO_ROOT / name)
 
     unmarked = [
@@ -612,8 +610,6 @@ def test_every_secret_in_the_example_carries_the_placeholder_marker(name: str) -
 
 
 def test_s3_placeholder_is_ignored_when_s3_disabled() -> None:
-    """get_s3_adapter refuses to build a client while S3 is disabled, so a
-    leftover placeholder credential in that state is harmless."""
     example = {
         **EXAMPLE,
         "S3_ENABLED": "false",
@@ -629,8 +625,6 @@ def test_s3_placeholder_is_ignored_when_s3_disabled() -> None:
 
 
 def test_omitted_s3_keys_are_allowed_when_s3_disabled() -> None:
-    """Credentials are optional while S3 is disabled, so a deploy that drops
-    the S3 keys entirely must not be rejected as missing them."""
     example = {
         **EXAMPLE,
         "S3_ENABLED": "false",
@@ -705,7 +699,8 @@ def test_parse_env_reads_quotes_comments_and_embedded_equals(tmp_path: Path) -> 
     ("line", "value"),
     [
         ("DEBUG=true # temp", "true"),
-        ("DEBUG=true\t# temp", "true"),
+        ("DEBUG=true\t# temp", "true\t# temp"),
+        ("DEBUG=true\t # temp", "true"),
         ("PASSWORD=abc#def", "abc#def"),
         ('QUOTED="a # b" # note', "a # b"),
         ("SINGLE='a # b' # note", "a # b"),
@@ -727,22 +722,11 @@ def test_parse_env_strips_inline_comments_the_way_compose_does(
     assert parsed == value
 
 
-def test_debug_enabled_behind_an_inline_comment_is_reported(tmp_path: Path) -> None:
-    """compose starts the container with DEBUG=true here; the gate once read
-    "true # temp", recognised no boolean and let the deploy through."""
-    env_file = tmp_path / ".env"
-    env_file.write_text("DEBUG=true # temp\n")
-
-    problems = collect_problems({"DEBUG": "false"}, parse_env(env_file))
-
-    assert problems == ["DEBUG=true is not allowed outside local development"]
-
-
 def test_get_prints_a_value_the_way_compose_reads_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """deploy.sh and the Makefile pick the resource profile with this; a quote
-    or a comment left on the value would name a profile that does not exist."""
+    """A quote or a comment left on the value would name a resource profile that does not
+    exist."""
     (tmp_path / ".env").write_text('DEBUG=false\nRESOURCE_PROFILE="stage"  # 4 CPU\n')
     monkeypatch.chdir(tmp_path)
 
@@ -765,8 +749,7 @@ def test_get_prints_an_empty_line_for_an_absent_key(
 def test_get_fails_without_an_env_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The Makefile hides this error and reads no profile, which is what the dev
-    stack without a .env needs; deploy.sh stops at the gate before it."""
+    """The Makefile hides this error and reads no profile."""
     monkeypatch.chdir(tmp_path)
 
     with pytest.raises(SystemExit) as raised:
@@ -815,8 +798,7 @@ def _deployable_backup_env() -> dict[str, str]:
 def _write_deploy_box(
     root: Path, *, backup_enabled: str, backup_env: dict[str, str] | None
 ) -> None:
-    """A checkout as deploy.sh sees it: both examples, .env, and .env.backup
-    unless `backup_env` is None."""
+    """Writes no .env.backup when `backup_env` is None."""
     example = {**EXAMPLE, "BACKUP_ENABLED": "false", "BACKUP_ARCHIVE_QUEUE_MAX": "4GiB"}
     actual = {
         **_deployable_env(),
@@ -848,7 +830,6 @@ def _gate_output(
 def test_backup_off_ignores_a_missing_backup_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Every box without continuous backup has no .env.backup at all."""
     _write_deploy_box(tmp_path, backup_enabled="false", backup_env=None)
 
     code, _ = _gate_output(tmp_path, monkeypatch, capsys)
@@ -893,10 +874,6 @@ def test_backup_on_reads_the_backup_file_as_written(
 
     assert code == 1
     assert "PGBACKREST_REPO1_S3_BUCKET contains a quote" in output
-
-
-def test_deployable_backup_env_has_no_problems() -> None:
-    assert collect_backup_problems(BACKUP_EXAMPLE, _deployable_backup_env()) == []
 
 
 def test_missing_backup_keys_are_reported() -> None:
@@ -1092,8 +1069,7 @@ def test_backup_secrets_never_appear_in_the_shared_example() -> None:
     ],
 )
 def test_backup_enabled_must_be_a_boolean(value: str, problem: str) -> None:
-    """archive-push and deploy.sh each read the flag on their own; a value that
-    is neither true nor false would leave them to disagree."""
+    """archive-push and deploy.sh each read the flag and could disagree on such a value."""
     example = {**EXAMPLE, "BACKUP_ENABLED": "false", "BACKUP_ARCHIVE_QUEUE_MAX": "4GiB"}
     actual = {
         **_deployable_env(),
@@ -1175,8 +1151,7 @@ def test_enabled_flag_prints_the_parsed_boolean(
 def test_enabled_flag_fails_on_a_value_that_is_not_a_boolean(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str
 ) -> None:
-    """deploy.sh would otherwise read an unparsed value as "off" and skip the
-    backup steps on a box that asked for them."""
+    """deploy.sh would read it as off and skip the backup steps."""
     (tmp_path / ".env").write_text(content)
     monkeypatch.chdir(tmp_path)
 

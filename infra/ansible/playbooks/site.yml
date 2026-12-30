@@ -3,8 +3,8 @@
   hosts: app_servers
   become: true
   force_handlers: true
-  # bootstrap_port is the port sshd still listens on: the provider's during
-  # bootstrap, CURRENT_SSH_PORT when sshd_port changes later.
+  # The port sshd still listens on: the provider's during bootstrap, CURRENT_SSH_PORT when
+  # sshd_port changes later.
   vars:
     ansible_port: "{{ bootstrap_port | default(sshd_port) }}"
   tasks:
@@ -19,9 +19,8 @@
       ansible.builtin.import_role:
         name: users
 
-    # A port move happens in two passes. The first keeps sshd on the port this
-    # run came in on as well, so a new port the operator cannot reach (an egress
-    # filter, a provider firewall) fails the run instead of locking them out.
+    # A port move takes two passes. The first keeps the current port open as well, so a new port
+    # the operator cannot reach fails the run instead of locking them out.
     - name: Harden sshd, still listening on the current port
       ansible.builtin.import_role:
         name: sshd
@@ -43,8 +42,7 @@
         ansible_port: "{{ sshd_port }}"
       when: not ansible_check_mode
 
-    # A fresh login against the configuration just reloaded: a drop-in that
-    # passes sshd -t but shuts ops out fails the run here.
+    # A drop-in that passes sshd -t but shuts ops out fails the run at the fresh login.
     - name: Drop the persistent connection
       ansible.builtin.meta: reset_connection
 

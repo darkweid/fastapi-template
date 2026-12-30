@@ -33,7 +33,6 @@ def disable_rate_limiter(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_viewer_reads_own_summary(
     async_client, dependency_overrides, fake_session
 ) -> None:
@@ -47,7 +46,6 @@ async def test_viewer_reads_own_summary(
     assert response.status_code == 200
 
 
-@pytest.mark.asyncio
 async def test_viewer_cannot_probe_a_foreign_id(
     async_client, dependency_overrides, fake_session
 ) -> None:
@@ -64,7 +62,6 @@ async def test_viewer_cannot_probe_a_foreign_id(
     assert response.json() == {"code": "not_found", "message": "User not found."}
 
 
-@pytest.mark.asyncio
 async def test_editor_reads_a_foreign_summary_via_permission(
     async_client, dependency_overrides, fake_session
 ) -> None:
@@ -79,11 +76,10 @@ async def test_editor_reads_a_foreign_summary_via_permission(
     assert response.status_code == 200
 
 
-@pytest.mark.asyncio
 async def test_viewer_reads_own_summary_with_uppercased_uuid(
     async_client, dependency_overrides, fake_session
 ) -> None:
-    """Regression test: UUID comparison must handle case-insensitive URL params."""
+    """URL params may spell a UUID in either case."""
     viewer = build_user(role=UserRole.VIEWER)
     dependency_overrides.set(get_current_user, ProvideValue(viewer))
     dependency_overrides.set(get_user_service, ProvideValue(FakeUserService(viewer)))

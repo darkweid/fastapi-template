@@ -16,7 +16,7 @@ class CreateUserModel(StrongPasswordValidationMixin, EmailNormalizationMixin, Ba
     last_name: PersonName
     email: EmailStr
     username: Username
-    # As with `Username`: the validator below holds the real shape.
+    # The validator below holds the real shape.
     phone_number: str = Field(max_length=16)
     password: Password
 

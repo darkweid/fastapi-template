@@ -19,18 +19,10 @@ logger = get_logger(__name__)
 
 
 class UpdateUserProfileUseCase:
-    """
-    Update the caller's profile fields.
+    """Update the profile fields the request carries.
 
-    An unset field is skipped (exclude_unset) and an explicit null fails schema
-    validation, because every updatable column here is non-nullable. An empty
-    body is still a write: it updates zero columns, flushes, and bumps the
-    cache namespace anyway - a spurious bump costs a cold cache, a skipped one
-    could cost a stale read.
-
-    Side effects:
-    - Appends `user.profile_updated` to the event log when a column actually
-      changed, carrying the field names.
+    An empty body still bumps the cache namespace: a spurious bump costs a cold
+    cache, a skipped one could cost a stale read.
     """
 
     def __init__(
@@ -51,7 +43,7 @@ class UpdateUserProfileUseCase:
             )
             if not stored_user:
                 raise InstanceNotFoundException("User not found.")
-            # Read off the loaded row before `update()` overwrites it in place.
+            # Before `update()` overwrites the loaded values.
             changes = changed_fields(stored_user, update_data)
             updated_user = await uow.users.update(uow.session, update_data, id=user_id)
             if not updated_user:
@@ -59,8 +51,6 @@ class UpdateUserProfileUseCase:
             await uow.flush()
             await invalidate_cached_user(uow, self.cache, user_id)
             if changes:
-                # The empty body still bumps the cache above, but it changed no
-                # column and has nothing to record.
                 await uow.publish(
                     actor,
                     UserProfileUpdated(object_id=user_id, fields=sorted(changes)),

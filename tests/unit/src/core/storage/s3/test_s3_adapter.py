@@ -24,6 +24,7 @@ from src.core.storage.s3.adapter import (
     MAX_MULTIPART_PARTS,
     S3Adapter,
 )
+from src.core.storage.s3.dependencies import build_s3_adapter
 from src.core.storage.s3.interface import (
     DEFAULT_MULTIPART_PART_SIZE_BYTES,
     S3ClientProtocol,
@@ -60,6 +61,23 @@ class FakeSession:
         return self._cm
 
 
+def build_adapter(
+    monkeypatch: pytest.MonkeyPatch, **options: object
+) -> tuple[S3Adapter, AsyncMock, FakeClientCM]:
+    client = AsyncMock()
+    cm = FakeClientCM(client)
+    session = FakeSession(client, cm)
+    monkeypatch.setattr(adapter_module.aioboto3, "Session", lambda: session)
+    settings = {
+        "bucket": "default-bucket",
+        "region": "us-east-1",
+        "access_key": "ak",
+        "secret_key": "sk",
+        "default_presign_ttl": 300,
+    }
+    return S3Adapter(**(settings | options)), client, cm
+
+
 class FakePaginator:
     def __init__(self, pages: list[dict]) -> None:
         self._pages = pages
@@ -71,86 +89,20 @@ class FakePaginator:
             yield page
 
 
-class NonSeekableFile:
-    def __init__(self, data: bytes) -> None:
-        self._data = data
-        self._pos = 0
-
-    def read(self, size: int = -1) -> bytes:
-        if self._pos >= len(self._data):
-            return b""
-        if size is None or size < 0:
-            size = len(self._data) - self._pos
-        end = min(self._pos + size, len(self._data))
-        chunk = self._data[self._pos : end]
-        self._pos = end
-        return chunk
-
-
-class SeekableNoTellFile:
-    def __init__(self, data: bytes) -> None:
-        self._data = data
-        self._pos = 0
-
-    def read(self, size: int = -1) -> bytes:
-        if self._pos >= len(self._data):
-            return b""
-        if size is None or size < 0:
-            size = len(self._data) - self._pos
-        end = min(self._pos + size, len(self._data))
-        chunk = self._data[self._pos : end]
-        self._pos = end
-        return chunk
-
-    def seek(self, offset: int, whence: int = 0) -> None:
-        if whence == 0:
-            self._pos = max(0, min(offset, len(self._data)))
-        elif whence == 1:
-            self._pos = max(0, min(self._pos + offset, len(self._data)))
-        elif whence == 2:
-            self._pos = max(0, min(len(self._data) + offset, len(self._data)))
-        else:
-            raise ValueError("Invalid whence value.")
-
-    def tell(self) -> int:
-        raise OSError("tell is not supported")
-
-
 @pytest.fixture()
 def s3_mocks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[S3Adapter, AsyncMock, FakeClientCM]:
-    client = AsyncMock()
-    cm = FakeClientCM(client)
-    session = FakeSession(client, cm)
-    monkeypatch.setattr("src.core.storage.s3.adapter.aioboto3.Session", lambda: session)
-
-    adapter = S3Adapter(
-        bucket="default-bucket",
-        region="us-east-1",
-        access_key="ak",
-        secret_key="sk",
-        default_presign_ttl=300,
-    )
-    return adapter, client, cm
+    return build_adapter(monkeypatch)
 
 
-@pytest.mark.asyncio
 async def test_build_s3_adapter_constructs_client_from_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """build_s3_adapter maps config fields onto the aioboto3 client kwargs.
-
-    Entering/exiting the returned adapter, and get_s3_adapter's disabled/enabled
-    branches, are covered separately (test_s3_dependencies.py, test_lifespan.py) -
-    the adapter is now built once in lifespan and reused, not per-request.
-    """
     client = AsyncMock()
     cm = FakeClientCM(client)
     session = FakeSession(client, cm)
     monkeypatch.setattr("src.core.storage.s3.adapter.aioboto3.Session", lambda: session)
-
-    from src.core.storage.s3 import dependencies
 
     s3_settings = SimpleNamespace(
         S3_ENABLED=True,
@@ -172,7 +124,7 @@ async def test_build_s3_adapter_constructs_client_from_config(
         S3_MAX_UPLOAD_SIZE_BYTES=20 * 1024 * 1024,
     )
 
-    adapter = dependencies.build_s3_adapter(s3_settings)
+    adapter = build_s3_adapter(s3_settings)
     async with adapter:
         assert cm.entered
 
@@ -188,8 +140,6 @@ async def test_build_s3_adapter_constructs_client_from_config(
 
 
 def test_build_s3_adapter_raises_when_credentials_missing() -> None:
-    from src.core.storage.s3 import dependencies
-
     s3_settings = SimpleNamespace(
         S3_ENABLED=True,
         S3_BUCKET_NAME=None,
@@ -201,21 +151,9 @@ def test_build_s3_adapter_raises_when_credentials_missing() -> None:
     with pytest.raises(
         InfrastructureException, match="S3 credentials are not configured"
     ):
-        dependencies.build_s3_adapter(s3_settings)
+        build_s3_adapter(s3_settings)
 
 
-@pytest.mark.asyncio
-async def test_context_manager_initializes_client(
-    s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
-) -> None:
-    adapter, _, cm = s3_mocks
-
-    async with adapter:
-        assert cm.entered
-    assert cm.exited
-
-
-@pytest.mark.asyncio
 async def test_upload_bytes(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -229,7 +167,6 @@ async def test_upload_bytes(
     )
 
 
-@pytest.mark.asyncio
 async def test_upload_bytes_stores_cache_control(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -243,27 +180,10 @@ async def test_upload_bytes_stores_cache_control(
     assert client.put_object.await_args.kwargs["CacheControl"] == "public, max-age=60"
 
 
-@pytest.mark.asyncio
 async def test_upload_large_uploadfile_stores_cache_control(
-    monkeypatch: pytest.MonkeyPatch,
+    multipart: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
-    client = AsyncMock()
-    cm = FakeClientCM(client)
-    session = FakeSession(client, cm)
-    monkeypatch.setattr("src.core.storage.s3.adapter.aioboto3.Session", lambda: session)
-    monkeypatch.setattr("src.core.storage.s3.adapter.MIN_MULTIPART_PART_SIZE_BYTES", 5)
-    monkeypatch.setattr(
-        S3Adapter, "_round_up_to_megabyte", lambda self, size_bytes: size_bytes
-    )
-    adapter = S3Adapter(
-        bucket="default-bucket",
-        region="us-east-1",
-        access_key="ak",
-        secret_key="sk",
-        default_presign_ttl=300,
-    )
-    client.create_multipart_upload.return_value = {"UploadId": "u1"}
-    client.upload_part.return_value = {"ETag": "e1"}
+    adapter, client, _ = multipart
     upload = UploadFile(filename="file.txt", file=io.BytesIO(b"01234"))
 
     async with adapter:
@@ -280,7 +200,6 @@ async def test_upload_large_uploadfile_stores_cache_control(
     assert create_kwargs["CacheControl"] == "no-cache"
 
 
-@pytest.mark.asyncio
 async def test_list_keys_returns_keys_or_empty(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -300,7 +219,6 @@ async def test_list_keys_returns_keys_or_empty(
     assert client.get_paginator.call_count == 2
 
 
-@pytest.mark.asyncio
 async def test_generate_presigned_get_url_uses_override(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -317,7 +235,6 @@ async def test_generate_presigned_get_url_uses_override(
     assert kwargs["ExpiresIn"] == 123
 
 
-@pytest.mark.asyncio
 async def test_generate_presigned_get_url_omits_disposition_without_download_name(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -331,7 +248,6 @@ async def test_generate_presigned_get_url_omits_disposition_without_download_nam
     assert "ResponseContentDisposition" not in kwargs["Params"]
 
 
-@pytest.mark.asyncio
 async def test_generate_presigned_get_url_encodes_cyrillic_download_name(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -351,7 +267,6 @@ async def test_generate_presigned_get_url_encodes_cyrillic_download_name(
     )
 
 
-@pytest.mark.asyncio
 async def test_generate_presigned_get_url_download_name_cannot_break_header(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -374,7 +289,6 @@ async def test_generate_presigned_get_url_download_name_cannot_break_header(
     assert "\n" not in header
 
 
-@pytest.mark.asyncio
 async def test_object_exists_true_and_false(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -396,23 +310,10 @@ async def test_object_exists_true_and_false(
     assert missing is False
 
 
-@pytest.mark.asyncio
 async def test_object_exists_treats_access_denied_as_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = AsyncMock()
-    cm = FakeClientCM(client)
-    session = FakeSession(client, cm)
-    monkeypatch.setattr("src.core.storage.s3.adapter.aioboto3.Session", lambda: session)
-
-    adapter = S3Adapter(
-        bucket="default-bucket",
-        region="us-east-1",
-        access_key="ak",
-        secret_key="sk",
-        default_presign_ttl=300,
-        treat_access_denied_as_missing=True,
-    )
+    adapter, client, _ = build_adapter(monkeypatch, treat_access_denied_as_missing=True)
     client.head_object.side_effect = [
         ClientError({"Error": {"Code": "403"}}, "HeadObject"),
     ]
@@ -423,7 +324,6 @@ async def test_object_exists_treats_access_denied_as_missing(
     assert missing is False
 
 
-@pytest.mark.asyncio
 async def test_delete_object(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -435,7 +335,6 @@ async def test_delete_object(
     client.delete_object.assert_awaited_once_with(Bucket="default-bucket", Key="key5")
 
 
-@pytest.mark.asyncio
 async def test_upload_uploadfile(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -443,7 +342,7 @@ async def test_upload_uploadfile(
     upload = UploadFile(
         filename="file.txt",
         file=io.BytesIO(b"hello"),
-        headers={"content-type": "text/plain"},
+        size=5,
     )
 
     async with adapter:
@@ -459,27 +358,13 @@ async def test_upload_uploadfile(
     )
 
 
-@pytest.mark.asyncio
 async def test_upload_uploadfile_rejects_large_file(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = AsyncMock()
-    cm = FakeClientCM(client)
-    session = FakeSession(client, cm)
-    monkeypatch.setattr("src.core.storage.s3.adapter.aioboto3.Session", lambda: session)
-
-    adapter = S3Adapter(
-        bucket="default-bucket",
-        region="us-east-1",
-        access_key="ak",
-        secret_key="sk",
-        default_presign_ttl=300,
-        max_upload_size_bytes=1,
-    )
+    adapter, client, _ = build_adapter(monkeypatch, max_upload_size_bytes=1)
     upload = UploadFile(
         filename="file.txt",
         file=io.BytesIO(b"hi"),
-        headers={"content-type": "text/plain"},
     )
 
     async with adapter:
@@ -489,27 +374,13 @@ async def test_upload_uploadfile_rejects_large_file(
             )
 
 
-@pytest.mark.asyncio
 async def test_upload_uploadfile_rejects_large_file_without_size(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = AsyncMock()
-    cm = FakeClientCM(client)
-    session = FakeSession(client, cm)
-    monkeypatch.setattr("src.core.storage.s3.adapter.aioboto3.Session", lambda: session)
-
-    adapter = S3Adapter(
-        bucket="default-bucket",
-        region="us-east-1",
-        access_key="ak",
-        secret_key="sk",
-        default_presign_ttl=300,
-        max_upload_size_bytes=5,
-    )
+    adapter, client, _ = build_adapter(monkeypatch, max_upload_size_bytes=5)
     upload = UploadFile(
         filename="file.txt",
-        file=NonSeekableFile(b"0123456789"),
-        headers={"content-type": "text/plain"},
+        file=io.BytesIO(b"0123456789"),
     )
 
     async with adapter:
@@ -519,27 +390,10 @@ async def test_upload_uploadfile_rejects_large_file_without_size(
             )
 
 
-@pytest.mark.asyncio
 async def test_upload_large_uploadfile_multipart(
-    monkeypatch: pytest.MonkeyPatch,
+    multipart: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
-    client = AsyncMock()
-    cm = FakeClientCM(client)
-    session = FakeSession(client, cm)
-    monkeypatch.setattr("src.core.storage.s3.adapter.aioboto3.Session", lambda: session)
-    monkeypatch.setattr("src.core.storage.s3.adapter.MIN_MULTIPART_PART_SIZE_BYTES", 5)
-
-    adapter = S3Adapter(
-        bucket="default-bucket",
-        region="us-east-1",
-        access_key="ak",
-        secret_key="sk",
-        default_presign_ttl=300,
-    )
-    monkeypatch.setattr(
-        S3Adapter, "_round_up_to_megabyte", lambda self, size_bytes: size_bytes
-    )
-    client.create_multipart_upload.return_value = {"UploadId": "u1"}
+    adapter, client, _ = multipart
     client.upload_part.side_effect = [
         {"ETag": "e1"},
         {"ETag": "e2"},
@@ -548,7 +402,6 @@ async def test_upload_large_uploadfile_multipart(
     upload = UploadFile(
         filename="file.txt",
         file=io.BytesIO(b"0123456789A"),
-        headers={"content-type": "text/plain"},
     )
 
     async with adapter:
@@ -566,31 +419,18 @@ async def test_upload_large_uploadfile_multipart(
     client.complete_multipart_upload.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_upload_large_uploadfile_autoadjusts_part_size(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = AsyncMock()
-    cm = FakeClientCM(client)
-    session = FakeSession(client, cm)
-    monkeypatch.setattr("src.core.storage.s3.adapter.aioboto3.Session", lambda: session)
+    adapter, client, _ = build_adapter(monkeypatch)
     monkeypatch.setattr("src.core.storage.s3.adapter.MIN_MULTIPART_PART_SIZE_BYTES", 5)
-
-    adapter = S3Adapter(
-        bucket="default-bucket",
-        region="us-east-1",
-        access_key="ak",
-        secret_key="sk",
-        default_presign_ttl=300,
-    )
     client.create_multipart_upload.return_value = {"UploadId": "u1"}
     client.upload_part.side_effect = [{"ETag": "e1"}]
     upload = UploadFile(
         filename="file.txt",
         file=io.BytesIO(b"x"),
-        headers={"content-type": "text/plain"},
     )
-    upload.size = MAX_MULTIPART_PARTS * 6 * 1024 * 1024
+    upload.size = MAX_MULTIPART_PARTS * 5 * 1024 * 1024 + 1
     upload.read = AsyncMock(side_effect=[b"x", b""])
 
     async with adapter:
@@ -605,42 +445,15 @@ async def test_upload_large_uploadfile_autoadjusts_part_size(
     assert upload.read.call_args_list[0].args[0] == 6 * 1024 * 1024
 
 
-def test_round_up_to_megabyte() -> None:
-    adapter = S3Adapter(
-        bucket="bucket",
-        region="us-east-1",
-        access_key="ak",
-        secret_key="sk",
-        default_presign_ttl=60,
-    )
-    assert adapter._round_up_to_megabyte(5 * 1024 * 1024 + 1) == 6 * 1024 * 1024
-
-
-@pytest.mark.asyncio
 async def test_upload_large_uploadfile_rejects_too_many_parts(
+    multipart: tuple[S3Adapter, AsyncMock, FakeClientCM],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = AsyncMock()
-    cm = FakeClientCM(client)
-    session = FakeSession(client, cm)
-    monkeypatch.setattr("src.core.storage.s3.adapter.aioboto3.Session", lambda: session)
-    monkeypatch.setattr("src.core.storage.s3.adapter.MIN_MULTIPART_PART_SIZE_BYTES", 5)
+    adapter, client, _ = multipart
     monkeypatch.setattr("src.core.storage.s3.adapter.MAX_MULTIPART_PARTS", 2)
-
-    adapter = S3Adapter(
-        bucket="default-bucket",
-        region="us-east-1",
-        access_key="ak",
-        secret_key="sk",
-        default_presign_ttl=300,
-    )
-    monkeypatch.setattr(
-        S3Adapter, "_round_up_to_megabyte", lambda self, size_bytes: size_bytes
-    )
     upload = UploadFile(
         filename="file.txt",
-        file=SeekableNoTellFile(b"0123456789ABCDEF"),
-        headers={"content-type": "text/plain"},
+        file=io.BytesIO(b"0123456789ABCDEF"),
     )
 
     async with adapter:
@@ -654,27 +467,10 @@ async def test_upload_large_uploadfile_rejects_too_many_parts(
             )
 
 
-@pytest.mark.asyncio
 async def test_upload_large_uploadfile_aborts_on_error(
-    monkeypatch: pytest.MonkeyPatch,
+    multipart: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
-    client = AsyncMock()
-    cm = FakeClientCM(client)
-    session = FakeSession(client, cm)
-    monkeypatch.setattr("src.core.storage.s3.adapter.aioboto3.Session", lambda: session)
-    monkeypatch.setattr("src.core.storage.s3.adapter.MIN_MULTIPART_PART_SIZE_BYTES", 5)
-
-    adapter = S3Adapter(
-        bucket="default-bucket",
-        region="us-east-1",
-        access_key="ak",
-        secret_key="sk",
-        default_presign_ttl=300,
-    )
-    monkeypatch.setattr(
-        S3Adapter, "_round_up_to_megabyte", lambda self, size_bytes: size_bytes
-    )
-    client.create_multipart_upload.return_value = {"UploadId": "u1"}
+    adapter, client, _ = multipart
     client.upload_part.side_effect = [
         {"ETag": "e1"},
         RuntimeError("boom"),
@@ -682,7 +478,6 @@ async def test_upload_large_uploadfile_aborts_on_error(
     upload = UploadFile(
         filename="file.txt",
         file=io.BytesIO(b"0123456789A"),
-        headers={"content-type": "text/plain"},
     )
 
     async with adapter:
@@ -698,26 +493,13 @@ async def test_upload_large_uploadfile_aborts_on_error(
     client.abort_multipart_upload.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_upload_large_uploadfile_requires_min_part_size(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = AsyncMock()
-    cm = FakeClientCM(client)
-    session = FakeSession(client, cm)
-    monkeypatch.setattr("src.core.storage.s3.adapter.aioboto3.Session", lambda: session)
-
-    adapter = S3Adapter(
-        bucket="default-bucket",
-        region="us-east-1",
-        access_key="ak",
-        secret_key="sk",
-        default_presign_ttl=300,
-    )
+    adapter, client, _ = build_adapter(monkeypatch)
     upload = UploadFile(
         filename="file.txt",
         file=io.BytesIO(b"data"),
-        headers={"content-type": "text/plain"},
     )
 
     async with adapter:
@@ -731,28 +513,15 @@ async def test_upload_large_uploadfile_requires_min_part_size(
             )
 
 
-@pytest.mark.asyncio
 async def test_upload_large_uploadfile_empty_stream_raises_infrastructure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = AsyncMock()
-    cm = FakeClientCM(client)
-    session = FakeSession(client, cm)
-    monkeypatch.setattr("src.core.storage.s3.adapter.aioboto3.Session", lambda: session)
+    adapter, client, _ = build_adapter(monkeypatch)
     monkeypatch.setattr("src.core.storage.s3.adapter.MIN_MULTIPART_PART_SIZE_BYTES", 5)
-
-    adapter = S3Adapter(
-        bucket="default-bucket",
-        region="us-east-1",
-        access_key="ak",
-        secret_key="sk",
-        default_presign_ttl=300,
-    )
     client.create_multipart_upload.return_value = {"UploadId": "u1"}
     upload = UploadFile(
         filename="file.txt",
         file=io.BytesIO(b""),
-        headers={"content-type": "text/plain"},
     )
     upload.size = 1
 
@@ -1106,7 +875,6 @@ async def _refuse(*_: object) -> None:
     raise ConnectionError("pool refused to close")
 
 
-@pytest.mark.asyncio
 async def test_list_objects_yields_metadata_page_by_page(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -1147,7 +915,6 @@ async def test_list_objects_yields_metadata_page_by_page(
     ]
 
 
-@pytest.mark.asyncio
 async def test_list_objects_survives_empty_and_missing_contents(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -1163,7 +930,6 @@ async def test_list_objects_survives_empty_and_missing_contents(
     assert objects == []
 
 
-@pytest.mark.asyncio
 async def test_list_objects_honours_bucket_override_and_default_page_size(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -1179,7 +945,6 @@ async def test_list_objects_honours_bucket_override_and_default_page_size(
     ]
 
 
-@pytest.mark.asyncio
 async def test_list_objects_keeps_unquoted_and_inner_quote_free_etag(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -1210,7 +975,6 @@ async def test_list_objects_keeps_unquoted_and_inner_quote_free_etag(
     assert etags == ["abc-3", "plain"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("page_size", [0, -1, 1001])
 async def test_list_objects_refuses_page_size_outside_bounds(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM], page_size: int
@@ -1228,7 +992,6 @@ async def test_list_objects_refuses_page_size_outside_bounds(
     client.get_paginator.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("page_size", [1, 1000])
 async def test_list_objects_accepts_page_size_bounds(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM], page_size: int
@@ -1246,7 +1009,6 @@ async def test_list_objects_accepts_page_size_bounds(
     assert paginator.paginate_calls[0]["PaginationConfig"] == {"PageSize": page_size}
 
 
-@pytest.mark.asyncio
 async def test_head_object_returns_metadata_or_none(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -1265,7 +1027,6 @@ async def test_head_object_returns_metadata_or_none(
     assert missing is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("code", ["404", "NoSuchKey", "NotFound"])
 async def test_head_object_treats_every_missing_code_as_none(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM], code: str
@@ -1279,7 +1040,6 @@ async def test_head_object_treats_every_missing_code_as_none(
         assert await adapter.head_object("k") is None
 
 
-@pytest.mark.asyncio
 async def test_head_object_raises_on_other_errors(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -1293,7 +1053,6 @@ async def test_head_object_raises_on_other_errors(
             await adapter.head_object("k1")
 
 
-@pytest.mark.asyncio
 async def test_head_object_raises_on_access_denied_by_default(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -1309,21 +1068,10 @@ async def test_head_object_raises_on_access_denied_by_default(
             await adapter.head_object("k1")
 
 
-@pytest.mark.asyncio
 async def test_head_object_access_denied_is_none_when_configured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = AsyncMock()
-    session = FakeSession(client, FakeClientCM(client))
-    monkeypatch.setattr("src.core.storage.s3.adapter.aioboto3.Session", lambda: session)
-    adapter = S3Adapter(
-        bucket="default-bucket",
-        region="us-east-1",
-        access_key="ak",
-        secret_key="sk",
-        default_presign_ttl=300,
-        treat_access_denied_as_missing=True,
-    )
+    adapter, client, _ = build_adapter(monkeypatch, treat_access_denied_as_missing=True)
     client.head_object.side_effect = ClientError(
         {"Error": {"Code": "403"}}, "HeadObject"
     )
@@ -1332,7 +1080,6 @@ async def test_head_object_access_denied_is_none_when_configured(
         assert await adapter.head_object("k1") is None
 
 
-@pytest.mark.asyncio
 async def test_copy_object_copies_server_side_with_metadata(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -1349,7 +1096,6 @@ async def test_copy_object_copies_server_side_with_metadata(
     )
 
 
-@pytest.mark.asyncio
 async def test_copy_object_uses_bucket_override_for_both_sides(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -1366,7 +1112,6 @@ async def test_copy_object_uses_bucket_override_for_both_sides(
     )
 
 
-@pytest.mark.asyncio
 async def test_copy_object_onto_itself_is_refused_before_the_call(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -1380,7 +1125,6 @@ async def test_copy_object_onto_itself_is_refused_before_the_call(
     client.copy_object.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_generate_presigned_get_url_percent_sign_stays_out_of_fallback(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:

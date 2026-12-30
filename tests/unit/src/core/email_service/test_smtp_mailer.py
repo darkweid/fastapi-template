@@ -42,7 +42,6 @@ def sent_message(send_mock: AsyncMock) -> EmailMessage:
     return send_mock.await_args.args[0]
 
 
-@pytest.mark.asyncio
 async def test_send_template_renders_body_and_headers(send_mock: AsyncMock) -> None:
     mailer = SmtpMailer(build_config())
 
@@ -62,7 +61,6 @@ async def test_send_template_renders_body_and_headers(send_mock: AsyncMock) -> N
     assert "Notification" in message.get_content()
 
 
-@pytest.mark.asyncio
 async def test_send_template_accepts_pydantic_body(send_mock: AsyncMock) -> None:
     mailer = SmtpMailer(build_config())
 
@@ -118,7 +116,6 @@ async def test_send_template_supplies_the_year_and_the_logo(
     assert f'src="{logo_url}"' in body
 
 
-@pytest.mark.asyncio
 async def test_send_template_honours_plain_subtype(send_mock: AsyncMock) -> None:
     mailer = SmtpMailer(build_config())
 
@@ -133,7 +130,6 @@ async def test_send_template_honours_plain_subtype(send_mock: AsyncMock) -> None
     assert sent_message(send_mock).get_content_type() == "text/plain"
 
 
-@pytest.mark.asyncio
 async def test_send_with_attachments_encodes_every_file(
     send_mock: AsyncMock, tmp_path: Path
 ) -> None:
@@ -157,7 +153,6 @@ async def test_send_with_attachments_encodes_every_file(
     assert attachments[1].get_payload(decode=True) == b"\x89PNG\r\n"
 
 
-@pytest.mark.asyncio
 async def test_send_with_attachment_bytes_encodes_every_attachment(
     send_mock: AsyncMock,
 ) -> None:
@@ -180,7 +175,6 @@ async def test_send_with_attachment_bytes_encodes_every_attachment(
     assert attachments[1].get_payload(decode=True) == b"\x89PNG\r\n"
 
 
-@pytest.mark.asyncio
 async def test_send_passes_transport_settings(send_mock: AsyncMock) -> None:
     mailer = SmtpMailer(build_config(EMAIL_USE_TLS=True, EMAIL_STARTTLS=False))
 
@@ -201,7 +195,6 @@ async def test_send_passes_transport_settings(send_mock: AsyncMock) -> None:
     assert kwargs["password"] == "secret"
 
 
-@pytest.mark.asyncio
 async def test_send_skips_authentication_without_password(
     send_mock: AsyncMock,
 ) -> None:

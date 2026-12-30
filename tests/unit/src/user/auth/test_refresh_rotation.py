@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 import json
 from typing import Any
 from unittest.mock import AsyncMock
@@ -51,14 +51,7 @@ def _patch_config(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config.jwt, "ALGORITHM", "HS256")
 
 
-@pytest.mark.asyncio
 async def test_rotate_session_tokens_success(fake_redis: InMemoryRedis) -> None:
-    """
-    Given: old refresh key exists for an active refresh payload.
-    When: refresh token rotation is executed.
-    Then: a new token is issued, the session refresh key points to the new jti,
-    and the used marker is created.
-    """
     payload = _base_payload()
     await fake_redis.set(
         AUTH_KEYS.refresh(str(payload["sub"]), str(payload["session_id"])),
@@ -82,7 +75,6 @@ async def test_rotate_session_tokens_success(fake_redis: InMemoryRedis) -> None:
     assert await fake_redis.get(old_refresh_key) == decoded["jti"]
 
 
-@pytest.mark.asyncio
 async def test_rotation_stamps_the_instant_and_the_new_pair_on_the_used_marker(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -128,14 +120,13 @@ async def _rotate_once(
     return payload, rotated
 
 
-@pytest.mark.asyncio
 async def test_a_replay_inside_the_grace_window_gets_the_same_pair(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A mobile client whose refresh response was lost retries with the token it
     still holds; a 401 there signs it out for a network blip, and a new pair
     would leave the first one live beside it."""
-    rotated_at = datetime.fromtimestamp(FROZEN_NOW, tz=timezone.utc)
+    rotated_at = datetime.fromtimestamp(FROZEN_NOW, tz=UTC)
     monkeypatch.setattr(tokens, "get_utc_now", ProvideValue(rotated_at))
     payload, rotated = await _rotate_once(fake_redis, monkeypatch, grace=30)
     # The replay is signed from the marker, never from the clock of the retry.
@@ -162,7 +153,6 @@ async def test_a_replay_inside_the_grace_window_gets_the_same_pair(
     invalidate_mock.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_a_replay_after_the_pair_rotated_on_is_reuse(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -183,7 +173,6 @@ async def test_a_replay_after_the_pair_rotated_on_is_reuse(
     )
 
 
-@pytest.mark.asyncio
 async def test_a_replay_after_a_wipe_does_not_bring_the_session_back(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -198,7 +187,6 @@ async def test_a_replay_after_a_wipe_does_not_bring_the_session_back(
     assert await fake_redis.exists(AUTH_KEYS.refresh("user-id", "old-session")) == 0
 
 
-@pytest.mark.asyncio
 async def test_a_replay_after_the_grace_window_ends_only_its_session(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -218,7 +206,6 @@ async def test_a_replay_after_the_grace_window_ends_only_its_session(
     )
 
 
-@pytest.mark.asyncio
 async def test_a_replay_does_not_extend_the_grace_window(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -236,7 +223,6 @@ async def test_a_replay_does_not_extend_the_grace_window(
         await rotate_session_tokens(payload, fake_redis, realm=USER_AUTH_REALM)
 
 
-@pytest.mark.asyncio
 async def test_a_replay_after_a_logout_is_refused_without_calling_it_reuse(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -261,7 +247,6 @@ async def test_a_replay_after_a_logout_is_refused_without_calling_it_reuse(
     assert await fake_redis.exists(AUTH_KEYS.access("user-id", "old-session")) == 0
 
 
-@pytest.mark.asyncio
 async def test_zero_grace_disables_the_window(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -277,7 +262,6 @@ async def test_zero_grace_disables_the_window(
     )
 
 
-@pytest.mark.asyncio
 async def test_a_marker_without_a_readable_pair_is_reuse(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -305,7 +289,6 @@ async def test_a_marker_without_a_readable_pair_is_reuse(
     )
 
 
-@pytest.mark.asyncio
 async def test_a_token_a_live_session_no_longer_holds_is_reuse(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -343,7 +326,6 @@ async def _assert_dead(token: str, fake_redis: InMemoryRedis) -> None:
         await verify_jti(token, fake_redis, realm=USER_AUTH_REALM)
 
 
-@pytest.mark.asyncio
 async def test_a_wipe_right_after_rotation_kills_the_new_pair(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -358,7 +340,6 @@ async def test_a_wipe_right_after_rotation_kills_the_new_pair(
     await _assert_dead(rotated.refresh_token, fake_redis)
 
 
-@pytest.mark.asyncio
 async def test_rotation_after_a_wipe_is_refused_and_registers_nothing(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -373,7 +354,6 @@ async def test_rotation_after_a_wipe_is_refused_and_registers_nothing(
     assert await fake_redis.zrange(AUTH_KEYS.sessions("user-id"), 0, -1) == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("rotation_first", [True, False])
 async def test_a_wipe_racing_a_rotation_leaves_no_live_session(
     fake_redis: InMemoryRedis, rotation_first: bool
@@ -397,7 +377,6 @@ async def test_a_wipe_racing_a_rotation_leaves_no_live_session(
     assert await fake_redis.exists(AUTH_KEYS.access("user-id", "session-1")) == 0
 
 
-@pytest.mark.asyncio
 async def test_a_reuse_names_the_session_it_ended_only_once(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -417,7 +396,6 @@ async def test_a_reuse_names_the_session_it_ended_only_once(
     assert not isinstance(again.value, RefreshTokenReuseError)
 
 
-@pytest.mark.asyncio
 async def test_a_token_of_an_ended_session_is_not_a_reuse(
     fake_redis: InMemoryRedis,
 ) -> None:

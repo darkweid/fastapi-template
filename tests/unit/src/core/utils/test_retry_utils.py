@@ -49,7 +49,6 @@ def test_with_retries_sync_success(monkeypatch: pytest.MonkeyPatch) -> None:
     assert sleep_mock.call_count == 2
 
 
-@pytest.mark.asyncio
 async def test_with_retries_async_success(monkeypatch: pytest.MonkeyPatch) -> None:
     sleep_mock = AsyncMock()
     monkeypatch.setattr("src.core.utils.retry.asyncio.sleep", sleep_mock)
@@ -64,7 +63,6 @@ async def test_with_retries_async_success(monkeypatch: pytest.MonkeyPatch) -> No
     sleep_mock.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_with_retries_async_raises_after_max(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -136,7 +134,6 @@ async def test_a_cancelled_call_is_not_repeated() -> None:
 
 @pytest.mark.parametrize("max_attempts", [0, -1])
 def test_a_function_that_would_never_run_is_refused(max_attempts: int) -> None:
-    """It used to return None without a call."""
     with pytest.raises(ValueError, match="max_attempts"):
         with_retries(ValueError, max_attempts=max_attempts)
 

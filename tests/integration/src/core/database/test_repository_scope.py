@@ -1,8 +1,6 @@
-"""Repository rules that need tables the application does not have: a tenant scope,
-a collection loaded by a join, a foreign key that refuses a delete.
-
-The tables live in the transaction of each test and go away with it.
-"""
+"""Rules that need tables the application does not have: a tenant scope, a collection
+loaded by a join, a foreign key that refuses a delete. The tables live in the
+transaction of each test."""
 
 from collections.abc import AsyncGenerator
 import json
@@ -19,7 +17,7 @@ from src.core.database.base import Base
 from src.core.database.filters import FilterCondition
 from src.core.database.mixins import IntegerIDMixin, SoftDeleteMixin
 from src.core.database.repositories import BaseRepository, SoftDeleteRepository
-from src.core.middleware import handle_postgresql_error
+from src.core.middleware import integrity_error_response
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -151,13 +149,12 @@ async def test_deleting_a_parent_still_in_use_is_a_conflict(
     with pytest.raises(IntegrityError) as caught:
         await session.flush()
 
-    handled = handle_postgresql_error(caught.value)
-    assert handled.response.status_code == 409
-    assert json.loads(handled.response.body) == {
+    handled = integrity_error_response(caught.value)
+    assert handled.status_code == 409
+    assert json.loads(handled.body) == {
         "code": "in_use",
         "message": "Resource is still in use.",
     }
-    assert not handled.send_to_sentry
 
 
 async def test_a_missing_parent_is_a_bad_reference(session: AsyncSession) -> None:
@@ -166,6 +163,6 @@ async def test_a_missing_parent_is_a_bad_reference(session: AsyncSession) -> Non
     with pytest.raises(IntegrityError) as caught:
         await session.flush()
 
-    handled = handle_postgresql_error(caught.value)
-    assert handled.response.status_code == 400
-    assert json.loads(handled.response.body)["code"] == "invalid_reference"
+    handled = integrity_error_response(caught.value)
+    assert handled.status_code == 400
+    assert json.loads(handled.body)["code"] == "invalid_reference"

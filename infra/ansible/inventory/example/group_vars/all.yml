@@ -1,5 +1,5 @@
 ---
-# Every play after bootstrap connects as ops on the port sshd ends up on.
+# Every play after bootstrap connects with these.
 ansible_user: ops
 ansible_port: "{{ sshd_port }}"
 

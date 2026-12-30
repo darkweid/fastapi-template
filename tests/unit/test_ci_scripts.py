@@ -151,8 +151,8 @@ def _jobs_of(run_id: int, attempt: int = 1) -> str:
 def test_a_docs_commit_does_not_hide_code_whose_run_was_cancelled(
     runner: Runner,
 ) -> None:
-    """Compared with the commit before it, the second push is documentation only:
-    CI went green and the cancelled code was never built or deployed."""
+    """Compared with the commit before it, the second push is documentation only, and the
+    cancelled code would never be built."""
     built = runner.commit("src/one.py")
     cancelled = runner.commit("src/two.py")
     head = runner.commit("docs/guide.md")
@@ -257,7 +257,7 @@ def test_a_run_that_skipped_the_build_deploys_nothing(runner: Runner) -> None:
 
 
 def test_an_older_run_does_not_deploy_over_a_later_build(runner: Runner) -> None:
-    """Re-running last week's CI used to put last week's code on the server. A
+    """Re-running last week's CI must not put last week's code on the server. A
     documentation-only run in between must not end the search."""
     answers = {
         _jobs_of(10, 2): [_jobs("success")],

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Makes a GitHub-hosted runner look like a fresh server: no swap, sshd on 22, keys for
-# ops and deploy, its own host keys trusted, and an authorized_keys of its own so
-# the bootstrap user's lock is observable.
+# Makes a GitHub-hosted runner look like a fresh server. The bootstrap user gets an
+# authorized_keys of its own, so its lock can be observed.
 set -euo pipefail
 
 if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
@@ -21,8 +20,7 @@ if ! dpkg -s openssh-server >/dev/null 2>&1; then
     sudo apt-get update -q
     sudo apt-get install -yq openssh-server
 fi
-# A cloud image's sshd: socket-activated, as on stock 24.04, with the port named
-# in sshd_config, as some providers ship it.
+# A cloud image's sshd: socket-activated, with the port named in sshd_config.
 sudo systemctl disable --now ssh.service
 sudo systemctl enable --now ssh.socket
 sudo sed -i '/^Port /d' /etc/ssh/sshd_config
@@ -37,8 +35,8 @@ done
 mkdir -p "$HOME/.ssh"
 chmod 700 "$HOME/.ssh"
 cat "$keys/ops.pub" >> "$HOME/.ssh/authorized_keys"
-# Trusted on 22 only, as after an operator's first manual login: the run itself
-# must trust the keys on every port it moves sshd to.
+# On 22 only, as after a first manual login: the run itself trusts the keys on every port it
+# moves sshd to.
 for host_key in /etc/ssh/ssh_host_*_key.pub; do
     read -r key_type key_body _ < "$host_key"
     printf '127.0.0.1 %s %s\n' "$key_type" "$key_body" >> "$HOME/.ssh/known_hosts"

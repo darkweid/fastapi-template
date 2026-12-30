@@ -11,14 +11,11 @@ from src.core.request_ip import parse_ip
 
 TrustedNetwork = IPv4Network | IPv6Network
 
-# Schemes a forwarding proxy may legitimately report. Anything else would end up
-# in scope["scheme"] and from there in redirect Location headers.
+# Anything else would end up in the Location header of a redirect.
 ALLOWED_FORWARDED_SCHEMES = frozenset({"http", "https", "ws", "wss"})
 
-# The widest range a proxy list may name. `0.0.0.0/0` or `::/0` trusts every
-# hop just as "*" does, and a /1 or a /4 is the same hole with a smaller sign
-# on it; no real proxy fleet, CDN edge list included, needs more than a /8 of
-# IPv4 or a /32 of IPv6 in one entry.
+# A wider range trusts nearly every hop, as "*" does; no real proxy fleet needs
+# more in one entry.
 MIN_TRUSTED_IPV4_PREFIX = 8
 MIN_TRUSTED_IPV6_PREFIX = 32
 
@@ -51,11 +48,8 @@ def _can_match_a_hop(value: str) -> bool:
 
 
 def unmatchable_trusted_hosts(values: Sequence[str]) -> list[int]:
-    """
-    Positions, from 1, of the entries no hop can equal: a name, a typo, or an
-    IPv4-mapped IPv6 range, since a mapped peer is compared as the IPv4 address
-    it is.
-    """
+    """Positions, from 1, of the entries no hop can equal: a name, a typo, or an
+    IPv4-mapped IPv6 range, since a mapped peer is compared as IPv4."""
     return [
         position
         for position, value in enumerate(values, start=1)
@@ -66,16 +60,11 @@ def unmatchable_trusted_hosts(values: Sequence[str]) -> list[int]:
 def _normalize_trusted_hosts(
     values: Sequence[str],
 ) -> tuple[list[TrustedNetwork], set[str]]:
-    """
-    Split the configured entries into networks and non-address literals.
+    """Split the configured entries into networks and non-address literals.
 
-    There is deliberately no wildcard: trusting every hop leaves no honest end
-    of the forwarded chain to start from, so the caller would be free to pick
-    their own address. `AppConfig` rejects "*" outright, and anything that
-    reaches here and is not an address ends up as a literal that no real hop
-    can match - fail-closed either way. A network wider than the prefix floor
-    is the same wildcard spelled as a range, so it raises here as well as in
-    `AppConfig`.
+    No wildcard, spelled "*" or as a too wide range: trusting every hop leaves no
+    honest end of the chain, so a caller could pick their own address. "*" ends up
+    as a literal no hop can match.
     """
     if too_wide := too_wide_trusted_networks(values):
         raise ValueError(
@@ -98,26 +87,11 @@ def _normalize_trusted_hosts(
     return networks, literals
 
 
-def _is_trusted_host(
-    client_host: str,
-    networks: Sequence[TrustedNetwork],
-    literals: set[str],
-) -> bool:
-    if client_host in literals:
-        return True
-    address = parse_ip(client_host)
-    return address is not None and any(address in network for network in networks)
-
-
 def parse_forwarded_hop(value: str) -> str | None:
-    """
-    Turn one forwarded-chain entry into a normalized IP address.
+    """One forwarded-chain entry as a normalized IP address, or None.
 
-    Proxies write hops in several shapes - a bare address, `address:port`, and
-    IPv6 either bare or bracketed with an optional port. All of them have to
-    collapse onto the same string, or the same client lands in two different
-    rate-limit buckets depending on which proxy wrote the entry. Returns None
-    for anything that is not an address, `unknown` and obfuscated ids included.
+    A bare address, `address:port` and a bracketed IPv6 must collapse onto one
+    string, or one client gets several rate-limit buckets.
     """
     host = value.strip()
     if not host:
@@ -129,8 +103,8 @@ def parse_forwarded_hop(value: str) -> str | None:
             return None
         host = host[1:closing]
     elif host.count(":") == 1:
-        # A bare IPv6 address always carries more than one colon, so a single
-        # one can only be the port separator of an IPv4 entry.
+        # A bare IPv6 address has more than one colon, so a single one is a port
+        # separator.
         host = host.split(":", 1)[0]
 
     address = parse_ip(host)
@@ -140,14 +114,8 @@ def parse_forwarded_hop(value: str) -> str | None:
 def _get_header_value(
     headers: Sequence[tuple[bytes, bytes]], name: bytes
 ) -> str | None:
-    """
-    Join every occurrence of a header in the order it was received.
-
-    HTTP allows one header to arrive as several field lines, and some proxies
-    (HAProxy's `option forwardfor`, a few ingress controllers) append their hop
-    as a new line instead of extending the existing one. Reading only the first
-    line would hand us a chain the client wrote in full.
-    """
+    """Every occurrence of a header, joined in the order received: some proxies append
+    their hop as a new line, so the first line alone may be all the client's."""
     values = [value.decode("latin-1") for key, value in headers if key == name]
     if not values:
         return None
@@ -155,13 +123,8 @@ def _get_header_value(
 
 
 class TrustedProxyHeadersMiddleware:
-    """
-    Single source of truth for what the client address and scheme really are.
-
-    Everything downstream — the rate limiter above all — reads `scope["client"]`
-    and trusts it, so the forwarded chain is resolved exactly once, here, and
-    only for a request that arrived from a proxy listed in `TRUST_PROXY_HOSTS`.
-    """
+    """The only code that trusts `X-Forwarded-*`, and only from a proxy in
+    `TRUST_PROXY_HOSTS`: everything downstream reads `scope["client"]`."""
 
     def __init__(self, app: ASGIApp, trusted_hosts: list[str]) -> None:
         self.app = app
@@ -193,30 +156,26 @@ class TrustedProxyHeadersMiddleware:
             if forwarded_for:
                 resolved = self._resolve_client_host(forwarded_for)
                 if resolved:
-                    # Port 0: the peer port belongs to the proxy connection and
-                    # pairing it with the client address would invent an
-                    # endpoint that never existed.
+                    # The peer port belongs to the proxy connection.
                     scope["client"] = (resolved, 0)
 
         await self.app(scope, receive, send)
 
     def _is_trusted(self, host: str) -> bool:
-        return _is_trusted_host(
-            host,
-            networks=self._trusted_networks,
-            literals=self._trusted_literals,
+        if host in self._trusted_literals:
+            return True
+        address = parse_ip(host)
+        return address is not None and any(
+            address in network for network in self._trusted_networks
         )
 
     def _resolve_client_host(self, forwarded_for: str) -> str | None:
-        """
-        Walk the forwarded chain right to left, dropping trusted hops.
+        """Walk the forwarded chain right to left, dropping trusted hops.
 
-        The rightmost entry is the one our own proxy appended, so it is the only
-        end of the chain a client cannot write. Anything left of the first
-        untrusted hop is attacker-controlled and is never parsed, so garbage the
-        client prepends cannot void the chain. Returns None when a hop the walk
-        does reach is unparseable or the chain is empty, which leaves the direct
-        peer in place - a shared bucket is a safe failure, a forged one is not.
+        Only the right end is written by our own proxy, so what lies left of the
+        first untrusted hop is never parsed. None when a hop the walk does reach is
+        unparseable, which leaves the direct peer in place: a shared bucket is safe,
+        a forged one is not.
         """
         raw_hops = [hop for hop in forwarded_for.split(",") if hop.strip()]
         leftmost: str | None = None

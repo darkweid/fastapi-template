@@ -74,10 +74,8 @@ def test_docs_are_open_in_debug(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_docs_reject_a_malformed_authorization_header(client: TestClient) -> None:
-    """
-    HTTPBasic rejects an undecodable header itself, before our own check runs -
-    so the challenge has to be declared there too, or the browser gets no realm.
-    """
+    """HTTPBasic rejects such a header before our own check runs, so the realm is
+    declared there too."""
     response = client.get(
         "/openapi.json",
         headers={"Authorization": "Basic !!!not-base64!!!"},
@@ -98,10 +96,8 @@ def test_docs_are_not_published_without_a_username(
 
 
 def test_blank_credentials_never_authenticate(monkeypatch: pytest.MonkeyPatch) -> None:
-    """
-    The routes are only mounted with both values set. If a reload ever emptied
-    them underneath a running app, `Basic Og==` must still not get in.
-    """
+    """If a reload emptied the credentials under a running app, `Basic Og==` must still
+    not get in."""
     client = TestClient(get_application())
     monkeypatch.setattr(config.app, "DOCS_USERNAME", "")
     monkeypatch.setattr(config.app, "DOCS_PASSWORD", "")

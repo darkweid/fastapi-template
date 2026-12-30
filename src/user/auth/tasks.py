@@ -51,11 +51,9 @@ logger = get_logger(__name__)
 async def _still_needed(
     session: AsyncSession, email: str, purpose: str, requested_at: str | None
 ) -> bool:
-    """Whether a mail queued up to 90 minutes ago still has a use.
-
-    A blocked or deleted account gets no link, a verified one no verification,
-    and a password set after the reset was asked for ends the need for it.
-    """
+    """Whether a mail queued up to 90 minutes ago still has a use: not for a blocked,
+    deleted or already verified account, nor for a reset once the password was set
+    after the request."""
     async with ApplicationUnitOfWork(session) as uow:
         user = await uow.users.get_single(uow.session, email=email)
         if user is None or account_blocked(user):
@@ -95,17 +93,13 @@ async def _deliver_tokenized_email(
 ) -> None:
     """Issue a one-time token, send its link by email, clean up on failure.
 
-    A failed run takes back only what it holds itself: the throttle slot is
-    free again by the time the retry runs, so the address may have a newer send
-    with a slot and a challenge of its own. A retry that finds a challenge live
-    sends nothing: the newer link reaches the same mailbox. It may also be the
-    failed run's own, left behind by an unreachable Redis, hence the warning.
-    Every mail counts against the address as it goes out, or the next request
-    would retire its link at once.
+    A failed run takes back only what it holds itself: the address may have a newer
+    send with a slot and a challenge of its own. A retry that finds a challenge live
+    sends nothing: it is a newer link, or the failed run's own left by an
+    unreachable Redis, hence the warning. Every mail counts against the address as
+    it goes out, or the next request would retire its link at once.
 
-    The `link` field on `template_body` is a placeholder: it is only known
-    once the token is turned into a public URL here, so callers pass the rest
-    of the template already filled in and this replaces just that field.
+    The `link` of `template_body` is a placeholder filled in here.
     """
     email_service = EmailService(get_mailer())
     slot = (

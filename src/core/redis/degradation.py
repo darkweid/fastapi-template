@@ -14,26 +14,19 @@ def _monotonic_ms() -> int:
 
 
 def name_redis_problem(error: Exception) -> str:
-    """A full pool needs more connections or fewer callers, not a look at Redis, so
-    it is an issue of its own with its own cooldown."""
+    """A full pool needs more connections or fewer callers, so it is an issue of its own
+    with its own cooldown."""
     if isinstance(error, MaxConnectionsError):
         return "Redis connection pool is full"
     return "Redis is degraded"
 
 
 class RedisDegradationReporter:
-    """
-    Report Redis degradation to Sentry with a cooldown and a paired recovery notice.
-
-    Degraded infrastructure that does not raise is the one case where a manual
-    capture_message is allowed; the cooldown keeps a flapping Redis from
-    flooding Sentry, and the recovery message closes the incident with its
-    duration.
+    """Report Redis degradation to Sentry with a cooldown and a paired recovery notice.
 
     A success closes the incident only once no failure has been seen for
-    `recovery_quiet_ms`. A Redis at the edge of maxmemory refuses one write and
-    accepts the next; closing on the first success also resets the cooldown, so
-    every refusal after it would file a fresh report at once: a pair per flap.
+    `recovery_quiet_ms`: a Redis at the edge of maxmemory refuses one write and
+    accepts the next, and closing at once would file a pair per flap.
     """
 
     def __init__(
@@ -57,7 +50,7 @@ class RedisDegradationReporter:
     def report_degraded(self, error: Exception) -> None:
         problem = name_redis_problem(error)
         with self._lock:
-            # Read under the lock, or a stale timestamp could overwrite a newer one.
+            # Under the lock, or a stale timestamp could overwrite a newer one.
             now_ms = self._clock()
             self._last_failure_ms = now_ms
             self._failure_count += 1
@@ -71,7 +64,8 @@ class RedisDegradationReporter:
                 return
             self._last_report_ms[problem] = now_ms
 
-        # The message carries no state, so each problem of a component is one issue.
+        # The message carries no state, so each problem of a component is one
+        # issue.
         sentry_sdk.capture_message(
             f"[{self._component}] {problem}",
             level="error",
@@ -96,8 +90,8 @@ class RedisDegradationReporter:
             self._failure_count = 0
             self._last_report_ms = {}
 
-        # Reported a quiet window after the last failure, so the event places
-        # the incident relative to itself instead of to its own timestamp.
+        # Relative to the event itself, which goes out a quiet window after the
+        # last failure.
         sentry_sdk.capture_message(
             f"[{self._component}] Redis recovered",
             level="info",

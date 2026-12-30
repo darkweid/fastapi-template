@@ -1,15 +1,9 @@
-# This docker-compose file defines services for the FastAPI application stack
-# It includes web application, database, cache, task queue, and monitoring services
-
+# deploy.sh and scripts/ops/init_project.py read the next line.
 name: fastapi-template
 
-# The deploy replaces the app, worker and scheduler containers, and a log driver's
-# files go with the container they belong to. The host journal keeps these logs past
-# that (retention: infra/ansible, base role; reading: "Logs on a Server" in
-# docs/readme/infra.md). rsyslog drops lines whose tag starts with "docker/", so they
-# are not copied into /var/log/syslog. The compose service label becomes the journal
-# field COM_DOCKER_COMPOSE_SERVICE, which names the app whatever its scaled container
-# is called.
+# A log driver's files go with their container, which every deploy replaces; the host
+# journal keeps the logs. rsyslog drops tags that start with "docker/", so nothing is copied
+# into /var/log/syslog. The label becomes the journal field COM_DOCKER_COMPOSE_SERVICE.
 x-journald: &journald
   driver: journald
   options:
@@ -17,9 +11,7 @@ x-journald: &journald
     labels: com.docker.compose.service
 
 services:
-  # APP_IMAGE lets a deploy run the image CI pushed to the registry instead of
-  # building on the box (infra/deploy/deploy.sh, BUILD=0). Unset, every service
-  # falls back to the locally built tag, so the plain `make run` path is unchanged.
+  # APP_IMAGE is the image CI pushed (infra/deploy/deploy.sh); unset, the locally built tag.
   app-builder:
     container_name: template-app-builder
     build:
@@ -36,21 +28,18 @@ services:
       dockerfile: infra/postgres/Dockerfile
     image: template-postgres:19
     restart: always
-    # pgBackRest's async archiver outlives the archive command. Under PID 1 the
-    # postmaster would read its nonzero exit as a crashed child and restart the
-    # cluster, so an S3 outage would take the database down.
+    # pgBackRest's async archiver outlives the archive command. The postmaster as PID 1 would
+    # read its nonzero exit as a crashed child and restart the cluster.
     init: true
-    # A shutdown writes a checkpoint first. Killed after Docker's default 10s, the
-    # server starts with crash recovery, and the app waits for it.
+    # A shutdown writes a checkpoint first. Killed after Docker's default 10s, the server
+    # starts with crash recovery.
     stop_grace_period: 2m
-    # shm_size, the limits below, the app's WEB_CONCURRENCY, the redis limits and
-    # the sizing in postgresql.conf are the local default; a deploy replaces them
+    # shm_size and the limits of every service are the local default; a deploy replaces them
     # with its resource profile (infra/resources/<profile>/compose.yml).
     shm_size: 256m
-    # Loopback only: an operator reaches it through an SSH tunnel to 127.0.0.1 on
-    # the host, the network never does (docs/readme/security.md). The host side is
-    # its own variable: POSTGRES_PORT is what the app dials inside the network, and
-    # the container always listens on 5432.
+    # Loopback only: an operator comes through an SSH tunnel (docs/readme/security.md).
+    # POSTGRES_PORT is what the app dials inside the network, so the host side has its own
+    # variable.
     ports:
       - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     healthcheck:
@@ -64,14 +53,12 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_DB: ${POSTGRES_DB}
       PGDATA: /var/lib/postgresql/19/main
-      # Read by pgbackrest-archive-push, which postgresql.conf's archive_command
-      # runs; with backups off it returns success without contacting anything.
+      # Read by pgbackrest-archive-push, the archive_command.
       BACKUP_ENABLED: ${BACKUP_ENABLED:-false}
       PGBACKREST_ARCHIVE_PUSH_QUEUE_MAX: ${BACKUP_ARCHIVE_QUEUE_MAX:-4GiB}
       # POSTGRES_USER set means the image creates no `postgres` role.
       PGBACKREST_PG1_USER: ${POSTGRES_USER}
-    # Repository keys live here and only here (and in the backup sidecar), never
-    # in the app's .env. Absent while backups are off.
+    # The repository keys reach this service and the sidecar only, never the app's .env.
     env_file:
       - path: ../.env.backup
         required: false
@@ -86,16 +73,13 @@ services:
           cpus: '1'
           memory: 1G
 
-  # Scheduled pgBackRest backups and archive checks. It runs the postgres image
-  # beside the server, on the same data volume and unix socket, because
-  # pgBackRest backs up from the data directory. No healthcheck: supercronic has
-  # none, the heartbeat URLs in .env.backup are the health signal. Started by
-  # `--profile backup`, which deploy.sh adds while BACKUP_ENABLED is on.
+  # Scheduled pgBackRest backups and archive checks, beside the server because pgBackRest
+  # reads its data directory. No healthcheck: supercronic has none, the heartbeats in
+  # .env.backup report instead. deploy.sh adds `--profile backup` while BACKUP_ENABLED is on.
   backup:
     container_name: template-backup
     image: template-postgres:19
-    # The image is built for postgres and exists only locally; without this a
-    # pull asks Docker Hub for it and fails with "pull access denied".
+    # Built for postgres and only local: a pull would fail with "pull access denied".
     pull_policy: never
     profiles: [backup]
     user: postgres
@@ -121,17 +105,14 @@ services:
           cpus: '1'
           memory: 256M
 
-  # No container_name and no published port: infra/deploy/deploy.sh rolls the
-  # app by starting a second container of this service beside the serving one
-  # (`up --scale app=2`), and a fixed name or host port would collide.
+  # No container_name and no published port: deploy.sh starts a second container of this
+  # service beside the serving one.
   app:
     image: ${APP_IMAGE:-template-app-image:latest}
     env_file: ../.env
-    # SIGTERM makes gunicorn stop accepting and finish the requests in flight
-    # within --graceful-timeout; stop_grace_period must stay longer, or docker
-    # kills the requests the deploy lets drain. --keep-alive stays longer than
-    # the upstream keepalive_timeout in infra/nginx/main.conf. No -w: gunicorn
-    # takes its worker count from WEB_CONCURRENCY, which a resource profile sets.
+    # --graceful-timeout stays below stop_grace_period, or docker kills the requests a deploy
+    # lets drain; --keep-alive stays above the upstream keepalive_timeout in
+    # infra/nginx/main.conf. The worker count comes from WEB_CONCURRENCY.
     command: gunicorn -k uvicorn_worker.UvicornWorker -b 0.0.0.0:${APP_BACKEND_PORT} --worker-connections 1000 --keep-alive 10 --graceful-timeout 30 src.main.web:app
     environment:
       WEB_CONCURRENCY: "4"
@@ -139,14 +120,12 @@ services:
     logging: *journald
     stop_grace_period: 35s
     healthcheck:
-      # /live/ touches no dependency: a Postgres or Redis outage must not make
-      # docker restart an app container that is serving requests fine.
+      # /live/ touches no dependency: with Postgres or Redis down the app stays healthy.
       test: ["CMD", "wget", "--spider", "http://0.0.0.0:${APP_BACKEND_PORT}/live/"]
       interval: 10s
       timeout: 5s
       retries: 5
-      # Probed every 2s while starting, so a deploy hands traffic to a new
-      # container seconds after it boots instead of at the first 10s tick.
+      # Probed every 2s while starting, so a deploy hands over traffic without a 10s wait.
       start_period: 30s
       start_interval: 2s
     depends_on:
@@ -166,21 +145,19 @@ services:
     container_name: template-worker
     image: ${APP_IMAGE:-template-app-image:latest}
     env_file: ../.env
-    # --max-async-tasks 20 is per worker process and mirrored by tasks_engine
-    # pool_size+max_overflow in src/core/database/engine.py - change both
-    # together, with STREAM_READ_COUNT in taskiq_worker/broker.py.
+    # --max-async-tasks is per process. It equals pool_size + max_overflow of tasks_engine
+    # (src/core/database/engine.py) and moves with STREAM_READ_COUNT (taskiq_worker/broker.py).
     command: sh -c 'exec taskiq worker taskiq_worker.app:broker --workers "$$WORKER_PROCESSES" --receiver taskiq_worker.receiver:IdempotencyReceiver --max-async-tasks 20'
     environment:
-      # Read by the command and the healthcheck; a resource profile may override
-      # it. Every process holds its own pools: max_connections counts them.
+      # Read by the command and the healthcheck. Every process holds its own pools, which
+      # max_connections counts.
       WORKER_PROCESSES: "2"
     restart: unless-stopped
     logging: *journald
     stop_grace_period: 35s
     healthcheck:
-      # Asserts a heartbeat of every process; why, and why not a Redis ping, is in
-      # taskiq_worker/worker_heartbeat.py. The first beat comes 15s after a process
-      # starts to listen: a slow start and that wait fit into start_period.
+      # A heartbeat of every process (taskiq_worker/worker_heartbeat.py). The first beat comes
+      # 15s after a process starts to listen, which start_period has to cover.
       test: ["CMD", "python", "-m", "taskiq_worker.worker_heartbeat"]
       interval: 30s
       timeout: 10s
@@ -202,26 +179,22 @@ services:
           cpus: '1'
           memory: 1G
 
-  # Exactly one scheduler instance: taskiq has no duplicate-fire protection,
-  # N schedulers fire every cron N times.
+  # Exactly one instance: N schedulers fire every cron N times.
   scheduler:
     container_name: template-scheduler
     image: ${APP_IMAGE:-template-app-image:latest}
     env_file: ../.env
-    # taskiq_worker/app.py sets the logging up, unless the CLI has done it first.
+    # taskiq_worker/app.py sets the logging up.
     command: taskiq scheduler taskiq_worker.scheduler:scheduler --no-configure-logging
     restart: unless-stopped
     logging: *journald
-    # The scheduler has a handler for SIGINT alone: as PID 1 it ignores SIGTERM
-    # and is killed when the grace period ends.
+    # The scheduler handles SIGINT alone: as PID 1 it ignores SIGTERM.
     stop_signal: SIGINT
-    # Longer than docker's default, which on a busy host kills it after its clean
-    # shutdown, while Python is still exiting.
+    # On a busy host Python is still exiting when docker's default 10s end.
     stop_grace_period: 35s
     healthcheck:
-      # A Redis ping would stay green while the scheduler loop fires nothing: the
-      # check asserts the heartbeat the loop itself writes every minute
-      # (taskiq_worker/heartbeat.py).
+      # The heartbeat the loop writes every minute (taskiq_worker/heartbeat.py): a Redis ping
+      # stays green while the scheduler fires nothing.
       test: ["CMD", "python", "-m", "taskiq_worker.heartbeat"]
       interval: 30s
       timeout: 10s
@@ -245,29 +218,18 @@ services:
     image: nginx:1.31.10
     restart: always
     volumes:
-      # The directory, never its files one by one: `git checkout` on the box
-      # replaces a changed file with a new inode, and a single-file bind mount
-      # stays on the old one, so the deploy's reload would serve the previous
-      # configuration while `nginx -t` passed the new one. nginx auto-loads
-      # conf.d/*.conf (access_log.conf, app.conf, main.conf); the *.inc files are included by
-      # those, and the mount also hides the image's own default.conf, which
-      # would otherwise serve the stock page to Host "localhost".
+      # The directory, never single files: `git checkout` gives a changed file a new inode, a
+      # file mount keeps the old one, and the deploy's reload would serve the old configuration.
+      # nginx loads conf.d/*.conf by itself; the mount also hides the image's default.conf.
       - ./nginx:/etc/nginx/conf.d:ro
-      # The app upstream's servers, written by infra/nginx/entrypoint.sh and
-      # infra/deploy/deploy.sh. A volume, so the pin a roll left behind survives
-      # a recreation of this container, which the deploy performs whenever the
-      # service below changes.
+      # The app upstream's servers. A volume, so a pin outlives a recreation of this container.
       - nginx-upstream:/etc/nginx/upstream
-    # Writes the app upstream's servers before the image's own entrypoint runs
-    # (infra/nginx/entrypoint.sh). Overriding the entrypoint drops the image's
-    # command, so it is repeated here.
+    # Overriding the entrypoint drops the image's command, so it is repeated.
     entrypoint: ["sh", "/etc/nginx/conf.d/entrypoint.sh"]
     command: ["nginx", "-g", "daemon off;"]
     environment:
       APP_BACKEND_PORT: ${APP_BACKEND_PORT}
-    # 443 is published although app.conf serves plain http: TLS terminates here
-    # once the host has a certificate (see nginx/tls.conf.example), and the host
-    # firewall opens exactly these two ports.
+    # 443 is for a host with a certificate (nginx/tls.conf.example).
     ports:
       - "80:80"
       - "443:443"
@@ -286,17 +248,15 @@ services:
     container_name: template-redis
     image: 'redis:8.12'
     restart: unless-stopped
-    # Loopback only, host port decoupled from REDIS_PORT, as for postgres above.
+    # Loopback only, as for postgres.
     ports:
       - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
-    # Not the app's env_file: that would hand Redis every secret of the stack.
-    # redis-cli authenticates from REDISCLI_AUTH on its own, for the healthcheck
-    # and `make redis-cli` alike, without the password in its argv.
+    # Not env_file, which would hand Redis every secret. redis-cli reads REDISCLI_AUTH itself,
+    # so no argv carries the password.
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD}
     healthcheck:
-      # Plain `redis-cli ping` exits 0 even on NOAUTH under requirepass, so a
-      # broken instance reads as healthy; assert the PONG.
+      # `redis-cli ping` exits 0 on NOAUTH too, hence the PONG.
       test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 3s
@@ -318,7 +278,7 @@ volumes:
     name: template-postgres-data
   redis-data:
     name: template-redis-data
-  # The unix socket pgBackRest in the backup sidecar connects through.
+  # The unix socket through which the backup sidecar reaches the server.
   postgres-socket:
     name: template-postgres-socket
   nginx-upstream:
@@ -328,20 +288,13 @@ networks:
   app-network:
     name: app-network
     driver: bridge
-    # Without an IPv6 subnet Docker hands nginx every IPv6 client from the IPv4
-    # gateway, and all of them share one rate limit. Needs a kernel with IPv6
-    # (docs/readme/infra.md, "IPv6").
+    # Without an IPv6 subnet every IPv6 client reaches nginx from the IPv4 gateway, and all of
+    # them share one rate limit. Needs a kernel with IPv6 (docs/readme/infra.md, "IPv6").
     enable_ipv6: true
-    # Pinned so the app can trust exactly its own proxy. Containers, one-off
-    # `compose run` ones included, take addresses from ip_range only; each
-    # gateway sits outside it, and Docker forwards published-port connections it
-    # proxies from there. TRUST_PROXY_HOSTS trusts both ranges and
-    # infra/nginx/proxy.inc denies both gateways on the probes: change them
-    # together (`make init-project` moves the IPv6 ones, with SUBNET= the IPv4
-    # ones too).
-    # No static address for nginx:
-    # `compose run nginx nginx -t` in deploy.sh would collide with the running
-    # container's.
+    # Pinned, so that the app can trust its own proxy. Containers take addresses from ip_range,
+    # the gateways stay outside it: Docker forwards connections it proxies from there. Changes
+    # together with TRUST_PROXY_HOSTS and infra/nginx/proxy.inc (`make init-project` does it).
+    # No static address for nginx: `compose run nginx nginx -t` in deploy.sh would collide.
     ipam:
       config:
         - subnet: 172.30.0.0/24

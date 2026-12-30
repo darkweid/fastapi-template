@@ -1,5 +1,3 @@
-import pytest
-
 from src.core.auth.session_issuance import LoginThrottle, issue_session_pair
 from tests.fakes.redis import InMemoryRedis
 from tests.helpers.realm import build_test_realm
@@ -7,7 +5,6 @@ from tests.helpers.realm import build_test_realm
 REALM = build_test_realm("throttle")
 
 
-@pytest.mark.asyncio
 async def test_issue_session_pair_returns_an_access_and_refresh_token(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -19,7 +16,6 @@ async def test_issue_session_pair_returns_an_access_and_refresh_token(
     assert tokens.refresh_token
 
 
-@pytest.mark.asyncio
 async def test_issue_session_pair_reuses_one_session_id_for_both_tokens(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -34,7 +30,6 @@ async def test_issue_session_pair_reuses_one_session_id_for_both_tokens(
     assert await fake_redis.get(REALM.keys.refresh("42", "s1")) is not None
 
 
-@pytest.mark.asyncio
 async def test_clear_removes_the_counter(fake_redis: InMemoryRedis) -> None:
     throttle = LoginThrottle(REALM, limit=3, window_seconds=60)
     key = REALM.keys.login_failures("a@example.com")

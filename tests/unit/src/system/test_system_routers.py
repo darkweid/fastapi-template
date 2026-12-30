@@ -1,6 +1,5 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
-from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI
 import httpx2
@@ -30,7 +29,6 @@ class DeadRedis:
         raise RuntimeError("down")
 
 
-@pytest.mark.asyncio
 async def test_check_liveness_endpoint(app: FastAPI) -> None:
     transport = httpx2.ASGITransport(app=app)
     async with httpx2.AsyncClient(
@@ -44,13 +42,11 @@ async def test_check_liveness_endpoint(app: FastAPI) -> None:
         assert head_response.status_code == 200
 
 
-@pytest.mark.asyncio
 async def test_check_liveness_survives_a_dead_redis(
     app: FastAPI,
     dependency_overrides: DependencyOverrides,
 ) -> None:
-    """The regression this split exists to prevent: a dependency outage must
-    not make the container look dead."""
+    """A dependency outage must not make the container look dead."""
     dependency_overrides.set(get_redis_client, ProvideValue(DeadRedis()))
 
     transport = httpx2.ASGITransport(app=app)
@@ -63,7 +59,6 @@ async def test_check_liveness_survives_a_dead_redis(
         assert response.json() == {"status": "ok"}
 
 
-@pytest.mark.asyncio
 async def test_check_readiness_endpoint(
     app: FastAPI,
     dependency_overrides: DependencyOverrides,
@@ -81,7 +76,6 @@ async def test_check_readiness_endpoint(
         assert response.json() == {"status": "ok"}
 
 
-@pytest.mark.asyncio
 async def test_check_readiness_returns_503_when_database_is_down(
     app: FastAPI,
     dependency_overrides: DependencyOverrides,
@@ -100,7 +94,6 @@ async def test_check_readiness_returns_503_when_database_is_down(
         assert response.json()["code"] == "service_unavailable"
 
 
-@pytest.mark.asyncio
 async def test_check_health_endpoint(
     app: FastAPI,
     dependency_overrides: DependencyOverrides,
@@ -127,7 +120,6 @@ async def test_check_health_endpoint(
         assert head_response.status_code == 200
 
 
-@pytest.mark.asyncio
 async def test_check_health_keeps_answering_when_postgres_is_down(
     app: FastAPI,
     dependency_overrides: DependencyOverrides,
@@ -154,9 +146,8 @@ async def test_check_health_keeps_answering_when_postgres_is_down(
         }
 
 
-@pytest.mark.asyncio
 async def test_get_utc_time(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
-    fixed_now = datetime(2024, 1, 1, 12, 30, 45, 123456, tzinfo=ZoneInfo("UTC"))
+    fixed_now = datetime(2024, 1, 1, 12, 30, 45, 123456, tzinfo=UTC)
     monkeypatch.setattr(routers, "get_utc_now", ProvideValue(fixed_now))
 
     transport = httpx2.ASGITransport(app=app)

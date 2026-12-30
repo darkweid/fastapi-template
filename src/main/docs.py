@@ -1,10 +1,5 @@
-"""Interactive API docs, served behind HTTP Basic outside DEBUG.
-
-The docs are a full map of every endpoint and payload shape, so they are open
-only where that map costs nothing (local development) and behind credentials
-everywhere else. Closing them entirely is deliberately not the answer: the team
-running the service needs them more than an attacker does.
-"""
+"""Interactive API docs, served behind HTTP Basic outside DEBUG: they map every endpoint
+and payload."""
 
 from secrets import compare_digest
 from typing import Annotated, Any
@@ -26,19 +21,16 @@ OPENAPI_URL = "/openapi.json"
 _BASIC_REALM = "API docs"
 _BASIC_CHALLENGE = f'Basic realm="{_BASIC_REALM}"'
 
-# auto_error=False so a missing header reaches verify_docs_access and gets the
-# project's own 401 body plus the challenge header, instead of Starlette's. The
-# realm still has to be declared here: a malformed Authorization header is
-# rejected inside HTTPBasic itself, before our own check ever runs.
+# auto_error=False, so a missing header gets the project's own 401 body. The
+# realm is declared here because HTTPBasic itself rejects a malformed
+# Authorization header.
 docs_basic_auth = HTTPBasic(auto_error=False, realm=_BASIC_REALM)
 
-# Basic auth has no lockout of its own, and what sits behind it is the full map
-# of the API - so the only thing making the password expensive to guess is this.
+# Basic auth has no lockout of its own.
 docs_rate_limiter = RateLimiter(times=10, minutes=15)
 
 
 def docs_credentials_are_configured() -> bool:
-    """Whether the credentials needed to publish protected docs are configured."""
     return bool(config.app.DOCS_USERNAME and config.app.DOCS_PASSWORD)
 
 
@@ -51,9 +43,8 @@ async def verify_docs_access(
             www_authenticate=_BASIC_CHALLENGE,
         )
 
-    # Blank credentials never reach here through the normal path - the routes
-    # are only mounted once both are set. Re-checked anyway so that a config
-    # reloaded at runtime can never turn `Basic Og==` into a valid login.
+    # The routes are mounted only once both are set; checked again so that blank
+    # credentials can never become a valid login.
     if not docs_credentials_are_configured():
         raise UnauthorizedException(
             message="Docs are not published.",
@@ -75,18 +66,12 @@ async def verify_docs_access(
         )
 
 
-async def openapi_schema(
-    request: Request,
-    _: Annotated[None, Depends(verify_docs_access)],
-) -> JSONResponse:
+async def openapi_schema(request: Request) -> JSONResponse:
     schema: dict[str, Any] = request.app.openapi()
     return JSONResponse(schema)
 
 
-async def swagger_ui(
-    request: Request,
-    _: Annotated[None, Depends(verify_docs_access)],
-) -> HTMLResponse:
+async def swagger_ui(request: Request) -> HTMLResponse:
     return get_swagger_ui_html(
         openapi_url=OPENAPI_URL,
         title=f"{request.app.title} - Swagger UI",
@@ -94,10 +79,7 @@ async def swagger_ui(
     )
 
 
-async def redoc_ui(
-    request: Request,
-    _: Annotated[None, Depends(verify_docs_access)],
-) -> HTMLResponse:
+async def redoc_ui(request: Request) -> HTMLResponse:
     return get_redoc_html(
         openapi_url=OPENAPI_URL,
         title=f"{request.app.title} - ReDoc",
@@ -105,31 +87,17 @@ async def redoc_ui(
 
 
 def include_protected_docs(application: FastAPI) -> None:
-    """
-    Mount /docs, /redoc and /openapi.json behind the Basic credentials.
-
-    Called only when FastAPI was built with all three URLs set to None, so these
-    routes are the single source of the docs rather than a second copy of them.
-    """
-    guarded = [Depends(docs_rate_limiter)]
-    application.add_api_route(
-        OPENAPI_URL,
-        openapi_schema,
-        include_in_schema=False,
-        methods=["GET"],
-        dependencies=guarded,
-    )
-    application.add_api_route(
-        DOCS_URL,
-        swagger_ui,
-        include_in_schema=False,
-        methods=["GET"],
-        dependencies=guarded,
-    )
-    application.add_api_route(
-        REDOC_URL,
-        redoc_ui,
-        include_in_schema=False,
-        methods=["GET"],
-        dependencies=guarded,
-    )
+    """FastAPI must have been built with all three URLs set to None, or the open copies
+    stay."""
+    for path, endpoint in (
+        (OPENAPI_URL, openapi_schema),
+        (DOCS_URL, swagger_ui),
+        (REDOC_URL, redoc_ui),
+    ):
+        application.add_api_route(
+            path,
+            endpoint,
+            include_in_schema=False,
+            methods=["GET"],
+            dependencies=[Depends(docs_rate_limiter), Depends(verify_docs_access)],
+        )

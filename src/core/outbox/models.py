@@ -24,9 +24,8 @@ class OutboxMessage(Base, UUID7IDMixin, TimestampMixin):
         Index(None, "updated_at", postgresql_where=text("status = 'FAILED'")),
     )
 
-    # The insert's own clock, not now(): now() is the start of the enqueuing
-    # transaction, and a row from a long transaction would look older than
-    # SWEEPER_GRACE the moment it commits, while its own publish still runs.
+    # Not now(), the start of the transaction: a row from a long one would look
+    # older than SWEEPER_GRACE at its commit, while its own publish still runs.
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=func.clock_timestamp()
     )

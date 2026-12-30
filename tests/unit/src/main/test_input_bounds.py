@@ -6,10 +6,8 @@ from fastapi import FastAPI
 JsonSchema = dict[str, Any]
 Check = Callable[[JsonSchema], bool]
 
-# A string pydantic parses into something of fixed size. `email` is bounded
-# by the validator behind `EmailStr` (254 characters), which publishes no
-# `maxLength` of its own. An uploaded file (`contentMediaType`) is bounded by
-# the upload limits, an `enum` or `const` by its values.
+# Strings pydantic parses into something of fixed size. `EmailStr` stops at 254
+# characters and publishes no `maxLength`.
 BOUNDED_STRING_FORMATS = frozenset({"uuid", "date", "date-time", "time", "email"})
 
 
@@ -91,10 +89,7 @@ def _is_unbounded_string(schema: JsonSchema) -> bool:
 
 
 def test_every_integer_input_has_an_upper_bound(app: FastAPI) -> None:
-    """An integer past PostgreSQL's integer or bigint range reaches asyncpg,
-    which refuses to encode it, and the request answers 500 instead of 422.
-    Every integer a client sends - body, query, path, header - carries a
-    `maximum` (`INT32_MAX` / `INT64_MAX` in `src/core/schemas.py` at most)."""
+    """An integer past PostgreSQL's range is a 500 from asyncpg instead of a 422."""
     assert _unbounded_inputs(app, _is_unbounded_integer) == []
 
 
@@ -108,8 +103,5 @@ def test_an_integer_fixed_by_enum_or_const_needs_no_maximum() -> None:
 
 
 def test_every_string_input_has_a_max_length(app: FastAPI) -> None:
-    """A `Text` column stores whatever a request carries, so a string without
-    a schema bound is limited only by the request body. Every string a client sends
-    - body, query, path, header - carries a `maxLength` chosen by the domain
-    and never above its column's `String(n)`."""
+    """A `Text` column stores whatever a request carries."""
     assert _unbounded_inputs(app, _is_unbounded_string) == []

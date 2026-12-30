@@ -22,38 +22,30 @@ from src.core.redis.pool import redis_deadline
 
 logger = get_logger(__name__)
 
-# How long a miss may take between its reservation and its write; a value computed
-# for longer is not stored. A miss that stores nothing leaves its counters for as
-# long, and a path-derived namespace makes one per guessed id.
+# How long a miss may take between its reservation and its write. A miss that
+# stores nothing leaves its counters for as long, and a path-derived namespace
+# makes one per guessed id.
 RESERVATION_TTL_SECONDS = 300
 
-# How long a request waits for the cache: a read, a reservation or a write that takes
-# longer costs more than computing the value.
+# A read, a reservation or a write that takes longer costs more than computing
+# the value.
 CALL_DEADLINE_SECONDS = 0.5
 
 
 def _is_unreachable(error: redis_exc.RedisError) -> bool:
-    # MaxConnectionsError is a ConnectionError, but the Redis behind it is healthy.
+    # MaxConnectionsError is a ConnectionError, but the Redis behind it is
+    # healthy.
     return isinstance(error, UNREACHABLE_ERRORS) and not isinstance(
         error, redis_exc.MaxConnectionsError
     )
 
 
 class RedisCache(BaseCache):
-    """
-    Redis-backed cache with namespace versioning.
+    """Redis-backed cache with namespace versioning.
 
-    Reads and writes go through Lua so that resolving every version counter the
-    key composes from - the namespace and each of its tags - and touching the
-    value happen in a single round trip. A read, a reservation or a write has
-    `CALL_DEADLINE_SECONDS` and swallows an outage (it must not fail a request);
-    programmer errors - unserializable values, a ttl that is not positive, a
-    rejected command - are raised. Only a stored value reports recovery.
-
-    A deletion swallows only an unreachable Redis. While Redis answers, the value
-    it failed to delete is still being served, so the caller has to know: any other
-    outage is reported and raised as `ServiceUnavailableException`. For the same
-    reason it takes the client's own timeouts, not the deadline.
+    A read, a reservation or a write swallows an outage. A deletion swallows only an
+    unreachable Redis: one that still answers keeps serving the value, so any other
+    outage is raised as `ServiceUnavailableException`.
     """
 
     def __init__(
@@ -103,8 +95,8 @@ class RedisCache(BaseCache):
                 raise
             self._on_outage(operation, counters, error)
             if not _is_unreachable(error):
-                # Reported above, for a caller that swallows it: an after-commit
-                # hook. This class is not captured again on its way to a 503.
+                # Reported above, for a caller that swallows it (an after-commit
+                # hook).
                 raise ServiceUnavailableException(
                     "Service is temporarily unavailable. Please try again later."
                 ) from None
@@ -121,8 +113,8 @@ class RedisCache(BaseCache):
         return cast(str | None, raw)
 
     async def _reserve_counters(self, counters: Sequence[str]) -> CacheReservation:
-        # Not a recovery: with every counter present this read and extended them at
-        # most, which a full Redis still does.
+        # Not a recovery: with every counter present it only reads and extends
+        # them, which a full Redis still does.
         return tuple(
             await self._eval_or_unavailable(
                 "reserve",
@@ -148,8 +140,8 @@ class RedisCache(BaseCache):
         if not stored:
             logger.debug("[Cache] %s invalidated while computed, not stored", key)
             return
-        # Only a write proves recovery: under OOM a read or a DEL still succeeds,
-        # so recovering on one would restart the cooldown on every miss.
+        # Only a write proves recovery: under OOM a read or a DEL still
+        # succeeds.
         self._reporter.report_recovered()
 
     async def _drop(self, key: CacheKey) -> None:

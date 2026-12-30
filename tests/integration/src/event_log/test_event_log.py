@@ -1,9 +1,5 @@
-"""Event log behaviour that only real SQL can prove.
-
-The SAVEPOINT that keeps a rejected audit row from taking the caller's work with
-it, the INET round-trip and the index that answers the default page without a
-sort are all properties of the database, not of the Python around it.
-"""
+"""The SAVEPOINT that protects the caller's work, the INET round-trip and the index
+behind the default page are properties of the database."""
 
 from datetime import timedelta
 import random
@@ -34,8 +30,6 @@ from tests.helpers.sql import count_statements
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-# Argon2 hashing costs ~100ms per call by design, and the model's validator wants
-# a real hash. One hash for the whole module is enough.
 PASSWORD_HASH = password_hasher.hash("integration-password")
 
 
@@ -60,8 +54,7 @@ def _contains_sort_node(plan: dict[str, Any]) -> bool:
 async def test_rejected_event_insert_leaves_the_action_committed(
     db_session: AsyncSession,
 ) -> None:
-    """The whole point of the SAVEPOINT: a broken audit row must not roll back
-    the action it describes."""
+    """A broken audit row must not roll back the action it describes."""
     username = f"savepoint_{uuid4().hex[:8]}"
     user = await UserRepository().create(
         db_session,
@@ -104,8 +97,8 @@ async def test_rejected_event_insert_leaves_the_action_committed(
 async def test_a_stored_address_survives_response_serialization(
     db_session: AsyncSession,
 ) -> None:
-    """`ip_address` is INET in the database and `IPvAnyAddress` in the schema;
-    a v6 address is where a str-typed column would have got away with it."""
+    """INET in the database, `IPvAnyAddress` in the schema: a str-typed column would
+    pass with a v4 address only."""
     object_id = uuid4()
     await EventLogRepository().record(
         db_session,

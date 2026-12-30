@@ -35,25 +35,15 @@ logger = get_logger(__name__)
 
 
 class UpdateUserPasswordUseCase:
-    """
-    Change the caller's own password and end every session it had.
+    """Change the caller's own password and end every session it had.
 
-    Self-service, so it always proves knowledge of the current password and
-    refuses a new password equal to it. An administrative reset of someone
-    else's password is a separate scenario and must not ask for the current one.
+    It proves knowledge of the current password; an administrative reset is another
+    scenario and must not ask for it.
 
-    Side effects:
-    - Appends `user.password_changed` to the event log, in this transaction.
-    - Deletes every session key of the user before the commit rather than
-      after: with Redis unavailable the change then fails as a whole, instead
-      of leaving a new password alongside sessions holding the old one.
-    - Retires the reset link live at that moment the same way: whoever could
-      read that mailbox must not undo the change with it. A reset mail still
-      queued issues its link later, and a confirm already past its link check
-      runs on; neither is stopped here. The count of reset mails to the address
-      goes with the link.
-    - Bumps the user:{id} cache namespace version twice, before the sessions
-      are deleted and after the commit.
+    The sessions and the live reset link go before the commit: with Redis
+    unavailable the change fails as a whole, and whoever reads that mailbox must not
+    undo it. A reset mail still queued issues its link later, and a confirm past its
+    link check runs on; neither is stopped here.
     """
 
     def __init__(
@@ -84,8 +74,7 @@ class UpdateUserPasswordUseCase:
             raise InvalidCredentialsError("Current password is incorrect.")
 
         if data.password == data.current_password:
-            # Not a no-op: going through with it would still sign every
-            # session out, so a mistyped form would look like a hijack.
+            # Going through with it would still sign every session out.
             raise InstanceProcessingException(
                 "New password must differ from the current one."
             )
@@ -98,8 +87,8 @@ class UpdateUserPasswordUseCase:
             if not locked_user:
                 logger.info("[UpdateUserPassword] User deleted during the change.")
                 raise InstanceNotFoundException("User not found.")
-            # A reset that committed since the check above must not be undone
-            # by someone who only knows the password it replaced.
+            # A reset that committed since the check above must not be undone by
+            # someone who only knows the password it replaced.
             if not await password_still_matches(
                 data.current_password, user.password_hash, locked_user.password_hash
             ):
@@ -114,8 +103,8 @@ class UpdateUserPasswordUseCase:
             if not updated_user:
                 raise InstanceNotFoundException("User not found.")
             await uow.flush()
-            # Before the first change in Redis: a refused invalidation then changes
-            # nothing there.
+            # Before the first change in Redis, so a refused invalidation
+            # changes nothing there.
             await invalidate_cached_user(uow, self.cache, updated_user.id)
             await invalidate_all_sessions(
                 str(updated_user.id), self.redis_client, keys=USER_AUTH_REALM.keys
@@ -126,8 +115,6 @@ class UpdateUserPasswordUseCase:
                 locked_user.email,
                 self.redis_client,
             )
-            # No payload: the only thing that changed is a secret, and an audit
-            # row outlives the account it describes.
             await uow.publish(actor, UserPasswordChanged(object_id=user_id))
             await uow.commit()
             logger.debug(

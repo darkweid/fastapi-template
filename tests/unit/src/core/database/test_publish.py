@@ -72,8 +72,7 @@ async def test_every_subscriber_gets_the_journaled_occurrence(
 async def test_a_failed_journal_row_does_not_stop_the_subscribers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The defect this design removes: a swallowed audit failure used to
-    drop the notification with it."""
+    """A subscriber's notification must not go with a swallowed audit failure."""
     monkeypatch.setattr("src.event_log.repositories.sentry_sdk", MagicMock())
     subscriber = AsyncMock()
     monkeypatch.setattr(event_subscribers, "_subscribers", [subscriber])

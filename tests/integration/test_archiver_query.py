@@ -1,8 +1,6 @@
-"""What infra/backup/bin/wait-archiver asks PostgreSQL about its archiver.
-
-The test server archives nothing, so a schema ahead of pg_catalog stands in for the two
-catalog sources and the server's own planner answers the script's statement over them.
-"""
+"""What infra/backup/bin/wait-archiver asks PostgreSQL about its archiver. The test
+server archives nothing, so a schema ahead of pg_catalog stands in for the two
+catalog sources."""
 
 import os
 from pathlib import Path

@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Checks the converged runner against the spec. Runs as the runner user; root-only
-# reads go through sudo. Each role adds its own section.
+# Checks the converged runner. Runs as the runner user; root-only reads go through sudo.
 set -euo pipefail
 
 keys="${RUNNER_TEMP:?}/ansible-ci"
@@ -122,9 +121,8 @@ done
 sudo docker info >/dev/null 2>&1 || fail "dockerd did not come back after a crash"
 check_chain "a dockerd crash"
 
-# Fail closed: rules that cannot be applied keep Docker down, rather than letting
-# it publish ports through an empty DOCKER-USER. reset-failed clears the start
-# limit the restarts and the crash above have used up.
+# Rules that cannot be applied keep Docker down, or it would publish ports through an empty
+# DOCKER-USER. reset-failed clears the start limit the steps above have used up.
 sudo mv /etc/default/docker-user-firewall /etc/default/docker-user-firewall.ci
 sudo systemctl reset-failed docker.service
 if sudo systemctl restart docker; then

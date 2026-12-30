@@ -9,9 +9,8 @@ from src.core.errors.scrubbed import NotRetryableError
 
 
 class RetryMiddleware(SmartRetryMiddleware):
-    """Doubles the delay before each retry of a task labelled `max_retry_delay`,
-    up to that many seconds. The stock delay is one setting for all tasks. A
-    NotRetryableError ends the task at once."""
+    """Doubles the delay before each retry of a task labelled `max_retry_delay`, up to
+    that many seconds. A NotRetryableError ends the task at once."""
 
     def make_delay(self, message: TaskiqMessage, retries: int) -> float:
         max_delay = message.labels.get("max_retry_delay")
@@ -30,13 +29,8 @@ class RetryMiddleware(SmartRetryMiddleware):
 
 
 class SentryMiddleware(TaskiqMiddleware):
-    """Report task failures to Sentry.
-
-    There is no official taskiq integration. Worker errors have no ASGI
-    middleware to catch them, so this is the single reporting point for
-    exceptions escaping a task. Fires once per failed attempt, so a task
-    retried by RetryMiddleware reports each attempt.
-    """
+    """The single reporting point for an exception that escapes a task: one event per
+    failed attempt."""
 
     def on_error(
         self,

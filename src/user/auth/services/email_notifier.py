@@ -30,15 +30,8 @@ logger = get_logger(__name__)
 
 
 class EmailNotifier:
-    """
-    Coordinates sending a one-time-token email (verification or password
-    reset):
-    - stores the email delivery in the outbox of the caller's transaction,
-    - performs throttling through Redis.
-
-    One instance is bound to one task/message pair via its constructor, so
-    the same class backs both the verification and the reset-password flow.
-    """
+    """Puts a one-time-token email (verification or password reset) into the outbox of
+    the caller's transaction, throttled per address through Redis."""
 
     def __init__(
         self,
@@ -78,12 +71,11 @@ class EmailNotifier:
         throttle_key: str | None = None,
         requested_at: datetime | None = None,
     ) -> ThrottleSlot | None:
-        """Queue the email and answer the throttle slot it claimed.
+        """Queue the email and answer the throttle slot it claimed, None without a key.
 
         A busy slot raises InstanceProcessingException and queues nothing. The
         caller releases the slot when anything after this fails, the commit
-        included. Without a key nothing is claimed. `requested_at` goes only to a
-        task that takes it.
+        included. `requested_at` goes only to a task that takes it.
         """
         slot = await self._claim_throttle_slot(throttle_key) if throttle_key else None
         request_time = (

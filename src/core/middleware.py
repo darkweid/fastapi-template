@@ -1,4 +1,3 @@
-from dataclasses import dataclass
 import logging
 from pathlib import Path
 import re
@@ -79,17 +78,11 @@ def _get_content_security_policy(path: str) -> str:
     return STRICT_CONTENT_SECURITY_POLICY
 
 
-# The parts of a statement whose words are not its own: comments, literals, names.
+# The parts of a statement whose words are not its own: comments, literals,
+# names.
 _SQL_QUOTED = re.compile(r"""/\*.*?\*/|--[^\n]*|'[^']*'|"[^"]*\"""", re.DOTALL)
 _SQL_DELETE = re.compile(r"\bDELETE\s+FROM\b", re.IGNORECASE)
 _SQL_INSERT = re.compile(r"\bINSERT\s+INTO\b", re.IGNORECASE)
-
-
-@dataclass(slots=True)
-class PostgresqlErrorHandlingResult:
-    response: JSONResponse
-    send_to_sentry: bool
-    is_server_error: bool
 
 
 def _internal_error_response() -> JSONResponse:
@@ -115,12 +108,8 @@ class _TrackedSend:
 
 
 class RequestTimingMiddleware:
-    """
-    Log how long each HTTP request took to its first byte.
-
-    A stream and the background tasks run on after that. A WebSocket is not
-    timed: its duration says how long the client stayed.
-    """
+    """Log how long each HTTP request took to its first byte. A WebSocket is not timed:
+    its duration says how long the client stayed."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -153,12 +142,11 @@ def _log_timing(scope: Scope, status_code: int, process_time: float) -> None:
 
 
 class DatabaseErrorMiddleware:
-    """
-    Answer a database failure with 4xx, 503 or 500.
+    """Answer a database failure with 4xx, 503 or 500.
 
-    Once the response has started the error goes on untouched: the server then
-    closes the connection, which is how the client learns the body is cut, and
-    Sentry's own ASGI wrapper reports it.
+    Once the response has started the error goes on: the server then closes the
+    connection, which tells the client the body is cut, and Sentry's ASGI wrapper
+    reports it.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -182,23 +170,23 @@ def _answer_database_error(
     exc: DBAPIError | PoolTimeoutError, path: str
 ) -> JSONResponse:
     if isinstance(exc, IntegrityError):
-        handled_result = handle_postgresql_error(exc)
+        response = integrity_error_response(exc)
         summary = describe_integrity_error(exc)
         log_message = f"Integrity error at {path}: {summary}"
-        if handled_result.is_server_error:
-            logger.error(log_message, exc_info=scrubbed(summary, exc))
+        if response.status_code >= 500:
+            failure = scrubbed(summary, exc)
+            logger.error(log_message, exc_info=failure)
+            sentry_sdk.capture_exception(failure)
         else:
             logger.info(log_message)
-        if handled_result.send_to_sentry:
-            sentry_sdk.capture_exception(scrubbed(summary, exc))
-        return handled_result.response
+        return response
 
     summary = describe_database_error(exc)
     failure = scrubbed(summary, exc)
     sentry_sdk.capture_exception(failure)
     if is_database_outage(exc):
-        # No traceback: an outage fails every request. The innermost frame is
-        # always the connect listener's or the repository base's.
+        # No traceback: an outage fails every request, and the innermost frame
+        # is always the connect listener's or the repository base's.
         place = raised_at(exc, above=_DATABASE_LAYER)
         logger.error(f"Database unavailable at {path}: {summary}{place}")
         return JSONResponse(
@@ -213,8 +201,8 @@ def _answer_database_error(
 
 
 class UnexpectedErrorMiddleware:
-    """Answer 500 to whatever nothing else handled, unless the response has
-    started: see `DatabaseErrorMiddleware`."""
+    """Answer 500 to whatever nothing else handled, unless the response has started: see
+    `DatabaseErrorMiddleware`."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -241,8 +229,8 @@ class UnexpectedErrorMiddleware:
 
 
 class SecurityHeadersMiddleware:
-    """Add the security headers a response does not set itself, a refused
-    WebSocket handshake included."""
+    """Add the security headers a response does not set itself, a refused WebSocket
+    handshake included."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -268,10 +256,8 @@ class SecurityHeadersMiddleware:
 
 
 class RequestIdMiddleware:
-    """
-    Hold the request id for as long as the request runs, its stream, background
-    tasks or WebSocket session included, and answer it in `X-Request-ID`.
-    """
+    """Hold the request id for as long as the request runs, its stream, background tasks
+    or WebSocket session included, and answer it in `X-Request-ID`."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -293,18 +279,18 @@ class RequestIdMiddleware:
 
         token = request_id_var.set(resolved_id)
         await self.app(scope, receive, send_with_id)
-        # Not in a `finally`: the server and Sentry record what escapes from here
-        # after this frame is gone, and the request's task ends right after.
+        # Not in a `finally`: the server and Sentry record what escapes from
+        # here after this frame is gone, and the request's task ends right
+        # after.
         request_id_var.reset(token)
 
 
 class LifespanErrorMiddleware:
-    """
-    Log a failed start or stop with its traceback, whichever step raised.
+    """Log a failed start or stop with its traceback, whichever step raised.
 
-    The router hands the server the traceback as text, and the server logs it as
-    a message: one escaped line that no filter recognizes an error in. The text is
-    dropped only when it has been logged here. The error still goes on to Sentry.
+    The router hands the server the traceback as text, logged as one escaped line no
+    filter recognizes an error in. The text is dropped only when it has been logged
+    here.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -332,13 +318,9 @@ class LifespanErrorMiddleware:
 
 
 def register_middlewares(app: FastAPI) -> None:
-    """
-    Add the middlewares innermost first.
-
-    Timing wraps the error middlewares, so an answer they make is timed too. The
-    security headers wrap them for the same reason, and the request id wraps
-    everything that logs.
-    """
+    """Innermost first: timing and the security headers wrap the error middlewares, so
+    an answer those make is covered too, and the request id wraps everything that
+    logs."""
     app.add_middleware(DatabaseErrorMiddleware)
     app.add_middleware(UnexpectedErrorMiddleware)
     app.add_middleware(RequestTimingMiddleware)
@@ -347,23 +329,11 @@ def register_middlewares(app: FastAPI) -> None:
     app.add_middleware(LifespanErrorMiddleware)
 
 
-def handle_postgresql_error(
-    error: IntegrityError,
-) -> PostgresqlErrorHandlingResult:
-    """
-    Map a PostgreSQL IntegrityError onto a response, a Sentry flag and a log severity.
-
-    A unique violation answers 409, which on registration tells a caller that
-    an address is already taken. That is a deliberate trade: registration is the
-    one route that tells, and a client that cannot distinguish "already
-    registered" from a generic failure sends the user in circles. Login, resend
-    and password reset answer the same either way. The conflicting value itself
-    is never echoed back — the DB DETAIL can carry someone else's data (an
-    email, a phone number), so only the status and code are client-facing.
-
-    Everything else (check and exclusion violations, NOT NULL, unknown states)
-    is a bug in the application rather than bad input: it answers 500 and goes
-    to Sentry.
+def integrity_error_response(error: IntegrityError) -> JSONResponse:
+    """The conflicting value is never echoed: the DETAIL can carry someone else's data.
+    On registration the 409 does tell that an address is taken; login, resend and
+    password reset do not. Anything but a unique or a foreign key violation is a bug
+    of ours: 500, and the caller reports it.
     """
     sqlstate = sqlstate_of(error)
     statement = _SQL_QUOTED.sub(" ", error.statement or "")
@@ -371,51 +341,35 @@ def handle_postgresql_error(
     inserts = _SQL_INSERT.search(statement) is not None
 
     if sqlstate == "23505":  # UniqueViolation
-        return PostgresqlErrorHandlingResult(
-            response=JSONResponse(
-                status_code=409,
-                content=format_error_response(
-                    ErrorCode.ALREADY_EXISTS, "Resource already exists."
-                ),
+        return JSONResponse(
+            status_code=409,
+            content=format_error_response(
+                ErrorCode.ALREADY_EXISTS, "Resource already exists."
             ),
-            send_to_sentry=False,
-            is_server_error=False,
         )
-    # One SQLSTATE covers both ends of a foreign key, and only the server's text,
-    # which is localized, tells them apart, so the statement decides. A RESTRICT
-    # key has a state of its own.
+    # One SQLSTATE covers both ends of a foreign key and only the server's
+    # localized text tells them apart, so the statement decides. A RESTRICT key
+    # has a state of its own.
     if sqlstate == "23001" or (sqlstate == "23503" and deletes and not inserts):
-        return PostgresqlErrorHandlingResult(
-            response=JSONResponse(
-                status_code=409,
-                content=format_error_response(
-                    ErrorCode.IN_USE, "Resource is still in use."
-                ),
+        return JSONResponse(
+            status_code=409,
+            content=format_error_response(
+                ErrorCode.IN_USE, "Resource is still in use."
             ),
-            send_to_sentry=False,
-            is_server_error=False,
         )
     if sqlstate == "23503":  # ForeignKeyViolation
         # A deferred key fails at COMMIT, which has no statement, and one that
         # moves rows (WITH ... DELETE ... INSERT) may have failed at either end.
         unknown_end = not statement or (deletes and inserts)
-        return PostgresqlErrorHandlingResult(
-            response=JSONResponse(
-                status_code=400,
-                content=format_error_response(
-                    ErrorCode.INVALID_REFERENCE,
-                    (
-                        "Referenced resource does not exist or is still in use."
-                        if unknown_end
-                        else "Referenced resource does not exist."
-                    ),
+        return JSONResponse(
+            status_code=400,
+            content=format_error_response(
+                ErrorCode.INVALID_REFERENCE,
+                (
+                    "Referenced resource does not exist or is still in use."
+                    if unknown_end
+                    else "Referenced resource does not exist."
                 ),
             ),
-            send_to_sentry=False,
-            is_server_error=False,
         )
-    return PostgresqlErrorHandlingResult(
-        response=_internal_error_response(),
-        send_to_sentry=True,
-        is_server_error=True,
-    )
+    return _internal_error_response()

@@ -18,7 +18,7 @@ from src.user.models import User
 router = APIRouter()
 
 
-@router.post("/", response_model=NoteViewModel, status_code=201)
+@router.post("/", status_code=201)
 async def create_note(
     note_form_data: NoteCreateModel,
     current_user: Annotated[User, Depends(get_current_user)],
@@ -33,7 +33,7 @@ async def create_note(
     )
 
 
-@router.get("/", response_model=PaginatedResponse[NoteViewModel])
+@router.get("/")
 async def list_notes(
     params: Annotated[ListQueryParams, Query()],
     current_user: Annotated[User, Depends(get_current_user)],
@@ -49,7 +49,7 @@ async def list_notes(
     return await note_service.get_paginated_list(pagination=params, query=list_query)
 
 
-@router.get("/{note_id}", response_model=NoteViewModel)
+@router.get("/{note_id}")
 async def get_note(
     note_id: UUID,
     current_user: Annotated[User, Depends(get_current_user)],
@@ -62,7 +62,7 @@ async def get_note(
     return NoteViewModel.model_validate(note)
 
 
-@router.patch("/{note_id}", response_model=NoteViewModel)
+@router.patch("/{note_id}")
 async def update_note(
     note_id: UUID,
     note_form_data: NoteUpdateModel,

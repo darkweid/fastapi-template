@@ -1,34 +1,23 @@
 #!/usr/bin/env bash
-# The verification restore: restores the newest backup (or a point in time)
-# from the pgBackRest repository into a throwaway volume, starts PostgreSQL on
-# it in a throwaway container, and reports what came back. It never names the
+# The verification restore: checks every object of the repository, restores a backup into a
+# throwaway volume, starts PostgreSQL on it and reports what came back. It never names the
 # live data volume and never archives, so it is safe on the production box.
 #
 #   scripts/ops/backup_verify.sh [--target "2026-10-30 14:03:00+00"] [--timeline N]
 #                                [--backup LABEL]
 #
-# It first checks every object in the repository (pgbackrest verify). What a live restore
-# refuses is refused here too: a backup of another major version, one with damaged pages
-# unless --backup names it, and, unless --timeline names the branch to follow, a backup or
-# a target past a fork on the newest timeline (backup_info.py check-restore).
-#
-# Without --target it fails when the last replayed transaction is older than
-# VERIFY_MAX_REPLAY_AGE_SECONDS (two hours by default): the archive check runs
-# hourly and archive_timeout is a minute, so an older one means a WAL gap or
-# archiving that stopped. A drill to a past moment is old by design and skips
-# that check.
-#
-# With the live server running it also fails, without --target, on an open gap marker
-# and when replay ends before the last segment that server archived: a hole in the WAL
-# stops recovery with no error, on data that can still look recent.
+# It refuses what a live restore refuses (backup_info.py check-restore). Without --target it
+# also fails when the last replayed transaction is older than VERIFY_MAX_REPLAY_AGE_SECONDS
+# (two hours by default) and, beside a running server, on an open gap marker or when replay
+# ends before the last segment that server archived: a hole stops recovery with no error.
 #
 # Defaults come from the checkout; the end-to-end smoke overrides them:
 #   POSTGRES_IMAGE   the image compose builds for the postgres service
 #   BACKUP_ENV_FILE  .env.backup
 #   POSTGRES_USER, POSTGRES_DB   from .env
 #   VERIFY_NETWORK   a docker network to attach to (the default bridge if empty)
-#   VERIFY_MEMORY, VERIFY_CPUS   the drill container's limits (1g, 1), so it
-#                    cannot starve the live server on the same box
+#   VERIFY_MEMORY, VERIFY_CPUS   the drill container's limits (1g, 1), which protect the
+#                    live server on the same box
 #   VERIFY_LIVE_CONTAINER, VERIFY_SIDECAR_CONTAINER   the running postgres and backup
 #                    containers (from compose if unset, none if empty)
 set -euo pipefail
@@ -90,12 +79,12 @@ service_container() {
   docker compose --env-file .env -f infra/docker-compose.yml --profile backup ps -q "$1" 2>/dev/null || true
 }
 
-# Only read, and only from a server that answers: a replacement box has none yet.
+# A replacement box has none yet.
 LIVE_CONTAINER="${VERIFY_LIVE_CONTAINER-$(service_container postgres)}"
 LIVE_ARCHIVED_WAL=""
 if [ -n "$LIVE_CONTAINER" ] && [ "$(docker inspect -f '{{.State.Running}}' "$LIVE_CONTAINER" 2>/dev/null || true)" = "true" ]; then
   # Taken before the drill, so it is in the repository by now. A .backup or .partial name
-  # starts with the segment; a .history file or none leaves nothing to compare.
+  # starts with the segment; a .history file leaves nothing to compare.
   LIVE_ARCHIVED_WAL="$(docker exec -u postgres "$LIVE_CONTAINER" psql -XAtq -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
     -c "SELECT substring(last_archived_wal FROM '^[0-9A-F]{24}') FROM pg_stat_archiver" 2>/dev/null || true)"
   if [ -z "$TARGET" ] && docker exec -u postgres "$LIVE_CONTAINER" test -e /var/lib/postgresql/pgbackrest/state/gap-open; then
@@ -106,9 +95,8 @@ else
   echo "[verify] no live server answers: replay is not compared with what it archived"
 fi
 
-# An expire removes objects the repository check listed, which reads as damage. A sidecar
-# that is stopped or absent answers no, and the drill goes on. The bracket keeps the
-# pattern from matching a command line that carries it.
+# An expire removes objects the repository check listed, which reads as damage. The bracket
+# keeps the pattern from matching a command line that carries it.
 SIDECAR_CONTAINER="${VERIFY_SIDECAR_CONTAINER-$(service_container backup)}"
 expire_running() {
   [ -n "$SIDECAR_CONTAINER" ] && docker exec "$SIDECAR_CONTAINER" pgrep -f '[r]un-expire' >/dev/null 2>&1
@@ -120,11 +108,10 @@ if expire_running; then
   echo "[verify] WARN: an expire is running in the sidecar: the objects it removes read as damage in this drill"
 fi
 
-# No log file: this container has no log directory, and pgBackRest's warning about that
-# would land in the JSON.
+# No log file: pgBackRest's warning about the missing directory would land in the JSON.
 PGBACKREST=(docker run --rm -u postgres ${VERIFY_NETWORK:+--network "$VERIFY_NETWORK"}
   --env-file "$BACKUP_ENV_FILE" --entrypoint pgbackrest "$POSTGRES_IMAGE" --log-level-file=off)
-# Before the container, with the throwaway volume not yet made. Errors arrive on stdout too.
+# Errors arrive on stdout too.
 if ! info="$("${PGBACKREST[@]}" --stanza=main --output=json info)"; then
   echo "[verify] FAIL: cannot read the repository: $info" >&2
   exit 1
@@ -163,10 +150,8 @@ if [ "$free_kib" -lt "$needed_kib" ]; then
   exit 1
 fi
 
-# Detached, with the script waiting through the `wait` builtin: a signal
-# interrupts that at once and the EXIT trap removes the container. Attached,
-# `docker run` would forward Ctrl-C to bash running as PID 1, which ignores it,
-# and the trap would wait out the whole recovery.
+# Detached: attached, `docker run` would forward Ctrl-C to bash as PID 1, which ignores it,
+# while the `wait` builtin ends at once and the EXIT trap removes the container.
 docker run -d --name "$CONTAINER" \
   --init \
   -u postgres \
@@ -197,7 +182,7 @@ docker wait "$CONTAINER" > "$STATUS_FILE" &
 wait $!
 status="$(cat "$STATUS_FILE")"
 rm -f "$STATUS_FILE"
-# The log stream ends with the container; let it flush before reporting.
+# Lets the log flush before the report.
 wait "$LOGS_PID" || true
 LOGS_PID=""
 if [ "${status:-1}" != 0 ]; then

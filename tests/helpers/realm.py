@@ -12,11 +12,8 @@ def build_test_realm(
     refresh_ttl_minutes: int = 60,
     reuse_grace_seconds: int = 30,
 ) -> AuthRealm:
-    """A realm with no model, no router and no migration behind it.
-
-    Isolation is a property of the realm plumbing, not of any one entity, so
-    the tests that prove it should not need a second entity to exist.
-    """
+    """A realm with no model, router or migration: isolation is a property of the realm
+    plumbing."""
     return AuthRealm(
         name=name,
         session_secret=lambda: _SECRET_TEMPLATE.format(name=name),

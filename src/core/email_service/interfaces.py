@@ -17,7 +17,7 @@ class AbstractMailer(ABC):
         template_data: BaseModel | dict[str, Any],
         subtype: MessageType = MessageType.HTML,
     ) -> None:
-        """Send an email based on a template with dynamic content."""
+        pass
 
     @abstractmethod
     async def send_with_attachments(
@@ -28,7 +28,7 @@ class AbstractMailer(ABC):
         file_paths: list[Path],
         subtype: MessageType = MessageType.PLAIN,
     ) -> None:
-        """Send an email with multiple file attachments read from disk."""
+        pass
 
     @abstractmethod
     async def send_with_attachment_bytes(
@@ -39,4 +39,4 @@ class AbstractMailer(ABC):
         attachments: list[tuple[str, bytes]],
         subtype: MessageType = MessageType.PLAIN,
     ) -> None:
-        """Send an email with attachments already held in memory as (filename, data)."""
+        """`attachments` are (filename, data) pairs."""

@@ -1,15 +1,9 @@
 #!/usr/bin/env bash
-# The live restore (`make backup-restore`): overwrites PGDATA with a backup, replays WAL
-# to RESTORE_TARGET or to the end of the archive, and starts the server on it.
+# The live restore (`make backup-restore`): overwrites PGDATA with a backup, replays WAL to
+# RESTORE_TARGET or to the end of the archive, and starts the server on it. Works on a fresh
+# box. Everything that can refuse runs before anything stops.
 #
 #   CONFIRM=1 RESTORE_TARGET="2026-10-30 14:03:00+00" scripts/ops/backup_restore.sh docker compose ...
-#
-# Everything that can refuse runs before anything stops. It works on a fresh box. The
-# pgBackRest directories come first, or a fresh volume restores without a log file. The
-# stanza-ready marker is written before the server starts: a fresh volume has none, and
-# without it the archive command reports the new timeline's .history file archived
-# without shipping it, so a second loss would restore the old timeline and drop this
-# box's writes. A restore from the stanza is what proves this cluster owns it.
 #
 #   RESTORE_ACCEPT_GAP=1   restore to latest although the WAL has a hole: latest stops
 #                          before it and older data replaces newer
@@ -51,9 +45,8 @@ report_failure() {
 }
 trap report_failure EXIT
 
-# The lock of infra/deploy/deploy.sh, held until this script ends: a deploy would start
-# PostgreSQL on a half-restored directory. A Mac has no flock, and deploy.sh does not run
-# there either.
+# The lock of deploy.sh, which would start PostgreSQL on a half-restored directory. macOS
+# has no flock, and deploy.sh does not run there.
 if command -v flock >/dev/null; then
   exec 9<"$SCRIPTS/../.."
   if ! flock -n 9; then
@@ -71,8 +64,7 @@ if ! info="$("${RUN[@]}" pgbackrest --stanza=main --output=json info)"; then
 fi
 major="$("${RUN[@]}" printenv PG_MAJOR)"
 warning="$(python3 "$SCRIPTS/backup_info.py" check-restore "$TARGET" "$BACKUP" "$TIMELINE" "$major" "${RUN[@]}" pgbackrest <<< "$info")"
-# A target with a commit after it ahead of the hole is not affected; any later one stops
-# the server in recovery.
+# With a target the server stops in recovery when it cannot reach it.
 if [ -z "$TARGET" ] && [ "${RESTORE_ACCEPT_GAP:-}" != 1 ] && "${RUN[@]}" test -e "$PGBACKREST_DIR/state/gap-open"; then
   echo "[restore] the WAL has a hole no backup has closed: a restore to latest stops before it and older data replaces newer. Close it with make backup-now type=diff and start from that backup, since an older one still stops at the hole, or accept that with RESTORE_ACCEPT_GAP=1. On a database with damaged pages that backup fails and the hole stays open, but it lies after the hole: RESTORE_ACCEPT_GAP=1 with backup=<its label> keeps the later data, the damage included (docs/readme/backups.md, Damaged pages)" >&2
   exit 1
@@ -96,16 +88,14 @@ fi
 "${RUN[@]}" pgbackrest "$@" restore
 "${RUN[@]}" touch "$PGBACKREST_DIR/state/stanza-ready"
 "${COMPOSE[@]}" up -d --no-deps postgres
-# `up --wait` would return at the consistency point, before replay ends. This script
-# prints what to do on a failure.
+# `up --wait` would return at the consistency point, before replay ends.
 phase=recovering
 "$SCRIPTS/backup_restore_wait.sh" "${COMPOSE[@]}"
 
-# Recovery also exits 0 at a missing segment, and a new box has no gap-open marker. The
-# segment name without its timeline is the position, which only grows along a branch. The
-# branch this recovery followed is the one below the timeline it promoted onto; a max on
-# an older branch means the followed one holds no segment yet, and then positions say
-# nothing. Read at the preflight, max can only lag: replay past it is normal.
+# Recovery exits 0 at a missing segment too, and a new box has no gap-open marker. A segment
+# name without its timeline is a position, comparable only along the branch the recovery
+# followed: the one below the timeline it promoted onto. The maximum was read before the
+# restore, so replay past it is normal.
 reused=""
 if [ -n "$newest_wal" ]; then
   # shellcheck disable=SC2016  # expanded by the shell inside the container

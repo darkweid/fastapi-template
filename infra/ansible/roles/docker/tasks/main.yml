@@ -18,8 +18,7 @@
     group: root
     mode: "0755"
 
-# Shipped in the repository and pinned by tests/check_docker_key.sh, so a wrong
-# key never lands here.
+# Pinned by tests/check_docker_key.sh.
 - name: Install Docker's APT key
   ansible.builtin.copy:
     src: docker.asc
@@ -38,8 +37,7 @@
     architectures: ["{{ docker_apt_architecture }}"]
     signed_by: /etc/apt/keyrings/docker.asc
 
-# deb822_repository cannot refresh the cache itself, and the base role's cache may
-# predate the repository, hence update_cache without cache_valid_time.
+# No cache_valid_time: the cache of the base role may predate the repository.
 - name: Install Docker Engine
   ansible.builtin.apt:
     name: >-
@@ -51,9 +49,8 @@
     allow_change_held_packages: "{{ docker_version | length > 0 }}"
     allow_downgrade: "{{ docker_version | length > 0 }}"
 
-# Otherwise a manual `apt upgrade` moves them past the pin; an emptied pin
-# releases them. Only the pinned two: containerd.io and the plugins follow
-# whatever the pinned engine depends on.
+# Otherwise a manual `apt upgrade` moves them past the pin. containerd.io and the plugins
+# follow whatever the pinned engine depends on.
 - name: Hold the pinned Docker packages
   ansible.builtin.dpkg_selections:
     name: "{{ item }}"

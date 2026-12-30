@@ -25,12 +25,7 @@ _ESCAPE_CHAR = "\\"
 
 
 def escape_like_literal(value: str) -> str:
-    """Escape LIKE metacharacters so user input is matched literally.
-
-    Always escapes with `_ESCAPE_CHAR`: `_build_search_clause` hardcodes the
-    same character in the `ilike(escape=...)` call, so the two can never
-    disagree.
-    """
+    """Escape LIKE metacharacters so user input is matched literally."""
     return (
         value.replace(_ESCAPE_CHAR, _ESCAPE_CHAR * 2)
         .replace("%", f"{_ESCAPE_CHAR}%")
@@ -38,33 +33,28 @@ def escape_like_literal(value: str) -> str:
     )
 
 
-# Each word is an OR across every searchable column, correlated subqueries
-# included, so the count of words multiplies the work per row.
+# The count of words multiplies the work per row.
 MAX_SEARCH_WORDS = 5
 
 
 def fold_yo(text: str) -> str:
-    """`ё` read as `е`: people type both for one letter."""
+    """People type both for one letter."""
     return text.replace("ё", "е").replace("Ё", "Е")
 
 
 def searchable_text(
     column: SQLColumnExpression[Any],
 ) -> SQLColumnExpression[Any]:
-    """The text the search matches: `column` with `ё` read as `е`. The two
-    alphabets are literals, never bound parameters: a trigram index over this
-    expression matches a query only when the expression is spelled the same,
-    and under a generic plan a parameter is not."""
+    """The text the search matches. The alphabets are literals, not bound parameters:
+    under a generic plan a trigram index over this expression matches only the same
+    spelling."""
     return func.translate(column, literal_column("'Ёё'"), literal_column("'Ее'"))
 
 
 def search_words(term: str) -> list[str]:
-    """The distinct words of a search in first-seen order, with `ё` read as
-    `е` and letter case ignored the way `ilike` ignores it, at most
-    `MAX_SEARCH_WORDS`."""
-    # `lower`, not `casefold`: `casefold` maps one letter to several
-    # (`ß` -> `ss`) where `ILIKE` does not, and would merge two words the
-    # database tells apart.
+    """The distinct words of a search, case ignored, at most `MAX_SEARCH_WORDS`."""
+    # `lower`, not `casefold`: `ß` -> `ss` would merge two words `ILIKE` tells
+    # apart.
     words: dict[str, str] = {}
     for word in fold_yo(term).split():
         words.setdefault(word.lower(), word)
@@ -72,10 +62,9 @@ def search_words(term: str) -> list[str]:
 
 
 class RelatedSearch(NamedTuple):
-    """A table the list search reads beyond the model's own columns, joined
-    `LEFT OUTER` on `onclause` only while a search is active. The join must
-    reach at most one row per model row (a parent, never a child
-    collection), or the page and its count multiply."""
+    """A table the list search reads beyond the model's own columns, joined `LEFT OUTER`
+    only while a search is active. The join must reach at most one row per model row
+    (a parent, never a child collection), or the page and its count multiply."""
 
     target: Any
     onclause: ColumnElement[bool]
@@ -84,13 +73,10 @@ class RelatedSearch(NamedTuple):
 
 @dataclass(frozen=True, slots=True)
 class ListQuery:
-    """
-    Declarative specification of a list query: substring search, date range,
-    ordering and comparison conditions.
+    """Search, date range, ordering and conditions of a list.
 
-    The allowed search and sort columns are supplied by the repository, not by
-    the caller: `order_by` and `search` come from client input and must never
-    reach an arbitrary column.
+    `order_by` and `search` come from client input, so the repository supplies the
+    allowed columns.
     """
 
     search: str | None = None
@@ -100,9 +86,8 @@ class ListQuery:
     order_by: str | None = None
     order: SortOrder = "desc"
     conditions: FilterCondition | None = None
-    # The calendar a bare date or a naive datetime bound is read in. UTC until
-    # the project declares a timezone of its own; a service whose users think
-    # in local days passes theirs, or "until the 24th" ends hours off.
+    # The calendar a bare date or a naive datetime bound is read in. A service
+    # whose users think in local days passes theirs.
     local_timezone: tzinfo = UTC
 
     @property
@@ -115,15 +100,11 @@ class ListQuery:
         searchable_fields: Sequence[str],
         related_search_columns: Sequence[SQLColumnExpression[Any]] = (),
     ) -> list[ColumnElement[bool]]:
-        """Build every WHERE clause this query implies.
-
-        `related_search_columns` are columns of the tables a `RelatedSearch`
-        joins: the name a row shows may live on another table, and a search
-        that cannot see it finds nothing by the name on the screen. The
+        """`related_search_columns` belong to the tables a `RelatedSearch` joins; the
         caller adds the joins."""
         clauses: list[ColumnElement[bool]] = []
 
-        if self.conditions is not None and self.conditions.has_conditions():
+        if self.conditions is not None:
             clauses.extend(self.conditions.build_where_clauses(model))
 
         clauses.extend(self._build_date_clauses(model))
@@ -143,24 +124,17 @@ class ListQuery:
             return []
 
         column = getattr(model, self.date_field, None)
-        # A missing attribute (`column is None`) and a non-column attribute
-        # (a hybrid property, a relationship, a dunder) must fail the same
-        # neutral way: comparing either one directly with `>=`/`<=` can raise
-        # a non-project exception (`AttributeError`, `NotImplementedError`)
-        # or, worse, silently build unintended SQL instead of raising at all.
+        # Comparing a hybrid property or a relationship can raise a foreign
+        # exception or silently build unintended SQL.
         if column is None or not isinstance(
             getattr(column, "expression", None), ColumnClause
         ):
             raise FilteringError("Date filtering is not supported for this resource")
 
-        # Both bounds become aware UTC instants before anything else touches
-        # them: comparing a naive bound with an aware one raises `TypeError`,
-        # which escapes the `FilteringError` handler as a 500, and a naive
-        # value bound to a `DateTime(timezone=True)` column is read in the
-        # session timezone. A bare `date_to` names a whole day, so it becomes
-        # an exclusive bound at the next midnight. A `Date` column holds days,
-        # so it is compared with days: the driver cuts a UTC instant to its date,
-        # which is another day in the local calendar.
+        # A naive bound compared with an aware one raises TypeError, a 500, so
+        # both become UTC instants first. A bare `date_to` names a whole day: an
+        # exclusive bound at the next midnight. A `Date` column is compared with
+        # days, or the driver would cut a UTC instant to another local day.
         holds_days = isinstance(column.expression.type, Date)
         upper_is_exclusive = not (
             holds_days or self.date_to is None or isinstance(self.date_to, datetime)
@@ -207,9 +181,8 @@ class ListQuery:
     def _to_utc(self, bound: date | datetime, *, next_day: bool) -> datetime:
         """The UTC instant a bound stands for.
 
-        A datetime is its own instant, a naive one read in `local_timezone`. A
-        bare date is local midnight of that day, or of the day after it when
-        `next_day` is set. Raises `OverflowError` at the ends of the calendar.
+        A bare date is local midnight of that day, or of the day after with
+        `next_day`. Raises OverflowError at the ends of the calendar.
         """
         if isinstance(bound, datetime):
             moment = bound
@@ -227,10 +200,8 @@ class ListQuery:
         searchable_fields: Sequence[str],
         related_search_columns: Sequence[SQLColumnExpression[Any]],
     ) -> ColumnElement[bool] | None:
-        """Every word of the search must be found in some searchable column,
-        in any order: "Ivan Petrov" finds the row whose first name holds one
-        word and last name the other, which a match of the whole phrase
-        against each column alone never does."""
+        """Every word must be found in some searchable column, so "Ivan Petrov" finds a
+        row whose first and last name hold one word each."""
         words = search_words(self.search or "")
         if not words:
             return None
@@ -262,14 +233,12 @@ class ListQuery:
         default_order_by: str | None,
         ascending_tiebreak_fields: Sequence[str] = (),
     ) -> list[UnaryExpression[Any]]:
-        """
-        Build the ORDER BY clauses, always ending with the primary key.
+        """Build the ORDER BY clauses, always ending with the primary key: without it
+        limit/offset pagination over a non-unique column duplicates and skips rows.
 
-        The primary key tiebreaker is not optional: limit/offset pagination over
-        a non-unique sort column silently duplicates and skips rows between pages.
-        It follows the query's direction, except under a field listed in
-        `ascending_tiebreak_fields`: a coarse rank such as a priority is read
-        top rank first, and inside one rank the oldest row first.
+        It follows the query's direction, except under a field of
+        `ascending_tiebreak_fields`: a priority is read top first, and inside one
+        rank the oldest row first.
         """
         field, column = self._resolve_order_column(
             model, sortable_fields, default_order_by
@@ -281,18 +250,9 @@ class ListQuery:
             "asc" if field in ascending_tiebreak_fields else self.order
         )
 
-        # `getattr(model, name)` yields an `InstrumentedAttribute`; `.expression`
-        # normalizes it to a `Column`-like object comparable with the raw `Column`
-        # objects from `inspect(model).primary_key`. The two are never the same
-        # Python object (the ORM wraps the mapped column in an annotated proxy),
-        # so identity comparison always fails; `==` would build a SQL expression
-        # instead of a boolean. Comparing the plain `.name` attribute is a normal
-        # string comparison and avoids both traps. `chosen` can be an
-        # expression that has no `.name` at all (a hybrid property, a
-        # relationship comparator) despite passing `_assert_list_query_fields`
-        # for the *searchable* half of a different field, so the lookup is
-        # defensive: `getattr(..., "name", None)` instead of a bare attribute
-        # access, and the comparison only runs when a name was found.
+        # By name: the ORM annotates the mapped column, so it is never the same
+        # object as the one in `primary_key`, and `==` builds SQL. A fallback
+        # `created_at` that is not a column has no name.
         chosen = column.expression if column is not None else None
         chosen_name = getattr(chosen, "name", None)
         for primary_key_column in inspect(model).primary_key:
@@ -308,8 +268,7 @@ class ListQuery:
         sortable_fields: Sequence[str],
         default_order_by: str | None,
     ) -> tuple[str | None, Any]:
-        """The field the list sorts by and its column, `(None, None)` when the
-        model has none to fall back to."""
+        """`(None, None)` when the model has no column to fall back to."""
         if self.order_by is not None:
             if self.order_by not in sortable_fields:
                 raise FilteringError("Ordering by the requested field is not supported")
@@ -326,22 +285,18 @@ class ListQuery:
     def _directed(
         self, column: Any, order: SortOrder | None = None
     ) -> UnaryExpression[Any]:
-        """Order one column in `order`, by default this query's direction,
-        NULLs last.
+        """Order one column, NULLs last.
 
-        `NULLS LAST` is added only where a NULL can occur. On a `NOT NULL`
-        column it changes no result, but `DESC NULLS LAST` does not match a
-        plain ascending btree scanned backwards (that yields `NULLS FIRST`), so
-        it would turn an index scan into a `Sort` over the whole table. An
-        expression whose nullability is unknown (a hybrid property) keeps it.
+        `NULLS LAST` is added only where a NULL can occur: `DESC NULLS LAST` does
+        not match a plain btree scanned backwards and would turn an index scan into
+        a sort.
         """
         direction = order if order is not None else self.order
         ordered = column.asc() if direction == "asc" else column.desc()
         if _may_be_null(column):
             ordered = ordered.nulls_last()
-        # SQLAlchemy's operator mixins type `.asc()`/`.nulls_last()` as
-        # `ColumnOperators`, the loosest common return type across all its
-        # column-like inputs; the concrete runtime type is a `UnaryExpression`.
+        # SQLAlchemy types `.asc()` and `.nulls_last()` as the looser
+        # `ColumnOperators`.
         return cast(UnaryExpression[Any], ordered)
 
 

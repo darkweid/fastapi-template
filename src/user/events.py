@@ -24,13 +24,9 @@ class UserSignedIn(DomainEvent):
 
 
 class UserSignInFailed(DomainEvent):
-    """No `object_type`: a failed sign-in may name no existing account at all.
-
-    The address is stored unmasked, unlike in application logs. This row is the
-    answer to "who tried to get into this account", it is readable only with
-    `Permission.VIEW_LOGS`, and a masked address cannot be matched against the
-    account it targeted.
-    """
+    """No `object_type`: a failed sign-in may name no existing account. The address is
+    stored unmasked, readable only with `Permission.VIEW_LOGS`: a masked one could
+    not be matched against the account it targeted."""
 
     code = "user.sign_in_failed"
 
@@ -46,8 +42,8 @@ class UserSignedOut(DomainEvent):
 
 
 class UserRefreshReuseDetected(DomainEvent):
-    """A rotated-out refresh token of the account came back, so either the
-    owner or a thief holds a copy the other already used. Its session ended."""
+    """A rotated-out refresh token came back, so the owner or a thief holds a copy the
+    other already used. Its session ended."""
 
     code = "user.refresh_reuse_detected"
     object_type = ObjectType.USER
@@ -61,10 +57,8 @@ class UserPasswordChanged(DomainEvent):
 
 
 class UserPasswordResetRequested(DomainEvent):
-    """Recorded against the account the reset was asked for, by an actor that
-    has proved nothing yet - anyone may type an address into that form. The
-    pair of this row and `user.password_reset` is what tells a takeover attempt
-    from an owner who forgot their password."""
+    """By an actor that has proved nothing yet: this row and `user.password_reset`
+    together tell a takeover attempt from a forgotten password."""
 
     code = "user.password_reset_requested"
     object_type = ObjectType.USER

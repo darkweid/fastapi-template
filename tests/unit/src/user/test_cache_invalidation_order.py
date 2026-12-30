@@ -10,7 +10,6 @@ import pytest
 
 from scripts.app.create_admin import ensure_admin
 from src.core.auth.session_issuance import issue_session_pair
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.errors.exceptions import ServiceUnavailableException
 from src.event_log.actor import Actor
 from src.user.auth.realm import (
@@ -32,6 +31,7 @@ from tests.factories.token_factory import (
     build_verification_token,
 )
 from tests.factories.user_factory import build_user
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
 from tests.fakes.users import FakeUsersRepository
@@ -101,8 +101,8 @@ def scene(fake_redis: InMemoryRedis, cache: InMemoryCache, flow: str) -> Scene:
 
 @each_flow
 async def test_a_refused_invalidation_ends_no_session_and_no_link(scene: Scene) -> None:
-    """Raised after them, it rolled the change back and left the user signed out with
-    a spent link."""
+    """Raised after them, it would roll the change back and leave the user signed out
+    with a spent link."""
     run = await scene.prepare()
     before = set(scene.redis.keys_snapshot())
     scene.cache.invalidate = AsyncMock(  # type: ignore[method-assign]

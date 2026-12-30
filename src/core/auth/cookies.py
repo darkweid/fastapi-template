@@ -14,22 +14,15 @@ from src.main.config import CookieConfig
 logger = get_logger(__name__)
 
 CSRF_HEADER_NAME: Final[str] = "X-CSRF-Token"
-# The CSRF cookie is deliberately site-wide: per RFC 6265 path matching, a
-# same-origin SPA served at "/" could never read a cookie scoped to the refresh
-# route, breaking every browser refresh. This costs nothing since the value is a
-# signature that is worthless without the httponly refresh cookie.
+# Site-wide: an SPA served at "/" cannot read a cookie scoped to the refresh
+# route. The value is worthless without the httponly refresh cookie.
 CSRF_COOKIE_PATH: Final[str] = "/"
 
 CSRF_FAILURE_MESSAGE: Final[str] = "CSRF validation failed"
 
 
 class TokenCookieResponder:
-    """
-    Owns the auth cookie policy and the CSRF check bound to it.
-
-    Holds the cookie names, path, lifetime and browser flags, so every place that
-    writes or clears an auth cookie goes through one object with one policy.
-    """
+    """The auth cookie policy of one realm and the CSRF check bound to it."""
 
     def __init__(
         self,
@@ -46,16 +39,11 @@ class TokenCookieResponder:
         response: Response,
         transport: TokenTransport,
     ) -> TokenModel:
-        """
-        Shape the token response for the requested transport.
+        """Shape the token response for the requested transport.
 
-        For COOKIE the refresh token is written to an httponly cookie, its CSRF
-        signature to a readable one and to the response body, and the refresh token
-        is stripped from the body so that httponly actually means something. The CSRF
-        token is echoed in the body because a cross-origin SPA cannot read an
-        API-origin cookie from JS at any path. For BODY nothing is written to the
-        response headers at all: a native client should never receive a cookie, and
-        it needs no CSRF token because it authenticates with a header.
+        COOKIE moves the refresh token from the body to an httponly cookie and adds
+        the CSRF token to the body, because a cross-origin SPA cannot read an
+        API-origin cookie. BODY sets no cookie and needs no CSRF token.
         """
         if transport is TokenTransport.BODY:
             return tokens
@@ -67,56 +55,23 @@ class TokenCookieResponder:
             )
 
         csrf_token = build_csrf_token(refresh_token, self._config.CSRF_SECRET_KEY)
-        self._set_cookie(
-            response,
-            self._realm.refresh_cookie,
-            refresh_token,
-            path=self._realm.refresh_cookie_path,
-            httponly=True,
-        )
-        self._set_cookie(
-            response,
-            self._realm.csrf_cookie,
-            csrf_token,
-            path=CSRF_COOKIE_PATH,
-            httponly=False,
-        )
-        # bandit reads a literal next to a "refresh_token" key as a hardcoded
-        # credential; here it is the opposite - the field is cleared so the token
-        # leaves only in the cookie.
+        self._set_cookies(response, refresh_token, csrf_token, max_age=self._max_age)
+        # bandit reads a literal next to a "refresh_token" key as a credential;
+        # here the field is cleared.
         return tokens.model_copy(
             update={"refresh_token": None, "csrf_token": csrf_token}  # nosec B105
         )
 
     def clear(self, response: Response, transport: TokenTransport) -> None:
-        """Expire both auth cookies. A no-op for clients that never received them."""
+        """Expire both auth cookies; a no-op for BODY."""
         if transport is TokenTransport.BODY:
             return
 
-        self._set_cookie(
-            response,
-            self._realm.refresh_cookie,
-            "",
-            path=self._realm.refresh_cookie_path,
-            httponly=True,
-            max_age=0,
-        )
-        self._set_cookie(
-            response,
-            self._realm.csrf_cookie,
-            "",
-            path=CSRF_COOKIE_PATH,
-            httponly=False,
-            max_age=0,
-        )
+        self._set_cookies(response, "", "", max_age=0)
 
     def verify_csrf(self, refresh_token: str, provided: str | None) -> None:
-        """
-        Reject a cookie-borne refresh whose CSRF token is missing or wrong.
-
-        Both failure modes return the same message: telling a caller which half of
-        the pair was wrong only helps an attacker.
-        """
+        """Both failures return one message, so an attacker does not learn which half
+        was wrong."""
         if verify_csrf_token(refresh_token, provided, self._config.CSRF_SECRET_KEY):
             return
 
@@ -127,23 +82,21 @@ class TokenCookieResponder:
 
         raise CsrfFailedError(CSRF_FAILURE_MESSAGE)
 
-    def _set_cookie(
-        self,
-        response: Response,
-        key: str,
-        value: str,
-        *,
-        path: str,
-        httponly: bool,
-        max_age: int | None = None,
+    def _set_cookies(
+        self, response: Response, refresh_token: str, csrf_token: str, *, max_age: int
     ) -> None:
-        response.set_cookie(
-            key=key,
-            value=value,
-            max_age=self._max_age if max_age is None else max_age,
-            path=path,
-            domain=self._config.COOKIE_DOMAIN,
-            secure=self._config.COOKIE_SECURE,
-            httponly=httponly,
-            samesite=self._config.COOKIE_SAMESITE,
-        )
+        realm = self._realm
+        for key, value, path, httponly in (
+            (realm.refresh_cookie, refresh_token, realm.refresh_cookie_path, True),
+            (realm.csrf_cookie, csrf_token, CSRF_COOKIE_PATH, False),
+        ):
+            response.set_cookie(
+                key=key,
+                value=value,
+                max_age=max_age,
+                path=path,
+                domain=self._config.COOKIE_DOMAIN,
+                secure=self._config.COOKIE_SECURE,
+                httponly=httponly,
+                samesite=self._config.COOKIE_SAMESITE,
+            )

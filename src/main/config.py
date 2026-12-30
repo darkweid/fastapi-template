@@ -2,15 +2,17 @@ from functools import lru_cache
 import json
 import os
 import re
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 from urllib.parse import quote, urlparse, urlsplit
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     SecretStr,
     StringConstraints,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -23,12 +25,12 @@ from src.core.proxy_headers import (
     unmatchable_trusted_hosts,
 )
 
-# Shortest secret the app accepts anywhere. Matches the HMAC-SHA256 block size,
-# which is the weakest signature the JWT algorithm allowlist permits.
+# The block size of HMAC-SHA256, the weakest signature the JWT allowlist
+# permits.
 SECRET_MIN_LENGTH = 32
 
-# An Origin header as a browser writes it, the default port left out. Any scheme:
-# a mobile shell sends `capacitor://localhost`.
+# An Origin header as a browser writes it, the default port left out. Any
+# scheme: a mobile shell sends `capacitor://localhost`.
 _ORIGIN = re.compile(
     r"(?P<scheme>[a-z][a-z0-9+.-]*)://"
     r"(?:[a-z0-9_.-]+|\[[0-9a-f:.]+\])"
@@ -45,12 +47,18 @@ def _is_origin(value: str) -> bool:
     return port <= 65535 and port != _DEFAULT_PORTS.get(match["scheme"])
 
 
-class Section(BaseSettings):
-    """
-    Every section extends this one.
+def _none_if_blank(value: Any) -> Any:
+    return None if isinstance(value, str) and not value.strip() else value
 
-    A failed validation is printed with the setting's name and without its value:
-    the value is often a password, and the error ends up in the deploy log.
+
+BlankAsNone = Annotated[str | None, BeforeValidator(_none_if_blank)]
+
+
+class Section(BaseSettings):
+    """Every section extends this one.
+
+    A failed validation names the setting and not its value: it is often a password,
+    and the error ends up in the deploy log.
     """
 
     model_config = SettingsConfigDict(extra="ignore", hide_input_in_errors=True)
@@ -62,13 +70,13 @@ class S3Config(Section):
     S3_ACCESS_KEY_ID: str | None = None
     S3_SECRET_ACCESS_KEY: str | None = None
     S3_REGION_NAME: str | None = None
-    # At most 7 days, the longest lifetime S3 signs.
+    # The longest lifetime S3 signs is 7 days.
     S3_PRE_SIGNED_URL_SECONDS: int = Field(300, gt=0, le=604800)
-    S3_ENDPOINT_URL: str | None = None
-    S3_ADDRESSING_STYLE: str | None = None
+    S3_ENDPOINT_URL: BlankAsNone = None
+    S3_ADDRESSING_STYLE: BlankAsNone = None
     S3_SIGNATURE_VERSION: str = "s3v4"
     S3_VERIFY_SSL: bool = True
-    S3_CA_BUNDLE: str | None = None
+    S3_CA_BUNDLE: BlankAsNone = None
     S3_TREAT_ACCESS_DENIED_AS_MISSING: bool = False
     S3_CONNECT_TIMEOUT_SECONDS: int = Field(5, gt=0)
     S3_READ_TIMEOUT_SECONDS: int = Field(120, gt=0)
@@ -76,36 +84,11 @@ class S3Config(Section):
     S3_RETRY_MODE: str = "standard"
     S3_MAX_UPLOAD_SIZE_BYTES: int = Field(20 * 1024 * 1024, gt=0)
 
-    @field_validator(
-        "S3_ENDPOINT_URL",
-        "S3_ADDRESSING_STYLE",
-        "S3_CA_BUNDLE",
-        mode="before",
-    )
-    @classmethod
-    def normalize_optional_fields(cls, value: Any) -> str | None:
-        if value is None:
-            return None
-        if isinstance(value, str) and value.strip() == "":
-            return None
-        return str(value)
-
     @field_validator("S3_SIGNATURE_VERSION", "S3_RETRY_MODE", mode="before")
     @classmethod
-    def normalize_string_fields(cls, value: Any) -> str:
-        if value is None:
-            return ""
-        return str(value).strip()
-
-    @field_validator("S3_SIGNATURE_VERSION")
-    @classmethod
-    def default_signature_version(cls, value: str) -> str:
-        return value or "s3v4"
-
-    @field_validator("S3_RETRY_MODE")
-    @classmethod
-    def default_retry_mode(cls, value: str) -> str:
-        return value or "standard"
+    def replace_blank_with_default(cls, value: Any, info: ValidationInfo) -> Any:
+        name = cast(str, info.field_name)
+        return str(value).strip() or cls.model_fields[name].default
 
     @model_validator(mode="after")
     def require_credentials_when_enabled(self) -> S3Config:
@@ -149,27 +132,18 @@ class RedisConfig(Section):
     # Per client and process. A command above it waits for a free connection.
     REDIS_MAX_CONNECTIONS: int = Field(50, gt=0)
 
+    def _dsn(self, database: str) -> str:
+        # A generated password may contain @ / % : and break the URL.
+        password = quote(self.REDIS_PASSWORD, safe="")
+        return f"redis://:{password}@{self.REDIS_HOST}:{self.REDIS_PORT}/{database}"
+
     @property
     def dsn(self) -> str:
-        # quote(safe="") because generated passwords routinely contain @ / % :
-        # and every URL parser downstream would silently misread the DSN.
-        return (
-            f"redis://:"
-            f"{quote(self.REDIS_PASSWORD, safe='')}@"
-            f"{self.REDIS_HOST}:"
-            f"{self.REDIS_PORT}/"
-            f"{self.REDIS_DATABASE}"
-        )
+        return self._dsn(self.REDIS_DATABASE)
 
     @property
     def tasks_dsn(self) -> str:
-        return (
-            f"redis://:"
-            f"{quote(self.REDIS_PASSWORD, safe='')}@"
-            f"{self.REDIS_HOST}:"
-            f"{self.REDIS_PORT}/"
-            f"{self.REDIS_TASKS_DATABASE}"
-        )
+        return self._dsn(self.REDIS_TASKS_DATABASE)
 
 
 _INVALID_CACHE_REDIS_URL = (
@@ -181,9 +155,8 @@ class CacheConfig(Section):
     CACHE_ENABLED: bool = True
     CACHE_DEFAULT_TTL: int = Field(60, gt=0)
     CACHE_KEY_PREFIX: str = "cache"
-    # Blank keeps the cache on the application's Redis. A URL moves the cache, in
-    # the API and the worker alike, to an instance of its own, which may run an
-    # eviction policy. SecretStr because the URL carries that instance's password.
+    # Blank keeps the cache on the application's Redis; a URL moves it, in the
+    # API and the worker alike, to an instance that may run an eviction policy.
     CACHE_REDIS_URL: SecretStr = SecretStr("")
 
     @field_validator("CACHE_REDIS_URL")
@@ -196,7 +169,7 @@ class CacheConfig(Section):
         if parts.scheme == "unix":
             # The socket path follows the credentials, so a raw reserved
             # character in the password moves its tail, `@` included, into the
-            # path, query or fragment - and redis-py names the path it fails on.
+            # path, query or fragment, and redis-py names the path it fails on.
             leaked = "@" in parts.path + parts.query + parts.fragment
             if not parts.path or leaked:
                 raise ValueError(_INVALID_CACHE_REDIS_URL)
@@ -207,8 +180,7 @@ class CacheConfig(Section):
                 "unix:// URL"
             )
         # A `/`, `#` or `?` left raw in the password ends the netloc early, and
-        # redis-py then fails on a "port" made of the password, quoting it. The
-        # same parse here fails first, with a message that quotes nothing.
+        # redis-py then fails on a "port" made of the password, quoting it.
         try:
             addressable = bool(parts.hostname) and parts.port != 0
         except ValueError:
@@ -219,10 +191,7 @@ class CacheConfig(Section):
 
     @property
     def dedicated_redis_url(self) -> str | None:
-        """
-        The URL of the cache's own instance, or None while the cache runs on the
-        application client - or is switched off, which needs no instance at all.
-        """
+        """None while the cache runs on the application client or is switched off."""
         url = self.CACHE_REDIS_URL.get_secret_value()
         return url if url and self.CACHE_ENABLED else None
 
@@ -234,8 +203,7 @@ class SentryConfig(Section):
 
 
 class HttpConfig(Section):
-    # Sent on every outgoing request (src/core/http). Blank derives
-    # "<project-name>/<VERSION>" from PROJECT_NAME and VERSION.
+    # Sent on every outgoing request. Blank means "<project-name>/<VERSION>".
     HTTP_USER_AGENT: str = Field("", max_length=256)
 
     @field_validator("HTTP_USER_AGENT")
@@ -248,31 +216,14 @@ class HttpConfig(Section):
 
 
 class CookieConfig(Section):
-    """Policy for auth cookies. Applied by TokenCookieResponder."""
-
     COOKIE_SECURE: bool = True
     COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
-    COOKIE_DOMAIN: str | None = None
+    COOKIE_DOMAIN: BlankAsNone = None
     CSRF_SECRET_KEY: str = Field(min_length=SECRET_MIN_LENGTH)
-
-    @field_validator("COOKIE_DOMAIN", mode="before")
-    @classmethod
-    def normalize_optional_domain(cls, value: Any) -> str | None:
-        if value is None:
-            return None
-        if isinstance(value, str) and value.strip() == "":
-            return None
-        return str(value)
 
     @model_validator(mode="after")
     def reject_samesite_none_without_secure(self) -> CookieConfig:
-        """
-        Fail startup on a combination browsers silently discard.
-
-        A `SameSite=None` cookie without `Secure` is rejected by every modern
-        browser, so the app would boot cleanly and then drop every auth cookie at
-        the client with no server-side signal at all.
-        """
+        """Browsers silently drop such a cookie, with no server-side signal at all."""
         if self.COOKIE_SAMESITE == "none" and not self.COOKIE_SECURE:
             raise ValueError(
                 "COOKIE_SAMESITE=none requires COOKIE_SECURE=true: browsers reject "
@@ -282,17 +233,15 @@ class CookieConfig(Section):
 
 
 class JWTConfig(Section):
-    # A signing key shorter than the HMAC block size weakens HS256 and is almost
-    # always a placeholder left over from .env.example.
+    # A shorter key weakens HS256 and is usually a leftover placeholder.
     JWT_USER_SECRET_KEY: str = Field(min_length=SECRET_MIN_LENGTH)
     JWT_USER_VERIFY_SECRET_KEY: str = Field(min_length=SECRET_MIN_LENGTH)
     JWT_USER_RESET_PASSWORD_SECRET_KEY: str = Field(min_length=SECRET_MIN_LENGTH)
 
     ALGORITHM: Literal["HS256", "HS384", "HS512"]
 
-    # Every token names who signed it (`iss`) and which product it is for
-    # (`aud`); verification refuses a token missing either, signed by another
-    # issuer, or whose `aud` (a string or a list) does not name this product.
+    # Every token carries both, and verification refuses one with either missing
+    # or different.
     JWT_ISSUER: str = Field(min_length=1, max_length=64)
     JWT_AUDIENCE: str = Field(min_length=1, max_length=64)
 
@@ -301,21 +250,16 @@ class JWTConfig(Section):
     VERIFICATION_TOKEN_EXPIRE_MINUTES: int = Field(gt=0)
     RESET_PASSWORD_TOKEN_EXPIRE_MINUTES: int = Field(gt=0)
 
-    # How long after a rotation a replay of the rotated-out refresh token is
-    # answered with the pair that rotation handed out, as long as the refresh
-    # token of that pair has not been rotated yet: the client lost the answer,
-    # typically on a mobile network. 0 disables the window and makes every
-    # replay a reuse that ends the session. The cost of the window: a thief who
-    # replays inside it gets the same pair as the owner, and one who does so
-    # after every rotation shares the session without being detected. The upper
-    # bound only shortens the time a thief has after each rotation.
+    # How long a rotated-out refresh token is still answered with the unused pair
+    # that replaced it: the client may have lost the answer. 0 makes every replay
+    # a reuse. A thief who replays inside the window goes undetected, hence the
+    # upper bound.
     REFRESH_TOKEN_REUSE_GRACE_SECONDS: int = Field(30, ge=0, le=60)
 
     @model_validator(mode="after")
     def reject_shared_secrets(self) -> JWTConfig:
-        """A shared signing secret would let a token minted for one realm or one
-        purpose pass the signature check of another, collapsing the isolation the
-        separate key namespaces buy."""
+        """A shared secret would let a token of one realm or purpose pass the signature
+        check of another."""
         secret_fields = [
             name for name in type(self).model_fields if name.endswith("_SECRET_KEY")
         ]
@@ -339,29 +283,24 @@ class PostgresConfig(Section):
 
     DB_POOL_SIZE: int = Field(5, gt=0)
     DB_MAX_OVERFLOW: int = Field(2, ge=0)
-    # Tasks pool size + overflow must cover --max-async-tasks on the worker
-    # command (infra/docker-compose.yml): every concurrent task may hold a
-    # session, and an undersized pool surfaces as pool_timeout errors.
+    # Pool size + overflow must cover --max-async-tasks of the worker command
+    # (infra/docker-compose.yml): every concurrent task may hold a session.
     DB_TASKS_POOL_SIZE: int = Field(5, gt=0)
     DB_TASKS_MAX_OVERFLOW: int = Field(15, ge=0)
-    # Server-side session limits for the API pool, sent as connection startup
-    # parameters; 0 turns one off. A request whose code awaits something slow
-    # inside an open transaction, or a query gone wrong, otherwise holds its
-    # locks and its connection for as long as it likes. A transaction that
-    # needs more time raises its own cap with set_local_statement_timeout.
+    # Server-side session limits of the API pool; 0 turns one off. A transaction
+    # that needs more time raises its own cap with set_local_statement_timeout.
     DB_STATEMENT_TIMEOUT_SECONDS: float = Field(30, ge=0)
     DB_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS: float = Field(60, ge=0)
-    # The tasks pool runs batch jobs that cap their own statements, so it only
-    # gets the idle-in-transaction limit, and a longer one.
+    # Batch jobs cap their own statements, so the tasks pool gets only this
+    # limit.
     DB_TASKS_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS: float = Field(300, ge=0)
 
     @field_validator("POSTGRES_DB")
     @classmethod
     def reject_url_breaking_database_name(cls, value: str) -> str:
-        # SQLAlchemy's make_url treats everything after '?' as the query string
-        # and does not decode the database path segment, so a name with '?' can
-        # be neither passed raw (truncated) nor percent-encoded (renamed).
-        # Every other character survives make_url unchanged and is allowed.
+        # make_url reads what follows '?' as the query string and does not
+        # decode the database name, so such a name can be passed neither raw nor
+        # percent-encoded.
         if "?" in value:
             raise ValueError(
                 "POSTGRES_DB must not contain '?': such a name cannot be "
@@ -369,27 +308,19 @@ class PostgresConfig(Section):
             )
         return value
 
+    def _dsn(self, scheme: str) -> str:
+        user = quote(self.POSTGRES_USER, safe="")
+        password = quote(self.POSTGRES_PASSWORD, safe="")
+        address = f"{self.POSTGRES_HOST}:{self.POSTGRES_PORT}"
+        return f"{scheme}://{user}:{password}@{address}/{self.POSTGRES_DB}"
+
     @property
     def dsn_async(self) -> str:
-        # quote(safe="") because generated credentials routinely contain @ / % :
-        # and every URL parser downstream would silently misread the DSN.
-        return (
-            f"postgresql+asyncpg://"
-            f"{quote(self.POSTGRES_USER, safe='')}:"
-            f"{quote(self.POSTGRES_PASSWORD, safe='')}@"
-            f"{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/"
-            f"{self.POSTGRES_DB}"
-        )
+        return self._dsn("postgresql+asyncpg")
 
     @property
     def dsn_sync(self) -> str:
-        return (
-            f"postgresql://"
-            f"{quote(self.POSTGRES_USER, safe='')}:"
-            f"{quote(self.POSTGRES_PASSWORD, safe='')}@"
-            f"{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/"
-            f"{self.POSTGRES_DB}"
-        )
+        return self._dsn("postgresql")
 
 
 class AppConfig(Section):
@@ -397,12 +328,11 @@ class AppConfig(Section):
     DEBUG: bool = False
     TESTING: bool = False
 
-    # Read by loggers/ straight from os.environ, never through this field; it
-    # stays here so startup and check_env keep requiring the key in .env.
+    # Read by loggers/ straight from os.environ; declared so startup and
+    # check_env require the key.
     LOG_LEVEL: str
 
-    # NoDecode: pydantic-settings would otherwise require strict JSON in the
-    # env file; parse_list below accepts a comma/semicolon list too.
+    # NoDecode: pydantic-settings would otherwise insist on JSON.
     CORS_ALLOWED_ORIGINS: Annotated[list[str], NoDecode] = Field([])
     CORS_ALLOWED_CREDENTIALS: bool = True
     CORS_ALLOWED_METHODS: Annotated[
@@ -415,26 +345,24 @@ class AppConfig(Section):
     )
 
     TRUST_PROXY_HEADERS: bool
-    # Loopback plus the address ranges compose hands out on app-network
-    # (infra/docker-compose.yml), which nginx always sits in. The ranges leave
-    # out the network's gateways on purpose: Docker forwards every published-port
-    # connection it proxies from a gateway, so a trusted gateway lets any such
-    # client forge X-Forwarded-For.
+    # Loopback plus the container ranges of app-network
+    # (infra/docker-compose.yml). Its gateways stay out: Docker forwards the
+    # published-port connections it proxies from there, so a trusted gateway
+    # lets any such client forge X-Forwarded-For.
     TRUST_PROXY_HOSTS: Annotated[list[str], NoDecode] = Field(
         ["127.0.0.1", "::1", "172.30.0.128/25", "fd2b:584c:9394:0:8000::/65"]
     )
 
     PROJECT_NAME: str
 
-    # Origin of the front-end that receives users arriving from an email. Links
-    # are built from it and never from the request, because Host is client input
-    # and a reset link pointed at another domain hands over the account.
+    # Origin of the front end that mailed links point at. Never taken from the
+    # request: Host is client input, and a reset link to another domain hands
+    # over the account.
     PUBLIC_BASE_URL: str
     EMAIL_VERIFY_PATH: str = "/verify-email"
     PASSWORD_RESET_PATH: str = "/reset-password"
 
-    # Interactive docs stay open in DEBUG. Outside it they are served only when
-    # both credentials are set; unset means the app publishes no docs at all.
+    # Outside DEBUG the docs are served only when both are set.
     DOCS_USERNAME: str = ""
     DOCS_PASSWORD: str = ""
 
@@ -470,8 +398,8 @@ class AppConfig(Section):
     @field_validator("CORS_ALLOWED_ORIGINS")
     @classmethod
     def reject_what_no_browser_sends(cls, origins: list[str]) -> list[str]:
-        """Origins are compared as text, so any other spelling allows nobody and
-        nothing says so."""
+        """Origins are compared as text, so any other spelling allows nobody and nothing
+        says so."""
         for position, origin in enumerate(origins, start=1):
             if origin not in ("*", "null") and not _is_origin(origin):
                 raise ValueError(
@@ -508,15 +436,9 @@ class AppConfig(Section):
 
     @model_validator(mode="after")
     def reject_wildcard_origin_with_credentials(self) -> AppConfig:
-        """
-        Fail startup on the combination that opens the API to every site.
-
-        Starlette answers a wildcard allowlist by echoing the request's own
-        Origin back, so paired with allow_credentials any third-party page can
-        make credentialed cross-origin calls and read the responses. "null" is
-        the same hole wearing a different hat: a sandboxed iframe or a data:
-        document sends `Origin: null`, and any page can open one.
-        """
+        """Starlette answers a wildcard by echoing the request's Origin, so with
+        credentials any site can read the responses. "null" is as open: any page can
+        send it from a sandboxed iframe."""
         unsafe = {"*", "null"} & {
             origin.strip().lower() for origin in self.CORS_ALLOWED_ORIGINS
         }
@@ -530,15 +452,8 @@ class AppConfig(Section):
 
     @model_validator(mode="after")
     def reject_wildcard_proxy_trust(self) -> AppConfig:
-        """
-        Fail startup when every proxy hop, or a range that wide, is trusted.
-
-        With a wildcard nothing in the forwarded chain is attacker-free, so the
-        resolver has no honest end to start from and the rate limiter ends up
-        keyed by a value the caller writes. `0.0.0.0/0` and `::/0` are that
-        wildcard spelled as a range, so a range wider than the prefix floor is
-        refused too. List the edge addresses or ranges instead.
-        """
+        """With every hop trusted, or a range that wide, the chain has no honest end and
+        callers choose their own rate-limit key."""
         if "*" in [host.strip() for host in self.TRUST_PROXY_HOSTS]:
             raise ValueError(
                 "TRUST_PROXY_HOSTS=* would trust the whole X-Forwarded-For "
@@ -562,16 +477,9 @@ class AppConfig(Section):
 
     @model_validator(mode="after")
     def validate_docs_credentials(self) -> AppConfig:
-        """
-        Keep the docs password brute-force resistant, or absent.
-
-        Both blank means the docs are simply not published, which is a valid
-        choice. Once they are published, the password is the only thing in
-        front of a full map of the API, so it answers to the same minimum as
-        every other secret. HTTP Basic transports credentials as base64 of a
-        latin-1 string and FastAPI decodes them as ASCII, so a non-ASCII
-        password would lock the operator out with no way to tell why.
-        """
+        """Once published, the docs map the whole API behind this password alone. ASCII
+        only: FastAPI decodes HTTP Basic as ASCII, so any other password locks the
+        operator out."""
         if not (self.DOCS_USERNAME or self.DOCS_PASSWORD):
             return self
 
@@ -606,15 +514,8 @@ class Config(BaseModel):
 
 @lru_cache
 def get_settings() -> Config:
-    """
-    Cached settings factory. Override in tests via monkeypatching or dependency
-    overrides; a test that changes the environment must call
-    `get_settings.cache_clear()`.
-
-    The env file is chosen per call rather than pinned on the models, so that
-    flipping TESTING (and clearing the cache) reloads from the other file.
-    Environment variables win over the file, as they must in a deploy.
-    """
+    """The env file is chosen per call: a test that changes TESTING or the environment
+    calls `get_settings.cache_clear()`."""
     env_file = ".env.test" if os.getenv("TESTING") == "true" else ".env"
     return Config(
         app=AppConfig(_env_file=env_file),

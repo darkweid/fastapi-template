@@ -48,8 +48,6 @@ def test_throttle_key_is_realm_scoped_and_hashes_the_identifier() -> None:
 
 
 def test_login_failures_is_a_throttle_scope() -> None:
-    """login_failures must keep producing the exact key it produced before the
-    generic method existed, or every live lockout counter is orphaned."""
     keys = AuthRedisKeyBuilder("client")
 
     assert keys.login_failures("someone") == keys.throttle("login-fail", "someone")

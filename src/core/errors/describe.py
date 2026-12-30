@@ -28,8 +28,8 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 _DIAGNOSTICS = ("constraint_name", "table_name", "column_name")
 
 # Their text can carry a row, a bound value, an address, a URL, an object key, a
-# Redis command or the text that was decoded; PendingRollbackError quotes the
-# error that rolled its session back.
+# Redis command or the decoded text; PendingRollbackError quotes the error that
+# rolled its session back.
 _ECHOING_ERRORS = (
     StatementError,
     PendingRollbackError,
@@ -45,9 +45,9 @@ _ECHOING_ERRORS = (
     UnicodeError,
 )
 
-# 08: connection exceptions, 08P01 among them: PgBouncer answers it for a failed
-# server login and a full pool; 57P0x: the server is starting, stopping or ended
-# the session; 53300: no connection slot left.
+# 08: connection exceptions (PgBouncer answers 08P01 for a failed server login
+# and a full pool); 57P0x: the server is starting, stopping or ended the
+# session; 53300: no connection slot left.
 _OUTAGE_SQLSTATE_PREFIXES = ("08", "57P0", "53300")
 # Closes the connection as well, but the database is gone for good.
 _DATABASE_DROPPED = "57P04"
@@ -57,18 +57,14 @@ _SAFE_CODE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 # Where FastAPI says a value came from: the first part of its locations.
 _FASTAPI_SOURCES = frozenset({"response", "body", "query", "path", "header", "cookie"})
 
-# One bad row fails a list a thousand times, and a retry loop chains every attempt.
+# One bad row fails a list a thousand times, and a retry loop chains every
+# attempt.
 _MAX_DESCRIBED = 10
 
 
 def _diagnostic(error: StatementError, name: str) -> str | None:
-    """
-    Read one diagnostic field wherever the driver put it.
-
-    SQLAlchemy's asyncpg adapter copies only `sqlstate` onto the DBAPI error
-    and keeps the asyncpg exception, which has the rest, as its `__cause__`;
-    psycopg exposes them under `.diag`.
-    """
+    """SQLAlchemy's asyncpg adapter copies only `sqlstate` onto the DBAPI error and
+    keeps the rest on its `__cause__`; psycopg exposes them under `.diag`."""
     driver_error = error.orig
     for source in (
         driver_error,
@@ -94,24 +90,16 @@ def _schema_objects(error: StatementError) -> list[str]:
 
 
 def describe_integrity_error(error: IntegrityError) -> str:
-    """
-    Name the violation by its SQLSTATE and schema objects, never by its values.
-
-    The driver's message carries the DETAIL line (`Key (email)=(...) already
-    exists`, `Failing row contains (...)`), which echoes whatever a caller
-    sent, so neither it nor `str(error)` goes to a log or to Sentry.
-    """
+    """Name the violation by its SQLSTATE and schema objects. The driver's message
+    echoes the row (`Key (email)=(...) already exists`), so neither it nor
+    `str(error)` goes to a log or to Sentry."""
     return " ".join([f"sqlstate={sqlstate_of(error)}", *_schema_objects(error)])
 
 
 def describe_database_error(error: StatementError | PoolTimeoutError) -> str:
-    """
-    Name a failed statement by its classes, SQLSTATE and schema objects.
-
-    `hide_parameters` drops the parameter list, not the driver's own text,
-    which quotes the bound value as well (`invalid input for query argument
-    $1: ...`), so `str(error)` never goes to a log or to Sentry.
-    """
+    """Name a failed statement by its classes, SQLSTATE and schema objects.
+    `hide_parameters` drops the parameter list, not the driver's own text, which
+    quotes the bound value too."""
     if isinstance(error, PoolTimeoutError):
         return "PoolTimeoutError"
     parts = [type(error).__name__]
@@ -124,15 +112,12 @@ def describe_database_error(error: StatementError | PoolTimeoutError) -> str:
 
 
 def is_database_outage(error: StatementError | PoolTimeoutError) -> bool:
-    """
-    Whether the database could not be reached, as opposed to refusing the work.
+    """Whether the database could not be reached, as opposed to refusing the work.
 
-    SQLAlchemy's asyncpg dialect raises no OperationalError of its own: the
-    engines' `do_connect` listener makes one for a connection that could not be
-    opened, and a connection lost later is known by its SQLSTATE or by
-    `connection_invalidated`. A session the server ended for idling in a
-    transaction counts too, since the driver reports it as a closed connection.
-    A wrong password, a missing or dropped database and a statement timeout do not.
+    The engines' `do_connect` listener makes an OperationalError of a failed
+    connect; a connection lost later is known by its SQLSTATE or
+    `connection_invalidated`. A wrong password, a missing database and a statement
+    timeout do not count.
     """
     if isinstance(error, DBAPIError) and sqlstate_of(error) == _DATABASE_DROPPED:
         return False
@@ -198,14 +183,11 @@ def _describe_locations(errors: Sequence[Mapping[str, Any]]) -> str:
 
 
 def describe_validation_error(exc: ValidationError) -> str:
-    """
-    Summarize a backend ValidationError by model, location and error type.
+    """Summarize a backend ValidationError by model, location and error type.
 
-    `str(exc)` prints every `input_value`, `errors()` carries `input` and a
-    `ctx` that can repeat it, and a validator's own message may quote it, so
-    none of them reach a log line or Sentry. A location can echo input as well
-    (a dict key, a forbidden extra field), so every part of it that is not a
-    declared field name is printed as `*`.
+    Its text, `input` and `ctx` can all repeat the input. A location can too (a dict
+    key, a forbidden extra field), so a part that is not a declared field name is
+    printed as `*`.
     """
     errors = exc.errors(include_url=False, include_context=False, include_input=False)
     return f"{exc.title}: {_describe_locations(errors)}"
@@ -235,8 +217,8 @@ def printed(error: BaseException, render: Callable[[BaseException], str] = str) 
 
 
 def describe_error(error: BaseException) -> str:
-    """What may be logged about any exception: its class, plus the safe fields
-    of the ones that have some. A project exception's message is our own text."""
+    """What may be logged about any exception: its class and its safe fields. A project
+    exception's message is our own text."""
     if isinstance(error, (StatementError, PoolTimeoutError)):
         return describe_database_error(error)
     if isinstance(error, ValidationError):
@@ -258,8 +240,8 @@ def describe_error(error: BaseException) -> str:
 def _printed_with(error: BaseException) -> Iterator[BaseException]:
     """`error` and whatever a traceback of it prints: causes, contexts, group members.
 
-    A loop and not a recursion: a retry loop can chain more errors than the
-    interpreter allows frames.
+    A loop, because a retry loop can chain more errors than the interpreter allows
+    frames.
     """
     seen: set[int] = set()
     pending: list[BaseException | None] = [error]
@@ -277,11 +259,9 @@ def _printed_with(error: BaseException) -> Iterator[BaseException]:
 
 
 def raised_at(error: BaseException, *, above: Path | None = None) -> str:
-    """` at file:line function`: the innermost frame of our own code, or of a
-    library when there is none. Empty for an error that was never raised.
-
-    Code under `above` counts as a library: the place is then its caller.
-    """
+    """` at file:line function`: the innermost frame of our own code, or of a library
+    when there is none; empty for an error never raised. Code under `above` counts as
+    a library."""
     place = ""
     ours = False
     for frame, line in traceback.walk_tb(error.__traceback__):
@@ -299,12 +279,8 @@ def raised_at(error: BaseException, *, above: Path | None = None) -> str:
 
 
 def _describe_with_chain(error: BaseException) -> str:
-    """
-    `error` and, by class and place, what a traceback of it would print below it.
-
-    A stand-in has the traceback of `error` alone, which for a wrapper or a task
-    group ends where the fault was collected, not where it happened.
-    """
+    """`error` and, by class and place, what a traceback would print below it: for a
+    wrapper or a task group its own traceback ends where the fault was collected."""
     # The driver's own errors are named in the description of the statement's.
     drivers: set[int] = set()
     below: list[str] = []
@@ -327,10 +303,8 @@ def scrub(error: BaseException) -> ScrubbedError:
 def reportable(
     error: BaseException, also_echoing: tuple[type[BaseException], ...] = ()
 ) -> BaseException:
-    """
-    `error` itself, or a scrubbed stand-in when its traceback would echo input.
+    """`error` itself, or a scrubbed stand-in when its traceback would echo input.
 
-    For code that meets any exception and must keep the text of an ordinary one.
     `also_echoing` names classes whose text quotes input in the caller's own work.
     """
     echoing = (*_ECHOING_ERRORS, *also_echoing)

@@ -1,17 +1,15 @@
 #!/usr/bin/env bash
 # Exits 0 when PostgreSQL archives its WAL, 1 with the way on when it does not.
-#
-# `pgbackrest check` and a backup look for a segment by its name, and the archive can hold
-# that name from another history of the database: then both pass while every push fails.
-# So no result and no restore command counts before this has passed.
+# `pgbackrest check` and a backup look for a segment by name, which the archive can hold from
+# another history of the database: both then pass while every push fails.
 set -euo pipefail
 
 # After an outage the archiver sleeps up to a minute before it tries again.
 LIMIT="${ARCHIVER_WAIT_SECONDS:-300}"
 waited=0
 while true; do
-    # A waiting segment is a bad sign too until an attempt succeeds during this wait: a
-    # crash empties the statistics, and the next failure can be a minute away.
+    # A waiting segment counts too until an attempt succeeds: a crash empties the statistics,
+    # and the next failure can be a minute away.
     if ! stuck="$(psql -XAtq -U "${PGBACKREST_PG1_USER:-}" -d postgres -c \
         "SELECT CASE
              WHEN last_failed_time > coalesce(last_archived_time, '-infinity') THEN last_failed_wal

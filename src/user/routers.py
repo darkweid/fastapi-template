@@ -51,11 +51,10 @@ router.include_router(auth_router, prefix="/auth")
 
 @router.get(
     "/me",
-    response_model=UserProfileViewModel,
 )
 async def get_user_profile(
-    # Deliberate opt-out of the admission gate: a blocked or unverified account
-    # must still see its own is_verified / is_active state.
+    # No admission gate: a blocked or unverified account must still see its own
+    # state.
     current_user: Annotated[User, Depends(get_authenticated_user)],
 ) -> UserProfileViewModel:
     """
@@ -64,7 +63,7 @@ async def get_user_profile(
     return UserProfileViewModel.model_validate(current_user)
 
 
-@router.get("/{user_id}", response_model=UserSummaryViewModel)
+@router.get("/{user_id}")
 @cached_route(
     key_builder=user_summary_route_key,
     ttl=60,
@@ -87,7 +86,7 @@ async def get_user_info_by_id(
     return UserSummaryViewModel.model_validate(user)
 
 
-@router.patch("/me", response_model=UserProfileViewModel)
+@router.patch("/me")
 async def update_user_profile(
     user_form_data: UserProfileUpdateModel,
     current_user: Annotated[User, Depends(get_current_user)],
@@ -106,7 +105,6 @@ async def update_user_profile(
 
 @router.patch(
     "/me/password",
-    response_model=SuccessResponse,
     dependencies=[
         Depends(
             RateLimiter(times=5, minutes=60, identifier=get_user_id_from_access_token)

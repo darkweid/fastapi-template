@@ -26,11 +26,10 @@ def _rate_limiters(dependant: Dependant) -> list[RateLimiter]:
 
 
 def _routes(app: FastAPI) -> Iterator[tuple[str, APIRoute]]:
-    # `app.routes` nests included routers behind `_IncludedRouter` wrappers, so a
-    # mounted path is only visible through the effective route contexts. See the
-    # note in tests/unit/src/user/auth/test_token_transport.py: this traversal
-    # helper is a FastAPI internal, and an ImportError after an upgrade means the
-    # helper needs replacing, not the assertion.
+    # `app.routes` nests included routers, so a mounted path shows only in the
+    # effective route contexts. `iter_route_contexts` is internal to FastAPI: an
+    # ImportError here after an upgrade is about the traversal, not the
+    # assertion.
     for route_context in routing.iter_route_contexts(app.routes):
         route = route_context.original_route
         if isinstance(route, APIRoute) and route_context.path is not None:

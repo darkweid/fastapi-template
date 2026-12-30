@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# A run that stops between writing a configuration file and restarting its daemon leaves
-# files the next run finds unchanged. That next run must restart the daemon all the
-# same: sshd would otherwise go on admitting what the file already forbids. The times
-# say nothing about a unit that started while the clock was ahead, so a run that writes
-# a file restarts its daemon whatever they say.
+# After a run stopped between writing a file and restarting its daemon, the next run must
+# restart the daemon: sshd would go on admitting what the file forbids. File times say
+# nothing about a unit started while the clock was ahead, so a run that writes a file
+# restarts its daemon whatever they say.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

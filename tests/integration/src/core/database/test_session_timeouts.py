@@ -1,9 +1,5 @@
-"""Session-level timeouts the app engine sends at connection startup.
-
-Whether asyncpg's startup parameters reach the server, whether a transaction can still
-override them, and whether the server really ends an idle transaction are all server
-behaviour a fake session cannot show.
-"""
+"""Whether asyncpg's startup parameters reach the server, a transaction can override
+them and the server ends an idle transaction is all server behaviour."""
 
 import asyncio
 from collections.abc import AsyncGenerator

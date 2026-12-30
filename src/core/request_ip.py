@@ -4,12 +4,10 @@ from fastapi import Request
 
 
 def parse_ip(value: str) -> IPv4Address | IPv6Address | None:
-    """
-    One address for every spelling of it, None for anything else.
+    """One address for every spelling of it, None for anything else.
 
-    A dual-stack socket names an IPv4 peer `::ffff:a.b.c.d`, which is that IPv4
-    address here. A zone (`fe80::1%eth0`) is dropped: it names an interface of
-    this host, and an `INET` column refuses it.
+    A dual-stack socket names an IPv4 peer `::ffff:a.b.c.d`: that is the IPv4
+    address here. A zone (`fe80::1%eth0`) is dropped: an `INET` column refuses it.
     """
     try:
         address = ip_address(value)
@@ -21,16 +19,9 @@ def parse_ip(value: str) -> IPv4Address | IPv6Address | None:
 
 
 def get_client_ip(request: Request) -> str | None:
-    """The peer address as the proxy middleware left it, or None.
+    """The peer address as `TrustedProxyHeadersMiddleware` left it, normalized.
 
-    Never reads `X-Forwarded-For`: `TrustedProxyHeadersMiddleware` is the only
-    code allowed to trust that header, and it has already rewritten
-    `scope["client"]` by the time a dependency runs.
-
-    Validated through `parse_ip`, so callers that must hand the value to
-    something typed - an `INET` column, an allowlist check - get either a
-    normalized address or nothing, never an arbitrary string. An ASGI server
-    is free to put a hostname or a unix socket path in `scope["client"]`.
+    None when the server put a host name or a socket path there.
     """
     if request.client is None:
         return None

@@ -10,8 +10,8 @@ from src.user.enums import UserRole
 PersonName = Annotated[
     str, Field(min_length=2, max_length=30), AfterValidator(validate_full_name)
 ]
-# The validator holds the real shape; the length publishes the ceiling and
-# refuses an oversized value before any regex runs.
+# The validator holds the real shape; the length refuses an oversized value
+# first.
 Username = Annotated[str, Field(max_length=60), AfterValidator(validate_username)]
 
 
@@ -23,9 +23,8 @@ class UserProfileUpdateModel(Base):
     @field_validator("first_name", "last_name", "username")
     @classmethod
     def reject_explicit_null(cls, value: str | None) -> str:
-        # PATCH uses exclude_unset semantics: an omitted field never reaches this
-        # validator (defaults are not validated), so None here is always an
-        # explicit null - and all three columns are non-nullable.
+        # An omitted field never reaches this validator, so None is an explicit
+        # null.
         if value is None:
             raise ValueError("Field cannot be null")
         return value
@@ -44,7 +43,7 @@ class UserProfileViewModel(Base):
 
 
 # The one cached user body. Sign-in does not invalidate it: a field that sign-in
-# writes, such as a last sign-in time, needs an invalidation in LoginUserUseCase.
+# writes needs an invalidation in LoginUserUseCase.
 class UserSummaryViewModel(Base):
     id: UUID
     first_name: str

@@ -64,9 +64,8 @@ async def write_behind_a_change(
 ) -> Any:
     """The result of `write`, forced to wait for `change` to `row` to commit.
 
-    Another session holds the row with the change uncommitted; it commits once
-    PostgreSQL reports `write` waiting for the lock. The session `write` gets has
-    already loaded the old row, so a read that kept stale values shows too.
+    The session `write` gets has already loaded the old row, so a read that kept
+    stale values shows too.
     """
     model: Any = type(row)
     row_id = row.id  # type: ignore[attr-defined]

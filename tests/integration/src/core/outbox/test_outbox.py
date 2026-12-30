@@ -1,10 +1,5 @@
-"""The transactional outbox against a real transaction.
-
-The whole point of `enqueue_transactional` is that the outbox row shares the caller's
-transaction: it survives exactly when the business data survives. That is a database
-guarantee, so a fake session can only assert that a method was called, never that the row
-and the commit are actually tied together.
-"""
+"""The outbox row survives exactly when the business data does. That is a guarantee of
+the database, so a fake session cannot show it."""
 
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import timedelta
@@ -34,9 +29,7 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 TASK_NAME = "integration_outbox_probe"
 
-# A broker of its own, so registering the probe cannot disturb the application broker
-# other tests import. `await_inplace` never comes into play: `publish_spy` replaces the
-# kicker before anything is kicked.
+# Its own broker, so the probe is not registered on the application's.
 probe_broker = InMemoryBroker(await_inplace=True)
 
 
@@ -47,12 +40,8 @@ async def probe_task(value: str, flag: bool = False) -> None:
 
 @pytest.fixture
 def publish_spy(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    """Replace the probe's kicker so the publish is observed instead of performed.
-
-    `TaskDispatcher._publish` goes through `task.kicker().with_task_id(...).kiq(...)` —
-    the task id it sets is the outbox row id, which is what makes a republished message
-    deduplicate worker-side, so the spy has to sit behind `with_task_id` to see it.
-    """
+    """Replace the probe's kicker so the publish is observed. The spy sits behind
+    `with_task_id`: the id is the outbox row's, by which the worker deduplicates."""
     kiq = AsyncMock()
     kicker = MagicMock()
     kicker.with_task_id.return_value.kiq = kiq
@@ -71,7 +60,7 @@ def dispatcher(integration_engine: AsyncEngine) -> TaskDispatcher:
 async def committed_message_ids(
     integration_engine: AsyncEngine,
 ) -> AsyncGenerator[list[UUID]]:
-    """Outbox rows a test committed on purpose, removed afterwards."""
+    """Outbox rows a test commits, removed afterwards."""
     message_ids: list[UUID] = []
     yield message_ids
     if message_ids:
@@ -87,12 +76,9 @@ async def read_message(engine: AsyncEngine, message_id: UUID) -> OutboxMessage |
 
 
 async def enqueued_id(uow: ApplicationUnitOfWork) -> UUID:
-    """Id of the row the UoW's outbox repository just staged.
-
-    The read flushes the staged INSERT, which is also what makes it visible to the
-    surrounding transaction. `get_list` returns newest first, so a row left behind by an
-    earlier failed test cannot be mistaken for this one.
-    """
+    """Id of the row the UoW's outbox repository just staged; the read flushes the
+    INSERT. `get_list` returns newest first, so a row of an earlier failed test is
+    not mistaken for it."""
     rows = await uow.outbox.get_list(uow.session, task_name=TASK_NAME)
     assert rows
     return rows[0].id
@@ -159,11 +145,8 @@ async def test_pending_row_is_the_sweeper_batch_after_a_failed_publish(
     publish_spy: AsyncMock,
     committed_message_ids: list[UUID],
 ) -> None:
-    """A publish that raises must leave the row PENDING for the sweeper to retry.
-
-    The hook swallows its exception on purpose — the data is already committed — so the
-    only evidence that delivery is still owed is the row's own state.
-    """
+    """The hook swallows its exception, since the data is committed: the row's state is
+    the only evidence that delivery is still owed."""
     publish_spy.side_effect = RuntimeError("broker unreachable")
 
     async with AsyncSession(integration_engine, expire_on_commit=False) as session:
@@ -241,11 +224,9 @@ MakeMessages = Callable[..., Awaitable[list[UUID]]]
 async def make_messages(
     integration_engine: AsyncEngine, committed_message_ids: list[UUID]
 ) -> MakeMessages:
-    """Commit `count` rows of one status, each `age` old on the database clock.
-
-    The rows of a call share their timestamps and are inserted with descending ids,
-    so an ORDER BY that forgets the id does not get it from the insertion order.
-    """
+    """Commit `count` rows of one status, each `age` old on the database clock, with
+    equal timestamps and descending ids: an ORDER BY that forgets the id does not get
+    it from the insertion order."""
 
     async def make(
         count: int, status: OutboxMessageStatus, age: timedelta

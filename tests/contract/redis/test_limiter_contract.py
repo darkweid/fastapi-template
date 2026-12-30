@@ -40,10 +40,8 @@ async def limiter_redis(real_redis: Redis) -> AsyncIterator[Redis]:
 async def test_the_window_admits_the_limit_then_answers_the_wait(
     limiter_redis: Redis,
 ) -> None:
-    """The third call inside a two-per-minute window is the one that must be
-    refused, and the answer is the time left, which becomes Retry-After. The
-    counter is read back from Redis because the limiter falls back to memory on
-    any Redis error and would pass this test without Redis."""
+    """The wait becomes Retry-After. The counter is read back from Redis because the
+    limiter falls back to memory on any Redis error and would pass without Redis."""
     limiter = RateLimiter(times=2, seconds=60)
     key = f"{PREFIX}:window"
 
@@ -71,8 +69,8 @@ async def test_a_new_window_starts_counting_again(limiter_redis: Redis) -> None:
 
 
 async def test_a_flushed_script_cache_is_reloaded(limiter_redis: Redis) -> None:
-    """A Redis restart or SCRIPT FLUSH drops the cached script; the limiter must
-    reload it, not fall back to memory for the rest of the process."""
+    """A Redis restart or SCRIPT FLUSH drops the cached script; the limiter must reload
+    it, not fall back to memory for good."""
     limiter = RateLimiter(times=5, seconds=60)
     key = f"{PREFIX}:noscript"
     await limiter_redis.script_flush()
@@ -82,7 +80,6 @@ async def test_a_flushed_script_cache_is_reloaded(limiter_redis: Redis) -> None:
 
 
 async def test_concurrent_calls_never_exceed_the_limit(limiter_redis: Redis) -> None:
-    """A burst arriving at once is exactly what a limit is for."""
     limiter = RateLimiter(times=3, seconds=60)
     key = f"{PREFIX}:burst"
 
@@ -97,9 +94,8 @@ async def test_concurrent_calls_never_exceed_the_limit(limiter_redis: Redis) -> 
 async def test_a_sustained_out_of_memory_is_reported_once(
     limiter_redis: Redis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Pins what no fake can: under OOM the script still runs its GET and PTTL
-    and fails only at INCR or SET, so a refused call succeeds while every
-    admitted one degrades. Were the refusal read as recovery, the cooldown
+    """Under OOM the script fails only at INCR or SET, so a refused call succeeds while
+    every admitted one degrades. Were the refusal read as recovery, the cooldown
     would never hold."""
     capture = MagicMock()
     monkeypatch.setattr(
@@ -122,11 +118,9 @@ async def test_a_sustained_out_of_memory_is_reported_once(
 
 
 async def test_a_refused_call_never_answers_zero(limiter_redis: Redis) -> None:
-    """Zero is the admitted answer, and PTTL reads 0 in a key's last millisecond
-    while the key still exists. A refusal answering 0 would let that request
-    through uncounted and report a recovery the write never proved. OOM keeps
-    the expired window from being rewritten, so every answer comes from the
-    refused branch until the key is gone."""
+    """Zero is the admitted answer, and PTTL reads 0 in a key's last millisecond: a
+    refusal answering 0 would let the request through uncounted. OOM keeps the
+    expired window from being rewritten, so every answer here is a refusal."""
     # The window outlasts a slow runner's round trips, so the key is still there
     # when the refusals start, and is short enough to poll down to its end.
     limiter = RateLimiter(times=1, milliseconds=200)
@@ -153,8 +147,8 @@ async def endpoint() -> None:
 async def test_two_limits_on_one_route_keep_windows_of_their_own(
     limiter_redis: Redis,
 ) -> None:
-    """On one key every request counted twice, and the window that came first set
-    the lifetime of both."""
+    """On one key every request would count twice, and the window that came first would
+    set the lifetime of both."""
     refused = AsyncMock()
     burst = RateLimiter(times=2, seconds=1, callback=refused)
     hourly = RateLimiter(times=3, hours=1, callback=refused)

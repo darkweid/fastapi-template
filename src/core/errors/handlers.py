@@ -37,7 +37,6 @@ MAX_ANSWERED_ERRORS: Final = 100
 
 
 def format_error_response(code: ErrorCode, message: str | None) -> dict[str, Any]:
-    """Build the flat error body every response follows: {"code", "message"}."""
     return {
         "code": code,
         "message": message or "No additional details available",
@@ -45,8 +44,8 @@ def format_error_response(code: ErrorCode, message: str | None) -> dict[str, Any
 
 
 def logged_path(scope: Scope) -> str:
-    # Not `request.url.path`: that property decodes the query string and raises on
-    # one that is not UTF-8. Quoted again, or `%0A` in a path starts a log line.
+    # `request.url.path` decodes the query string and raises on one that is not
+    # UTF-8. Quoted again, or `%0A` in a path starts a log line.
     return quote(scope["path"], safe="/:@!$&'()*+,;=~", errors="replace")
 
 
@@ -57,11 +56,7 @@ def format_log_message(
     additional_info: dict[str, Any] | None = None,
     include_request_path: bool = False,
 ) -> str:
-    """Compose the one-line record an error handler logs.
-
-    `additional_info` is log-only context and never reaches the response body,
-    which is why internals may go in there and nowhere else.
-    """
+    """`additional_info` is log-only: it never reaches the response body."""
     raw_msg = message or "No additional details available"
     msg = " ".join(raw_msg.split())
     if len(msg) > 500:
@@ -103,8 +98,8 @@ def format_log_message(
 
 
 async def handle_core_exception(request: Request, exc: CoreException) -> JSONResponse:
-    """The message of an InfrastructureException names settings and providers, so
-    it goes to the log and Sentry and the client gets a fixed text."""
+    """The message of an InfrastructureException names settings and providers, so the
+    client gets a fixed text."""
     log_message = format_log_message(
         request, exc.error_code, exc.message, exc.additional_info
     )
@@ -133,13 +128,8 @@ async def handle_http_exception(
     request: Request,
     exc: StarletteHTTPException,
 ) -> Response:
-    """Translate framework-raised HTTPExceptions onto the error contract.
-
-    FastAPI's security utilities and Starlette's router raise bare
-    HTTPExceptions (missing credentials -> 401, unmatched path -> 404,
-    wrong method -> 405); without this handler they would answer
-    Starlette's default {"detail": ...} body and break the contract.
-    """
+    """Translate the bare HTTPExceptions of FastAPI and Starlette (401, 404, 405) onto
+    the error contract."""
     if not is_body_allowed_for_status_code(exc.status_code):
         return Response(status_code=exc.status_code, headers=exc.headers or None)
     code = _HTTP_STATUS_TO_ERROR_CODE.get(
@@ -166,13 +156,12 @@ async def handle_http_exception(
 def _format_validation_errors(
     errors: Iterable[dict[str, Any]],
 ) -> list[dict[str, str]]:
-    """The first `MAX_ANSWERED_ERRORS` errors, never their `input`: it can be the
-    whole body, and each copy of it costs as much memory again."""
+    """The first `MAX_ANSWERED_ERRORS` errors, never their `input`: it can be the whole
+    body, and each copy costs as much memory again."""
     formatted = []
     for error in islice(errors, MAX_ANSWERED_ERRORS):
         loc = tuple(error.get("loc", ()))
-        # Only FastAPI's leading "body" prefix is dropped; any other segment
-        # named "body" (e.g. a field literally called "body") is kept verbatim.
+        # Only FastAPI's leading "body"; a field called "body" is kept.
         if loc and loc[0] == "body":
             loc = loc[1:]
         location = [str(part) for part in loc]

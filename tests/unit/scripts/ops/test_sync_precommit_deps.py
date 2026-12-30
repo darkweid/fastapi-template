@@ -30,8 +30,7 @@ CONFIG = """repos:
 
 
 def test_lockfile_pins_with_extras_resolve_to_the_base_package() -> None:
-    # pip-compile writes the requested extras into the lockfile line
-    # (taskiq[reload]==0.12.4), and the version applies to the base package.
+    # The lockfile line keeps the extras.
     versions = parse_requirements_versions(
         "taskiq[reload]==0.12.4\nmypy==2.3.0\n# comment\n"
     )

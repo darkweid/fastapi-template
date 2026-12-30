@@ -14,8 +14,7 @@ from src.core.schemas import TokenModel
 from src.core.utils.datetime_utils import get_utc_now
 from src.main.config import config
 
-# Verification refuses a token without them, so a token signed before a claim
-# was introduced, or by hand without one, never authenticates.
+# Verification refuses a token without them.
 REQUIRED_CLAIMS = ("exp", "iat", "iss", "aud", "sub")
 
 
@@ -30,7 +29,7 @@ def sign_token(
     session_id: str | None = None,
     extra_data: dict[str, Any] | None = None,
 ) -> str:
-    """Sign one JWT from fixed claims; the same claims sign the same bytes."""
+    """The same claims sign the same bytes."""
     payload: JWTPayload = {
         "sub": sub,
         "iat": issued_at,
@@ -48,11 +47,8 @@ def sign_token(
 
 
 def decode_token(token: str, secret: str, *, verify_exp: bool = True) -> dict[str, Any]:
-    """Verify a token's signature, issuer and audience and return its claims.
-
-    Raises the PyJWT error of the first check that fails; `verify_exp=False`
-    relaxes only the expiry, never the signature, issuer or audience.
-    """
+    """Verify signature, issuer and audience and return the claims, or raise the PyJWT
+    error. `verify_exp=False` relaxes only the expiry."""
     return dict(
         jwt.decode(
             token,
@@ -60,10 +56,9 @@ def decode_token(token: str, secret: str, *, verify_exp: bool = True) -> dict[st
             algorithms=[config.jwt.ALGORITHM],
             audience=config.jwt.JWT_AUDIENCE,
             issuer=config.jwt.JWT_ISSUER,
-            # `iat` is required but not compared with the clock: PyJWT refuses a
-            # token issued "in the future" with no leeway, so a host whose clock
-            # lags the issuer's by a second would refuse a fresh token. `exp`
-            # bounds the lifetime on its own.
+            # PyJWT refuses an `iat` in the future with no leeway, so a host
+            # whose clock lags by a second would refuse a fresh token. `exp`
+            # bounds the lifetime.
             options={
                 "require": list(REQUIRED_CLAIMS),
                 "verify_exp": verify_exp,
@@ -86,10 +81,8 @@ def build_token(
     session_id: str | None = None,
     extra_data: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
-    """
-    Sign one JWT and return it with its jti. Nothing is registered in Redis:
-    the token is not live until a caller stores the jti.
-    """
+    """Sign one JWT and return it with its jti. It is not live until a caller stores the
+    jti in Redis."""
     jti = str(uuid4())
     issued_at = now_seconds()
     token = sign_token(
@@ -126,9 +119,9 @@ async def _issue_session_token(
         realm.keys.session_key(mode, sub, session_id), jti, ex=ttl_minutes * 60
     )
 
-    # The per-user index lets a wipe find every session without a keyspace SCAN.
-    # Members are scored by the end of their refresh lifetime and pruned here:
-    # nothing else removes a session whose refresh token silently expired.
+    # The index lets a wipe find every session without a keyspace SCAN. It is
+    # pruned here: nothing else removes a session whose refresh token silently
+    # expired.
     index_key = realm.keys.sessions(sub)
     index_ttl_seconds = realm.refresh_ttl_minutes() * 60
     redis_now_seconds, _ = await redis_client.time()
@@ -142,32 +135,18 @@ async def _issue_session_token(
 
 
 async def create_access_token(
-    data: dict[str, Any],
-    redis_client: Redis,
-    *,
-    realm: AuthRealm,
-    session_id: str | None = None,
+    subject_id: str, redis_client: Redis, *, realm: AuthRealm, session_id: str
 ) -> str:
-    """
-    Issue an access token and register its jti under the session's Redis key.
-
-    `data` must carry `sub`, which the annotation cannot say. Omitting
-    `session_id` does not mean the current session - it opens a new one, which
-    is what login wants and what a refresh must never do.
-    """
-    if session_id is None:
-        session_id = str(uuid4())
-
     token, jti = await _issue_session_token(
         realm=realm,
-        sub=data["sub"],
+        sub=subject_id,
         session_id=session_id,
         mode="access_token",
         ttl_minutes=realm.access_ttl_minutes(),
         redis_client=redis_client,
     )
     await redis_client.set(
-        realm.keys.latest_access(data["sub"], session_id),
+        realm.keys.latest_access(subject_id, session_id),
         jti,
         ex=realm.refresh_ttl_minutes() * 60,
     )
@@ -175,24 +154,11 @@ async def create_access_token(
 
 
 async def create_refresh_token(
-    data: dict[str, Any],
-    redis_client: Redis,
-    *,
-    realm: AuthRealm,
-    session_id: str | None = None,
+    subject_id: str, redis_client: Redis, *, realm: AuthRealm, session_id: str
 ) -> str:
-    """
-    Issue a refresh token and register its jti under the session's Redis key.
-
-    Same contract as create_access_token: `sub` is required inside `data`, and
-    an omitted `session_id` opens a new session rather than continuing one.
-    """
-    if session_id is None:
-        session_id = str(uuid4())
-
     token, _ = await _issue_session_token(
         realm=realm,
-        sub=data["sub"],
+        sub=subject_id,
         session_id=session_id,
         mode="refresh_token",
         ttl_minutes=realm.refresh_ttl_minutes(),
@@ -229,17 +195,11 @@ def sign_session_pair(
 async def rotate_session_tokens(
     old_payload: JWTPayload, redis_client: Redis, *, realm: AuthRealm
 ) -> TokenModel:
-    """
-    Burn the presented refresh token and hand out a new access/refresh pair for
-    the same session.
+    """Burn the presented refresh token and hand out a new pair for the same session.
 
-    A client whose rotation went through but whose answer was lost presents the
-    old token again: inside the grace window, while the refresh token it was
-    exchanged for has not been rotated yet, it gets that same pair, byte for
-    byte. Presenting a rotated-out token in any other case is theft until proven
-    otherwise and ends the session, not just this request. `old_payload` comes
-    from `verify_jti`, which has checked its claims. The pair keeps the old
-    session id, so a client that refreshes does not appear as a new login.
+    A replay inside the grace window gets the live pair again, byte for byte; any
+    other rotated-out token ends the session. `old_payload` comes from `verify_jti`,
+    which has checked its claims.
     """
 
     subject_id = old_payload["sub"]

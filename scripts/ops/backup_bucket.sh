@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
-# Applies or shows the backup bucket's Object Lock default retention and lifecycle rules
-# from infra/backup/bucket/. The bucket itself is created by hand in the Hetzner console
-# with Object Lock enabled: Hetzner allows the lock only at creation, and versioning comes
-# with it. Credentials come from the caller's environment and never touch a file.
+# Applies or shows the backup bucket's Object Lock retention and lifecycle rules from
+# infra/backup/bucket/. Hetzner allows the lock, and the versioning it brings, only when the
+# bucket is created, by hand in its console.
 #
-#   AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... scripts/ops/backup_bucket.sh apply <bucket> <region>
-#   AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... scripts/ops/backup_bucket.sh show <bucket> <region>
+#   AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... scripts/ops/backup_bucket.sh apply|show <bucket> <region>
 #
-# <region> is the Hetzner location (fsn1, nbg1, hel1); the endpoint is built from it.
+# <region> is the Hetzner location: fsn1, nbg1 or hel1.
 set -euo pipefail
 
 AWS_CLI_IMAGE="amazon/aws-cli:2.38.1"
@@ -30,8 +28,8 @@ esac
 : "${AWS_SECRET_ACCESS_KEY:?AWS_SECRET_ACCESS_KEY must be set}"
 
 aws() {
-    # The key values pass by name only, so they never appear on a command line.
-    # aws-cli's default checksums are not what S3-compatible storage accepts.
+    # The keys pass by name, so no command line shows them. S3-compatible storage refuses
+    # aws-cli's default checksums.
     docker run --rm \
         -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
         -e AWS_DEFAULT_REGION="$region" \
@@ -57,8 +55,8 @@ case "$command" in
         echo "object lock:"
         aws get-object-lock-configuration --bucket "$bucket"
         echo "lifecycle:"
-        # aws-cli crashes on Hetzner's answer for a bucket that has no lifecycle yet, which
-        # cannot tell none from unreadable. Any other error is a real one.
+        # aws-cli crashes on Hetzner's answer for a bucket without a lifecycle; any other error is
+        # a real one.
         if lifecycle="$(aws get-bucket-lifecycle-configuration --bucket "$bucket" 2>&1)"; then
             printf '%s\n' "$lifecycle"
         elif [[ "$lifecycle" == *NoneType* ]]; then

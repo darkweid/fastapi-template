@@ -1,11 +1,9 @@
-"""Subscribers to the domain events a unit of work publishes.
+"""Subscribers to the domain events a unit of work publishes, listed in
+`src/main/event_subscribers.py`.
 
-`src/main/event_subscribers.py` is the one place that lists them; the entry
-points (`src/main/web.py`, `taskiq_worker/app.py`) call it at import. A
-subscriber runs on the publisher's session inside its transaction, so what it
-writes commits or rolls back with the action, and its failure is the action's
-failure. The journal is not a subscriber: `ApplicationUnitOfWork.publish`
-writes it itself, best-effort, before any of them."""
+A subscriber runs on the publisher's session inside its transaction, so its writes
+commit with the action and its failure fails the action.
+"""
 
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING

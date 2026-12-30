@@ -4,7 +4,7 @@ import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from redis import exceptions as redis_exc
+import redis.exceptions as redis_exc
 
 from taskiq_worker import stream_broker
 from taskiq_worker.stream_broker import ReconnectingStreamBroker

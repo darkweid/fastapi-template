@@ -70,7 +70,7 @@ All authentication flows log emails in masked form: `ab***@cd***`. Used across t
 
 ## Rate Limiting
 
-`src/core/limiter/depends.py`, `src/core/limiter/script.py`
+`src/core/limiter/depends.py`, `src/core/limiter/fixed_window.lua`
 
 Redis-backed **fixed window** counter via Lua script:
 - Configurable per-endpoint limits (requests, time window); the counter and its
@@ -212,7 +212,7 @@ The application sets all six headers below. Behind Nginx, `X-Content-Type-Option
 - An exception whose text echoes input never reaches a log or Sentry as itself: `describe_error`, `scrub` and `reportable` in `src/core/errors/describe.py` name it by class, SQLSTATE and schema objects, and every error of its chain or group with `file:line function`. A response that does not fit its model is named by its endpoint and fields. asyncpg quotes the refused value in its own message, which `hide_parameters` does not touch. A validation error's location prints only declared field names. A task whose error can quote an address raises a stand-in `from None`, and lets an error that echoes nothing through as it is (`DELIVERY_ECHOING_ERRORS` in `src/core/email_service/tasks.py`); a `types_of_exceptions` on such a task would see `ScrubbedError`.
 - Tracebacks a library logs itself are scrubbed in the log record (`src/core/errors/log_scrubbing.py`): taskiq's receiver in the worker, `uvicorn.error` in the API, and in both whatever reaches the root logger, asyncio's "Task exception was never retrieved" included. The query of a WebSocket, where a browser client puts its token, is cut off uvicorn's lines.
 - A failed start or stop is logged by `LifespanErrorMiddleware` with its traceback, since the server would get it as text, where no error is recognized; a failure before that, such as a wrong setting, is printed by the server.
-- An error raised once the response has started (a `yield` dependency's teardown, a background task, a streaming body) passes every middleware untouched, so the server's log line and the event Sentry makes of it are the only traces of the error: `init_sentry()` always installs a `before_send` that scrubs the event, after the caller's own, log message and `extra` included. Both carry the request id, and the timing line with the same id names the path. The server closes the connection without the final chunk, which is how a client tells a cut download from a whole one.
+- An error raised once the response has started (a `yield` dependency's teardown, a background task, a streaming body) passes every middleware untouched, so the server's log line and the event Sentry makes of it are the only traces of the error: `init_sentry()` always installs a `before_send` that scrubs the event, log message and `extra` included. Both carry the request id, and the timing line with the same id names the path. The server closes the connection without the final chunk, which is how a client tells a cut download from a whole one.
 - Caller mistakes (400 filtering, 401) are logged at `debug`, 403 and an exceeded rate limit at `info`; a reused refresh token stays a `warning`. Rate-limit log lines name the endpoint, never the key.
 - Security headers are set outside the error middlewares, so their 4xx/5xx responses carry them too. CORS answers a preflight outside those layers, so it carries no request id and none of the application's security headers, only the nginx ones.
 - Unexpected errors and every `InfrastructureException` return `"Unexpected error"` — no stack traces, no internal details. The log line and the Sentry event carry the message and the traceback.
@@ -331,7 +331,7 @@ public port via `DOCKER-USER`/`ufw-docker` closes that gap.
 
 ## Nginx Hardening
 
-`infra/nginx/app.conf`, `infra/nginx/access_log.conf`, `infra/nginx/main.conf`, `infra/nginx/proxy.inc`, `infra/nginx/error_pages.inc`, `infra/nginx/security_headers.inc`
+`infra/nginx/app.conf`, `infra/nginx/access_log.conf`, `infra/nginx/main.conf`, `infra/nginx/proxy.inc`, `infra/nginx/error_pages.inc`, `infra/nginx/error_headers.inc`, `infra/nginx/security_headers.inc`
 
 - `server_tokens off` — no version disclosure, set once for the whole http context.
 - Unknown hosts are dropped: a `default_server` answers every Host that is not a configured `server_name` with 444 (no response at all), and under TLS refuses the handshake for an unknown SNI name. A forged Host never reaches the app, and nothing nginx builds — the http-to-https redirect uses `$server_name` — reflects one. The app itself never redirects to its slash-twin path (`redirect_slashes=False`), the one place it used to build a URL from the Host header.
@@ -352,7 +352,7 @@ public port via `DOCKER-USER`/`ufw-docker` closes that gap.
 - The request log leaves out the query string and the Referer, where one-time tokens travel. The nginx error log prints both when it refuses a probe or cannot reach the application; that format is fixed.
 - Proper proxy headers (`X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`).
 - WebSocket upgrade support with secure defaults.
-- [Security headers](#security-headers) in `security_headers.inc`, which every server and every error location includes. nginx drops the enclosing level's `add_header` directives in any location that declares its own, and the JSON error pages add CORS headers, so a server-level copy alone does not reach them.
+- [Security headers](#security-headers) in `security_headers.inc`, which every server includes. nginx drops the enclosing level's `add_header` directives in any location that declares its own, and the JSON error pages add CORS headers, so each of them includes both through `error_headers.inc`.
 - `proxy.inc` holds the proxy body shared by the plain-http server and the TLS
   server in `tls.conf.example`, so the two cannot drift apart.
 - `Strict-Transport-Security` is sent by the application only, never by Nginx. Two

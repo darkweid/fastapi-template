@@ -162,8 +162,7 @@ async def test_a_status_is_returned_not_raised() -> None:
 
 
 async def test_requests_share_one_connection() -> None:
-    """A connection per request paid a TLS handshake each time: 70 of the
-    100 ms a Telegram send took from stage."""
+    """A connection per request would pay a TLS handshake each time."""
     peers: list[object] = []
 
     async def handler(request: web.Request) -> web.Response:

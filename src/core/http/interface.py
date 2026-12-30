@@ -12,8 +12,7 @@ from src.core.http.retry import RetryPolicy
 
 
 class ClientDefault(Enum):
-    """`retry=CLIENT_DEFAULT` applies the client's own policy; `None` means
-    no retries for that request."""
+    """`CLIENT_DEFAULT` applies the client's own policy; `None` means no retries."""
 
     POLICY = auto()
 
@@ -27,9 +26,8 @@ RequestData = Mapping[str, str] | bytes | str
 
 
 def _has_dot_segment(path: str) -> bool:
-    # Tabs and line breaks go first because yarl drops them from a URL, and the
-    # path is decoded twice because a proxy and its backend may each decode it.
-    # A Java backend drops what follows a ";" in a segment and reads "..;" as "..".
+    # yarl drops tabs and line breaks from a URL. Decoded twice, because a proxy
+    # and its backend may each decode it. A Java backend reads "..;" as "..".
     raw = re.split(r"[?#]", re.sub(r"[\t\r\n]", "", path), maxsplit=1)[0]
     segments = re.split(r"[/\\]", unquote(unquote(raw)))
     return any(segment.partition(";")[0] in (".", "..") for segment in segments)
@@ -46,8 +44,8 @@ def validate_request(
     json: object,
     data: RequestData | None,
 ) -> None:
-    """The checks every `HttpRequester` runs before sending, so a test fake
-    refuses what the real client refuses."""
+    """The checks every `HttpRequester` runs before sending, so a test fake refuses what
+    the real client refuses."""
     if not path.startswith("/"):
         raise ValueError(f"{operation}: the path must start with '/'")
     if _has_dot_segment(path):
@@ -56,8 +54,8 @@ def validate_request(
         raise ValueError(f"{operation}: the User-Agent is set on the client only")
     pairs = params.items() if isinstance(params, Mapping) else params or ()
     if any(isinstance(value, bool) for _, value in pairs):
-        # yarl refuses a bool when the URL is built; say so before a fake
-        # accepts what the real client cannot send.
+        # yarl refuses a bool only when the URL is built, which a fake never
+        # does.
         raise ValueError(f"{operation}: a query value cannot be a bool")
     if json is not None and data is not None:
         raise ValueError(f"{operation}: send either json or data, not both")
@@ -80,8 +78,7 @@ class HttpRequester(Protocol):
         timeout: HttpTimeout | None = None,  # noqa: ASYNC109
         retry: RetryPolicy | ClientDefault | None = CLIENT_DEFAULT,
     ) -> HttpResponse:
-        """Raises `HttpTransportError` when no status came back; a status,
-        any status, is returned."""
+        """Raises `HttpTransportError` when no status came back; any status is returned."""
         ...
 
     async def aclose(self) -> None: ...

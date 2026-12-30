@@ -62,7 +62,6 @@ def transport_app() -> FastAPI:
     return app
 
 
-@pytest.mark.asyncio
 async def test_missing_header_defaults_to_cookie(transport_app: FastAPI) -> None:
     async with AsyncClient(
         transport=ASGITransport(app=transport_app), base_url="http://test"
@@ -72,7 +71,6 @@ async def test_missing_header_defaults_to_cookie(transport_app: FastAPI) -> None
     assert response.json() == {"transport": "cookie"}
 
 
-@pytest.mark.asyncio
 async def test_body_transport_is_selected_by_header(transport_app: FastAPI) -> None:
     async with AsyncClient(
         transport=ASGITransport(app=transport_app), base_url="http://test"
@@ -82,7 +80,6 @@ async def test_body_transport_is_selected_by_header(transport_app: FastAPI) -> N
     assert response.json() == {"transport": "body"}
 
 
-@pytest.mark.asyncio
 async def test_unknown_transport_value_is_rejected(transport_app: FastAPI) -> None:
     async with AsyncClient(
         transport=ASGITransport(app=transport_app), base_url="http://test"
@@ -94,7 +91,6 @@ async def test_unknown_transport_value_is_rejected(transport_app: FastAPI) -> No
     assert response.status_code == 422
 
 
-@pytest.mark.asyncio
 async def test_login_defaults_to_cookie_transport(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -122,7 +118,6 @@ async def test_login_defaults_to_cookie_transport(
     assert "HttpOnly" not in csrf_header
 
 
-@pytest.mark.asyncio
 async def test_login_with_body_transport_returns_both_tokens(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -144,7 +139,6 @@ async def test_login_with_body_transport_returns_both_tokens(
     assert response.headers.get_list("set-cookie") == []
 
 
-@pytest.mark.asyncio
 async def test_refresh_from_cookie_without_csrf_header_is_forbidden(
     async_client,
 ) -> None:
@@ -157,14 +151,12 @@ async def test_refresh_from_cookie_without_csrf_header_is_forbidden(
     assert response.status_code == 403
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("signature", [b"not-the-right-signature", b"\xe9"])
 async def test_refresh_from_cookie_with_wrong_csrf_header_is_forbidden(
     async_client,
     signature: bytes,
 ) -> None:
-    """A byte outside ASCII once reached `compare_digest` as text: an
-    unauthenticated 500."""
+    """`compare_digest` raises on text outside ASCII: an unauthenticated 500."""
     async_client.cookies.set(
         REFRESH_COOKIE_NAME, "cookie-refresh-token", path=REFRESH_COOKIE_PATH
     )
@@ -177,7 +169,6 @@ async def test_refresh_from_cookie_with_wrong_csrf_header_is_forbidden(
     assert response.status_code == 403
 
 
-@pytest.mark.asyncio
 async def test_declared_body_transport_does_not_disable_the_csrf_check(
     async_client,
 ) -> None:
@@ -193,7 +184,6 @@ async def test_declared_body_transport_does_not_disable_the_csrf_check(
     assert response.status_code == 403
 
 
-@pytest.mark.asyncio
 async def test_refresh_with_body_transport_returns_both_tokens_and_sets_no_cookie(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -223,7 +213,6 @@ async def test_refresh_with_body_transport_returns_both_tokens_and_sets_no_cooki
     assert response.headers.get_list("set-cookie") == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("with_header_token", [False, True])
 async def test_a_refresh_by_cookie_never_puts_the_refresh_token_in_the_body(
     async_client,
@@ -267,7 +256,6 @@ async def test_a_refresh_by_cookie_never_puts_the_refresh_token_in_the_body(
     assert decode_token(rotated, USER_AUTH_REALM.secret)["session_id"] == session_id
 
 
-@pytest.mark.asyncio
 async def test_login_refresh_via_cookie_and_csrf_header_succeeds(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -275,18 +263,12 @@ async def test_login_refresh_via_cookie_and_csrf_header_succeeds(
     fake_session: FakeAsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """
-    Drives the assembled default path end to end with nothing stubbed out below the
-    use case boundary: login sets the refresh + csrf cookies, the client returns the
-    refresh cookie automatically and replays the csrf cookie value as the CSRF
-    header, and the real get_access_by_refresh_token / verify_csrf dependencies
-    decide the outcome. Only the use cases and the repository/session/redis
-    infrastructure are faked - the CSRF and credential-resolution logic under test
-    runs unmodified.
+    """The default path end to end: login sets the cookies, the client returns the
+    refresh cookie and replays the CSRF value as the header, and the real
+    dependencies decide.
 
-    The realm-auth factory resolves its repository itself rather than through
-    FastAPI DI (see build_realm_auth), so the fake is installed on the
-    UserRepository class instead of via a dependency override.
+    The realm-auth factory builds its repository itself, so the fake is installed on
+    the UserRepository class.
     """
     user = build_user()
     refresh_token = await build_refresh_token({"sub": str(user.id)}, fake_redis)
@@ -313,10 +295,8 @@ async def test_login_refresh_via_cookie_and_csrf_header_succeeds(
     assert login_body["access_token"] == "access-1"
     assert login_body["refresh_token"] is None
 
-    # Read the CSRF token from the response body, the way a real cross-origin SPA
-    # must. Reading it from `async_client.cookies` would prove nothing about client
-    # reachability: an httpx2 jar has no notion of a current document, so it hands
-    # back cookies a browser would refuse to expose to JS.
+    # From the body, as a cross-origin SPA must: an httpx2 jar hands back
+    # cookies a browser would not expose to JS.
     csrf_token = login_body["csrf_token"]
     assert csrf_token
 
@@ -343,13 +323,8 @@ def _declares_transport(dependant) -> bool:
 
 
 def test_refresh_cookie_path_matches_the_mounted_route(app) -> None:
-    # `app.routes` nests included routers behind `_IncludedRouter` wrappers, so the
-    # mounted path (with prefix applied) is only visible through the effective route
-    # contexts FastAPI itself walks to build the OpenAPI schema.
-    # NOTE: `fastapi.routing.iter_route_contexts` is a FastAPI *internal* API with no
-    # stability guarantee. If this test (or the one below) breaks after a FastAPI
-    # upgrade with an ImportError or AttributeError, that is the cause - the assertion
-    # itself is still what we want, only the traversal helper needs replacing.
+    # `iter_route_contexts` is internal to FastAPI: an ImportError here after an
+    # upgrade is about the traversal, not the assertion.
     refresh_paths = [
         route_context.path
         for route_context in routing.iter_route_contexts(app.routes)
@@ -377,16 +352,9 @@ def test_every_token_route_declares_the_transport_dependency(app) -> None:
 
 
 def test_cached_route_decorator_order_is_preserved(app: FastAPI) -> None:
-    # `functools.wraps` copies `__name__`, so a wrapper produced by @cached_route is
-    # indistinguishable from the undecorated function by name alone - that is why
-    # @cached_route stamps a `__cached_route__` marker on the object it returns
-    # instead. When the decorator order is correct (@cached_route inside
-    # @router.get), the marked wrapper is both the module attribute and the
-    # registered route endpoint. Invert the order and @router.get registers the
-    # undecorated function while @cached_route's marked wrapper only reaches the
-    # module attribute - this walk catches exactly that mismatch.
-    # Scans every module that defines a router, not just src.user.routers, so an
-    # inversion introduced in a future router module cannot pass silently.
+    # With the decorators in the wrong order @router.get registers the
+    # undecorated function, and the marked wrapper is only the module attribute.
+    # `functools.wraps` copies `__name__`, hence the `__cached_route__` marker.
     router_modules = (user_routers, user_auth_routers, system_routers)
     marked_endpoints = [
         obj

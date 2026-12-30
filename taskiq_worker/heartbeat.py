@@ -1,15 +1,6 @@
-"""Scheduler liveness: a heartbeat the scheduler writes and its healthcheck reads.
-
-Pinging Redis from the healthcheck proves only that Redis answers. A scheduler
-whose loop has wedged, or that cannot write to the broker Redis, fires nothing
-while that ping stays green. The scheduler loop asks every source for its
-schedules once a minute (taskiq's `update_interval`), so a source that writes a
-key on each ask is a heartbeat of the loop itself.
-
-`python -m taskiq_worker.heartbeat` exits 0 while this container's heartbeat
-is fresh. The key names the container (its hostname), so a scheduler that just
-replaced another cannot pass on the heartbeat its predecessor left behind.
-"""
+"""Scheduler liveness: `python -m taskiq_worker.heartbeat` exits 0 while the key that
+the scheduler loop refreshes once a minute is fresh. The key names the container, so a
+new scheduler cannot pass on its predecessor's."""
 
 import asyncio
 import socket
@@ -22,8 +13,7 @@ from taskiq.abc.schedule_source import ScheduleSource
 from src.main.config import config
 
 HEARTBEAT_KEY_PREFIX = "taskiq:scheduler:heartbeat"
-# Two and a half of the scheduler's 60-second schedule updates: one late update
-# is tolerated, two missed in a row are not.
+# One late update of the scheduler's 60-second ones is tolerated, two are not.
 HEARTBEAT_TTL_SECONDS = 150
 
 
@@ -32,11 +22,7 @@ def heartbeat_key(hostname: str | None = None) -> str:
 
 
 class HeartbeatScheduleSource(ScheduleSource):
-    """Contributes no schedules; each ask for them refreshes the heartbeat.
-
-    A failed write raises, which taskiq logs and treats as an empty list, so
-    the heartbeat goes stale instead of the scheduler stopping.
-    """
+    """Has no schedules; each ask for them refreshes the heartbeat."""
 
     def __init__(self, redis_url: str) -> None:
         self._redis_url = redis_url

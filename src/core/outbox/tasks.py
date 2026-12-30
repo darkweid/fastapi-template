@@ -24,14 +24,12 @@ logger = get_logger(__name__)
 SWEEPER_BATCH_SIZE = 100
 MAX_PUBLISH_ATTEMPTS = 10
 PUBLISHED_RETENTION_DAYS = 7
-# Longer than the published one: a FAILED row is the only copy of a message that
-# was never delivered, and a person needs time to look at it. Not forever, because
-# its arguments may hold addresses.
+# A FAILED row is the only copy of a message nobody received, and a person needs
+# time to look at it. Not forever: its arguments may hold addresses.
 FAILED_RETENTION_DAYS = 30
 PURGE_BATCH_SIZE = 1000
-# How long a fresh row belongs to its own after-commit publish before the
-# sweeper may take it. Far longer than a kiq plus one UPDATE ever takes, and
-# short enough that a publish which did fail is retried within a sweep or two.
+# How long a fresh row belongs to its own after-commit publish. Far longer than
+# a kiq plus one UPDATE takes.
 SWEEPER_GRACE = timedelta(seconds=60)
 
 
@@ -46,9 +44,8 @@ class BatchOutcome(NamedTuple):
 
 
 def _is_broker_unavailable(error: BaseException) -> bool:
-    """A broker that is away or refuses every write says nothing about the message:
-    counting it toward MAX_PUBLISH_ATTEMPTS would move every pending row to FAILED
-    during a ten-minute Redis outage, or a Redis that flaps for an hour."""
+    """A broker that is away says nothing about the message: counting it toward
+    MAX_PUBLISH_ATTEMPTS would fail every pending row in a ten-minute outage."""
     if isinstance(error, RedisError):
         return is_redis_outage(error)
     return isinstance(error, (ConnectionError, TimeoutError))
@@ -99,12 +96,9 @@ async def outbox_sweeper(
 async def _publish_batch(
     uow: ApplicationUnitOfWork, batch: Sequence[OutboxMessage]
 ) -> BatchOutcome:
-    """
-    Published inside the transaction on purpose: the row locks keep another sweep
-    from publishing the same rows, and a commit that fails afterwards only
-    republishes ids the worker deduplicates. The wait is bounded by the batch size
-    and by the first unavailable-broker error, which ends the run.
-    """
+    """Published inside the transaction: the row locks keep another sweep from
+    publishing the same rows, and a commit that fails afterwards only republishes ids
+    the worker deduplicates."""
     published = 0
     failed = 0
     for message in batch:
@@ -122,7 +116,8 @@ async def _publish_batch(
                     final=False,
                     count_attempt=False,
                 )
-                # The rest would wait out the same timeout, one message at a time.
+                # The rest would wait out the same timeout, one message at a
+                # time.
                 return BatchOutcome(published, failed, broker_unavailable=True)
             final = message.attempts + 1 >= MAX_PUBLISH_ATTEMPTS
             await uow.outbox.mark_publish_failure(
@@ -139,8 +134,8 @@ async def _publish_batch(
 async def _publish(message: OutboxMessage) -> None:
     task = broker.find_task(message.task_name)
     if task is None:
-        # Not final: during a deploy the previous release's worker sweeps rows of
-        # tasks only the new one knows.
+        # Not final: during a deploy the previous release's worker sweeps rows
+        # of tasks only the new one knows.
         raise UnregisteredTaskError
     await task.kicker().with_task_id(str(message.id)).kiq(
         *message.args, **message.kwargs

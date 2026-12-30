@@ -155,7 +155,7 @@ def test_app_config_allows_wildcard_origin_without_credentials() -> None:
 def test_a_value_that_only_looks_like_a_json_list_fails_startup(
     name: str, value: str
 ) -> None:
-    """Split at the commas instead, it became entries that match nothing."""
+    """Split at the commas instead, it would become entries that match nothing."""
     data = {**_base_app_config_data(), name: value}
 
     with pytest.raises(ValidationError, match="is not a JSON list") as caught:
@@ -442,10 +442,7 @@ def test_app_config_rejects_public_base_url_carrying_a_query() -> None:
 
 
 def test_app_config_rejects_null_origin_with_credentials() -> None:
-    """
-    `Origin: null` is what a sandboxed iframe or a data: document sends, and any
-    page can open one - allowing it with credentials is the wildcard hole again.
-    """
+    """Any page can send `Origin: null` from a sandboxed iframe."""
     data = _base_app_config_data()
     data["CORS_ALLOWED_ORIGINS"] = "null"
 
@@ -489,10 +486,8 @@ def test_app_config_rejects_a_short_docs_password() -> None:
 
 
 def test_app_config_rejects_a_non_ascii_docs_password() -> None:
-    """
-    HTTP Basic reaches FastAPI as ASCII, so a non-ASCII password would lock the
-    operator out with a plain 401 and no way to tell why.
-    """
+    """FastAPI decodes HTTP Basic as ASCII, so the operator would be locked out with a
+    plain 401."""
     data = _base_app_config_data()
     data["DOCS_USERNAME"] = "docs"
     data["DOCS_PASSWORD"] = "пароль-длиннее-тридцати-двух-символов"

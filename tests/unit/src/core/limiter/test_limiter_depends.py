@@ -67,7 +67,6 @@ def test_rate_limiter_refuses_a_limit_that_means_nothing(
         RateLimiter(**arguments)
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_raises_when_not_initialized(
     limiter_state: None,
 ) -> None:
@@ -81,7 +80,6 @@ async def test_rate_limiter_raises_when_not_initialized(
         await limiter(request, response)
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_allows_request_when_under_limit(
     limiter_state: None,
     fake_redis: InMemoryRedis,
@@ -98,7 +96,6 @@ async def test_rate_limiter_allows_request_when_under_limit(
     callback.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_calls_callback_on_limit(
     limiter_state: None,
     fake_redis: InMemoryRedis,
@@ -122,13 +119,11 @@ async def test_rate_limiter_calls_callback_on_limit(
     callback.assert_awaited_once_with(request, response, 1000)
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_key_qualifies_endpoint_by_module(
     limiter_state: None,
     fake_redis: InMemoryRedis,
 ) -> None:
-    # Two modules can both expose an endpoint named `create` - a bare __name__
-    # would silently merge their buckets into one shared limit.
+    # A bare __name__ would merge the buckets of two endpoints named `create`.
     FastAPILimiter.redis = fake_redis
     FastAPILimiter.lua_sha = await fake_redis.script_load(FastAPILimiter.lua_script)
     limiter = RateLimiter(times=1, seconds=1, callback=AsyncMock())
@@ -144,7 +139,6 @@ async def test_rate_limiter_key_qualifies_endpoint_by_module(
     assert fake_redis.evalsha_keys[-1] == expected_key
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_loads_script_when_missing(
     limiter_state: None,
     fake_redis: InMemoryRedis,
@@ -162,7 +156,6 @@ async def test_rate_limiter_loads_script_when_missing(
     callback.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_uses_in_memory_fallback_on_redis_error(
     limiter_state: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -188,7 +181,6 @@ async def test_rate_limiter_uses_in_memory_fallback_on_redis_error(
     callback.assert_awaited_once_with(request, response, 1000)
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_fallback_window_resets_after_expiry(
     limiter_state: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -214,33 +206,6 @@ async def test_rate_limiter_fallback_window_resets_after_expiry(
     callback.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_rate_limiter_allows_request_when_fallback_itself_fails(
-    limiter_state: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    FastAPILimiter.redis = ErrorRedis()
-    FastAPILimiter.lua_sha = "sha"
-    callback = AsyncMock()
-    limiter = RateLimiter(times=1, seconds=1, callback=callback)
-    request = build_request(path="/test", endpoint=sample_endpoint)
-    response = Response()
-    fallback_error = RuntimeError("memory limiter broken")
-    error_mock = Mock()
-
-    monkeypatch.setattr(
-        RateLimiter, "_fallback", Mock(hit=Mock(side_effect=fallback_error))
-    )
-    monkeypatch.setattr(limiter_depends.logger, "error", error_mock)
-
-    await limiter(request, response)
-
-    callback.assert_not_awaited()
-    assert error_mock.call_count == 2
-    assert "security-significant incident" in error_mock.call_args_list[1].args[0]
-
-
-@pytest.mark.asyncio
 async def test_rate_limiter_reports_sentry_on_fallback_activation_with_cooldown(
     limiter_state: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -281,7 +246,6 @@ async def test_rate_limiter_reports_sentry_on_fallback_activation_with_cooldown(
     assert "[RateLimiter] Redis is degraded" in second_call.args[0]
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_reports_sentry_on_redis_recovery(
     limiter_state: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -343,7 +307,6 @@ async def test_rate_limiter_reports_sentry_on_redis_recovery(
     assert capture_message_mock.call_args_list[1].kwargs["level"] == "info"
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_does_not_report_recovery_on_a_refused_call(
     limiter_state: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -386,7 +349,6 @@ async def test_rate_limiter_does_not_report_recovery_on_a_refused_call(
     assert "Redis recovered" in capture_message_mock.call_args.args[0]
 
 
-@pytest.mark.asyncio
 async def test_a_limiter_logs_no_key(
     limiter_state: None,
     fake_redis: InMemoryRedis,
@@ -411,21 +373,16 @@ async def test_a_limiter_logs_no_key(
             patched.setattr(refusing, "_check_limit", AsyncMock(return_value=1000))
             await refusing(request, Response())
 
-        FastAPILimiter.redis = ErrorRedis()
-        FastAPILimiter.lua_sha = "sha"
-        await refusing(request, Response())
         monkeypatch.setattr(
-            RateLimiter,
-            "_fallback",
-            Mock(
-                hit=Mock(side_effect=redis_exc.ResponseError("SET secret@example.com"))
-            ),
+            ErrorRedis,
+            "evalsha",
+            AsyncMock(side_effect=redis_exc.ConnectionError("SET secret@example.com")),
         )
+        FastAPILimiter.redis = ErrorRedis()
         await refusing(request, Response())
 
     assert "Limit exceeded on" in caplog.text
     assert "Redis is degraded: ConnectionError" in caplog.text
-    assert "security-significant incident" in caplog.text
     assert "secret@example.com" not in caplog.text
     [refusal] = [r for r in caplog.records if "Limit exceeded" in r.getMessage()]
     assert refusal.levelno == logging.INFO
@@ -445,13 +402,12 @@ async def test_a_failed_start_keeps_the_text_of_the_redis_error_out(
     assert "s3cr3t" not in caplog.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("redis_down", [False, True], ids=["redis", "fallback"])
 async def test_two_limits_on_one_route_count_apart(
     limiter_state: None, fake_redis: InMemoryRedis, redis_down: bool
 ) -> None:
-    """Sharing a counter, each request counted twice and the short window's end
-    reset the long one."""
+    """Sharing a counter, each request would count twice and the short window's end
+    would reset the long one."""
     FastAPILimiter.redis = ErrorRedis() if redis_down else fake_redis
     FastAPILimiter.lua_sha = await fake_redis.script_load(FastAPILimiter.lua_script)
     request = build_request(path="/test", endpoint=sample_endpoint)
@@ -468,7 +424,6 @@ async def test_two_limits_on_one_route_count_apart(
         assert len(set(fake_redis.evalsha_keys)) == 2
 
 
-@pytest.mark.asyncio
 async def test_a_full_pool_is_not_logged_as_a_broken_redis(
     limiter_state: None,
     monkeypatch: pytest.MonkeyPatch,

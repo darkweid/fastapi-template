@@ -13,8 +13,7 @@ T = TypeVar("T")
 _secret_schema: Any = TypeAdapter(Secret[int]).core_schema
 _SERIALIZE_SECRET = _secret_schema["serialization"]["function"]
 
-# functools.lru_cache's stub types __call__ as accepting only Hashable, which
-# type[Any] does not satisfy under strict mypy - a plain dict cache sidesteps that.
+# Not lru_cache: its stub accepts only Hashable, which type[Any] is not.
 _adapters: dict[type[Any], TypeAdapter[Any]] = {}
 
 
@@ -27,7 +26,8 @@ def _refuse_lossy_fields(model: Any, schema: Any, name: str = "") -> None:
             raise TypeError(f"Cache cannot store {model}: it holds a {secret.__name__}")
         if schema.get("function") is _SERIALIZE_SECRET:
             raise TypeError(f"Cache cannot store {model}: it holds a Secret")
-        # `exclude` and `exclude_if` alike; a dataclass field carries its own name.
+        # `exclude` and `exclude_if` alike; a dataclass field carries its own
+        # name.
         if any(key.startswith("serialization_exclude") for key in schema):
             excluded = schema.get("name", name)
             raise TypeError(f"Cache cannot store {model}: it excludes {excluded!r}")
@@ -39,12 +39,8 @@ def _refuse_lossy_fields(model: Any, schema: Any, name: str = "") -> None:
 
 
 def type_adapter(model: type[Any]) -> TypeAdapter[Any]:
-    """
-    The codec of a cached type.
-
-    Raises `TypeError` for a type whose dump is not its value: a hit would return the
-    mask of a secret, or an excluded field's default, as if it were the original.
-    """
+    """Raises TypeError for a type whose dump is not its value: a hit would return the
+    mask of a secret, or an excluded field's default, as if it were the original."""
     if model not in _adapters:
         adapter = TypeAdapter(model)
         _refuse_lossy_fields(model, adapter.core_schema)
@@ -65,13 +61,11 @@ def _encode_unknown(value: Any) -> Any:
 
 
 class JsonSerializer:
-    """
-    JSON codec for cache values.
+    """JSON codec for cache values.
 
-    With `model`, the value comes back as that type. The payload names fields by
-    their Python names and leaves computed ones out, so a serialization alias or a
-    computed field does not make a model reject its own dump. Without it, non-string
-    types (Decimal, UUID, datetime) come back as plain strings.
+    The payload names fields by their Python names and leaves computed ones out, so
+    a model does not reject its own dump. Without `model`, Decimal, UUID and
+    datetime come back as plain strings.
     """
 
     def dumps(self, value: Any, model: type[T] | None = None) -> str:
@@ -86,5 +80,6 @@ class JsonSerializer:
     def loads(self, raw: str, model: type[T] | None = None) -> Any:
         if model is None:
             return json.loads(raw)
-        # The dump names fields, never aliases: an alias may be another field's name.
+        # The dump names fields, never aliases: an alias may be another field's
+        # name.
         return type_adapter(model).validate_json(raw, by_alias=False, by_name=True)

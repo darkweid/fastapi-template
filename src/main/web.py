@@ -28,17 +28,16 @@ from src.main.presentation import (
     include_exceptions_handlers,
     include_routers,
 )
-from src.main.route_logging import log_routes_summary
 from src.main.sentry import init_sentry
 
-# uvicorn logs whatever escapes the application here, traceback and all: an error
-# raised once the response has started is past every middleware.
+# uvicorn logs here whatever escapes the application, such as an error raised
+# once the response has started.
 SERVER_ERROR_LOGGER = "uvicorn.error"
 
 init_sentry()
 configure_server_logging(ScrubbedTracebacks())
-# On the logger as well as on the handler: Sentry's breadcrumbs are made from the
-# record before any handler sees it.
+# On the logger too: Sentry makes its breadcrumbs before any handler sees the
+# record.
 install_log_scrubbing(SERVER_ERROR_LOGGER)
 logging.getLogger(SERVER_ERROR_LOGGER).addFilter(WebSocketQueries())
 register_event_subscribers()
@@ -57,9 +56,8 @@ def get_application() -> FastAPI:
         docs_url=DOCS_URL if docs_are_public else None,
         redoc_url=REDOC_URL if docs_are_public else None,
         openapi_url=OPENAPI_URL if docs_are_public else None,
-        # Starlette builds the slash redirect from the Host header and drops
-        # the port the proxy listens on, so a forged Host made it an open
-        # redirect. A path is served exactly as declared, or answers 404.
+        # Starlette builds the slash redirect from the Host header, so a forged
+        # Host makes it an open redirect.
         redirect_slashes=False,
     )
 
@@ -78,8 +76,8 @@ def get_application() -> FastAPI:
             "origin will be blocked. List the front-end origins to allow them."
         )
 
-    # Added first, so innermost: its refusals carry the CORS and security headers,
-    # and it still runs before FastAPI parses the body.
+    # Added first, so innermost: its refusals carry the CORS and security
+    # headers, and it still runs before FastAPI parses the body.
     application.add_middleware(
         BodyLimitMiddleware,
         upload_paths=UPLOAD_PATHS,
@@ -106,7 +104,6 @@ def get_application() -> FastAPI:
     include_exceptions_handlers(application)
 
     include_routers(application)
-    log_routes_summary(application, include_debug_list=config.app.DEBUG)
 
     return application
 

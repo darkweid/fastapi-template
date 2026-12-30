@@ -28,38 +28,28 @@ from tests.helpers.providers import ProvideAsyncValue, ProvideValue
 @pytest.fixture(autouse=True)
 def _reset_tasks_redis_singleton() -> Generator[None]:
     """The worker Redis client is a module-level singleton; tests must not leak it."""
-    tasks_dependencies._tasks_redis_client = None
-    tasks_dependencies._cache_redis_client = None
-    tasks_dependencies._marker_redis_client = None
+    tasks_dependencies._tasks_redis.client = None
+    tasks_dependencies._cache_redis.client = None
+    tasks_dependencies._marker_redis.client = None
     yield
-    tasks_dependencies._tasks_redis_client = None
-    tasks_dependencies._cache_redis_client = None
-    tasks_dependencies._marker_redis_client = None
+    tasks_dependencies._tasks_redis.client = None
+    tasks_dependencies._cache_redis.client = None
+    tasks_dependencies._marker_redis.client = None
 
 
 @pytest.fixture
 def override_tasks_redis_client(fake_redis: InMemoryRedis) -> Generator[None]:
-    """Point the shared broker's redis provider at the fake client for one test.
-
-    The broker singleton is imported by every test module, so the override
-    must be removed afterwards or it leaks into unrelated tests.
-    """
+    """The broker is shared by every test module, so the override is removed afterwards."""
     broker.dependency_overrides[get_tasks_redis_client] = ProvideAsyncValue(fake_redis)
     yield
     del broker.dependency_overrides[get_tasks_redis_client]
 
 
-@pytest.mark.asyncio
 async def test_kiq_resolves_redis_client_through_broker_dependency_injection(
     fake_redis: InMemoryRedis,
     override_tasks_redis_client: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """
-    Given: get_tasks_redis_client is overridden on the broker for a fake client.
-    When: send_verification_email_task is queued through .kiq(), not called directly.
-    Then: the task body receives the fake client via TaskiqDepends and sends the email.
-    """
     mock_mailer = MockMailer()
     monkeypatch.setattr("src.user.auth.tasks.get_mailer", ProvideValue(mock_mailer))
 
@@ -73,7 +63,6 @@ async def test_kiq_resolves_redis_client_through_broker_dependency_injection(
     assert mock_mailer.sent_template_emails[0]["recipients"] == ["user@example.com"]
 
 
-@pytest.mark.asyncio
 async def test_get_tasks_redis_client_reuses_same_client_across_calls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -90,7 +79,6 @@ async def test_get_tasks_redis_client_reuses_same_client_across_calls(
     fake_client.aclose.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_close_tasks_redis_client_closes_and_clears_singleton(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -103,14 +91,13 @@ async def test_close_tasks_redis_client_closes_and_clears_singleton(
     await close_tasks_redis_client()
 
     fake_client.aclose.assert_awaited_once()
-    assert tasks_dependencies._tasks_redis_client is None
+    assert tasks_dependencies._tasks_redis.client is None
 
 
-@pytest.mark.asyncio
 async def test_close_tasks_redis_client_is_a_noop_without_a_client() -> None:
     await close_tasks_redis_client()
 
-    assert tasks_dependencies._tasks_redis_client is None
+    assert tasks_dependencies._tasks_redis.client is None
 
 
 async def test_cache_client_is_the_tasks_client_when_no_cache_url(
@@ -151,7 +138,7 @@ async def test_cache_client_is_built_once_from_the_cache_url(
     assert first is second is dedicated
     assert created_with == ["redis://cache.internal:6379/0"]
     assert dedicated.closed
-    assert tasks_dependencies._cache_redis_client is None
+    assert tasks_dependencies._cache_redis.client is None
 
 
 def test_disabled_cache_builds_no_dedicated_client(

@@ -1,22 +1,13 @@
-"""
-Live smoke found two framework-raised HTTPExceptions that bypassed the error
-contract entirely: FastAPI's Security utilities answer missing credentials
-with a bare {"detail": "Not authenticated"} body, and Starlette's router
-answers an unmatched path with {"detail": "Not Found"}. Both must come back
-as the flat {"code", "message"} contract like every other error.
+"""HTTPExceptions the frameworks raise themselves: missing credentials and an unmatched
+path must answer the flat {"code", "message"} contract too.
 
-Uses the plain `async_client` fixture (real `app`, no dependency overrides)
-because `app_with_fakes` overrides get_session/get_redis_client/etc. but not
-the security dependency itself - GET /v1/users/me's only dependency is
-`get_authenticated_user`, whose first sub-dependency is the Security(header)
-check, so it fails before touching the database and needs no overrides.
+The plain `async_client` suffices: the Security(header) check fails before the
+database is touched.
 """
 
 import httpx2
-import pytest
 
 
-@pytest.mark.asyncio
 async def test_unmatched_route_answers_the_error_contract(
     async_client: httpx2.AsyncClient,
 ) -> None:
@@ -26,7 +17,6 @@ async def test_unmatched_route_answers_the_error_contract(
     assert response.json() == {"code": "not_found", "message": "Not Found"}
 
 
-@pytest.mark.asyncio
 async def test_missing_credentials_answers_the_error_contract(
     async_client: httpx2.AsyncClient,
 ) -> None:

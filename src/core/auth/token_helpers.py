@@ -1,8 +1,3 @@
-"""
-Redis-side session bookkeeping shared by every realm: what invalidating a
-session removes, and what rotating a refresh token does atomically.
-"""
-
 from collections.abc import Awaitable
 import json
 from typing import NamedTuple, cast
@@ -24,18 +19,11 @@ REUSE_DETECTED_MESSAGE = "Token reuse detected. Session invalidated."
 async def invalidate_all_sessions(
     subject_id: str, redis_client: Redis, *, keys: AuthRedisKeyBuilder
 ) -> None:
-    """
-    Invalidates all sessions for a given subject by walking the sessions:{uid}
-    index - one ZRANGE, one DEL of the token keys and one ZREM instead of a
-    keyspace SCAN, whose cost grows with the whole database rather than with
-    this subject's sessions.
-
-    used:* markers are left to their TTL of a grace window: with the refresh
-    keys gone, a replayed rotated-out token cannot rotate anyway.
-    """
+    """The used:* markers stay until their TTL: with the refresh keys gone, a replayed
+    token cannot rotate."""
     index_key = keys.sessions(subject_id)
-    # The shared client decodes responses, so members arrive as str; the cast
-    # narrows redis-py's union return type.
+    # The shared client decodes responses; the cast narrows redis-py's union
+    # type.
     session_ids = cast(list[str], await redis_client.zrange(index_key, 0, -1))
 
     token_keys: list[str] = []
@@ -47,9 +35,8 @@ async def invalidate_all_sessions(
     if token_keys:
         await redis_client.delete(*token_keys)
     if session_ids:
-        # ZREM exactly what was read, never DEL of the whole key: a session
-        # registered while this wipe runs must not vanish from the index
-        # while its token keys survive.
+        # ZREM what was read, never DEL of the index: a session registered while
+        # this wipe runs must stay in it.
         await redis_client.zrem(index_key, *session_ids)
 
 
@@ -60,17 +47,10 @@ async def invalidate_session(
     *,
     keys: AuthRedisKeyBuilder,
 ) -> bool:
-    """
-    Drop one session: its active auth keys, and its entry in the
-    sessions:{uid} index that invalidate_all_sessions walks.
+    """Drop one session's keys and its index entry; False when it had already ended.
 
-    False when no key was left: something else had already ended it. Of several
-    concurrent calls one answers True.
-
-    Both go in one transaction: a call that raises between them would have ended
-    the session without answering True, and the next call answers False. A
-    reply lost after Redis applied the transaction still does that; a reuse
-    detected there goes unrecorded.
+    One transaction, so exactly one of several concurrent calls answers True. When
+    the reply is lost none does, and a reuse detected there goes unrecorded.
     """
     async with redis_client.pipeline(transaction=True) as pipe:
         pipe.delete(
@@ -84,12 +64,8 @@ async def invalidate_session(
 
 
 class SessionPair(NamedTuple):
-    """The jtis, issue instant and expiry instants (unix seconds) of one
-    access/refresh pair.
-
-    Everything a token's signature covers besides the subject, the session and
-    the mode, so the same pair can be signed again byte for byte.
-    """
+    """The jtis and unix timestamps of one access/refresh pair: with the subject and the
+    session, enough to sign the same bytes again."""
 
     issued_at: int
     refresh_jti: str
@@ -106,10 +82,7 @@ class UsedMarker(NamedTuple):
 
 
 def parse_used_marker(value: str) -> UsedMarker | None:
-    """Read a used marker the rotation script wrote; None for any other shape.
-
-    A marker that cannot be read is never forgiven: callers treat None as reuse.
-    """
+    """None for any other shape, which callers treat as reuse."""
     try:
         raw = json.loads(value)
         if not isinstance(raw, dict):
@@ -140,22 +113,20 @@ async def is_replay_of_live_pair(
     *,
     realm: AuthRealm,
 ) -> bool:
-    """Whether a rotated-out refresh token may still be answered with its pair.
+    """Whether a rotated-out refresh token may still be answered with its pair: inside
+    the grace window and while that pair is still the session's live one, so the
+    client never received it.
 
-    True only inside the grace window and while the pair its rotation handed
-    out is still the session's live one: the client never received that pair.
-    The rotation script applies the same rule atomically; this read is a
-    pre-check, so a token that fails it is refused before any rotation runs.
-    `live_refresh_jti` is read before this call: a rotation writes both keys at
-    once, so in the other order one landing in between looks like a reuse.
+    A pre-check of the rule the rotation script applies atomically.
+    `live_refresh_jti` is read before this call: in the other order a rotation in
+    between looks like a reuse.
     """
     stored = cast(str | None, await redis_client.get(realm.keys.used(subject_id, jti)))
     marker = parse_used_marker(stored) if stored is not None else None
     if marker is None or marker.successor.refresh_jti != live_refresh_jti:
         return False
 
-    # The Redis server clock - the same one the rotation script stamped the
-    # marker with, so the comparison needs no clock sync between app instances.
+    # The Redis clock also stamped the marker, so app hosts need no clock sync.
     seconds, _ = await redis_client.time()
     return int(seconds) - marker.rotated_at <= realm.reuse_grace_seconds()
 
@@ -169,23 +140,12 @@ async def execute_token_rotation(
     realm: AuthRealm,
     successor: SessionPair,
 ) -> SessionPair:
-    """
-    Run the rotation script and answer the pair the session now holds.
+    """Run the rotation script and answer the pair the session now holds: `successor` on
+    'OK', the earlier pair on 'REPLAY' for the caller to sign again.
 
-    On 'OK' that is `successor`, which the script has already registered as
-    the session's live pair (the access jti also as the one logout accepts)
-    together with its index entry, in the same unit as the check. On 'REPLAY'
-    the token was rotated moments ago and its successor refresh token has not
-    been rotated yet, so the answer is that earlier pair: the caller signs it
-    again and nothing changes in Redis.
-
-    Every other verdict raises 401 under one error code. 'INVALID' means the
-    session has ended. A token its live session has rotated out is a reuse and
-    ends that session - only that one: a stolen refresh token reaches no other
-    session of the subject, and ending them all would let anyone holding an old
-    token sign the subject out everywhere. It raises RefreshTokenReuseError only
-    in the call that ended the session: a logout or a concurrent detection that
-    got there first is not a new reuse.
+    Every other verdict raises 401 under one code. A reuse ends only the token's own
+    session, or anyone holding an old token could sign the subject out everywhere.
+    RefreshTokenReuseError is raised only by the call that ended the session.
     """
 
     keys = realm.keys
@@ -193,7 +153,7 @@ async def execute_token_rotation(
         Awaitable[str | list[str]],
         redis_client.eval(
             ROTATE_REFRESH_TOKEN_SCRIPT,
-            5,  # Number of keys
+            5,
             keys.refresh(subject_id, session_id),
             keys.used(subject_id, jti),
             keys.access(subject_id, session_id),
@@ -220,8 +180,8 @@ async def execute_token_rotation(
     if isinstance(result, list) and len(result) == 2 and result[0] == "REPLAY":
         marker = parse_used_marker(result[1])
         if marker is not None:
-            # The one path that hands a session's live pair to whoever holds
-            # its previous refresh token: worth a trace for a later inquiry.
+            # The one path that hands a live pair to the holder of its previous
+            # refresh token: worth a trace.
             logger.info(
                 "[RotateRefreshToken] Replayed rotation answered with its pair; "
                 "subject=%s session=%s rotated_at=%s",
@@ -230,14 +190,9 @@ async def execute_token_rotation(
                 marker.rotated_at,
             )
             return marker.successor
-        # The script only answers REPLAY over a marker it could read; one this
-        # code cannot read falls through to the reuse branch below.
+        # A marker this code cannot read falls through to the reuse branch.
 
-    # Everything that is not one of the script's verdicts lands here, and lands
-    # on the side of ending the session. A verdict this code does not recognise
-    # means the script, the client or whatever sits between them is not what
-    # this function thinks it is, and rotation is the one place where guessing
-    # "probably fine" hands out a session against a token nothing verified.
+    # An unknown verdict ends the session too: nothing verified this token.
     if result != "REUSED":
         logger.error(
             "[RotateRefreshToken] Unrecognised rotation verdict %r; "

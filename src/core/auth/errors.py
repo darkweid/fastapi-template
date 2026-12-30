@@ -21,8 +21,7 @@ class TokenExpiredError(UnauthorizedException):
 class RefreshTokenReuseError(UnauthorizedException):
     """A rotated-out refresh token was presented again and its session ended.
 
-    Same status and code as any other refused token. The level is pinned: this
-    is a security event whatever an ordinary 401 logs at.
+    The level is pinned: this is a security event whatever an ordinary 401 logs at.
     """
 
     log_level = "warning"
@@ -34,15 +33,12 @@ class RefreshTokenReuseError(UnauthorizedException):
 
 
 class ChallengeAlreadyLiveError(InstanceProcessingException):
-    """A single-use token was not issued: the one a newer request issued for the
-    same purpose and identifier is live."""
+    """The token a newer request issued for the same purpose and identifier is live."""
 
 
 class InvalidCredentialsError(InstanceProcessingException):
-    """Login failures answer HTTP 400 rather than 401 on purpose: SPA
-    interceptors commonly treat 401 as "refresh the token and retry", which
-    would loop on a login form. The 400 + `invalid_credentials` pair is
-    unambiguous for a client."""
+    """400 and not 401: SPA interceptors read 401 as "refresh the token and retry",
+    which would loop on a login form."""
 
     error_code = ErrorCode.INVALID_CREDENTIALS
     log_level = "debug"

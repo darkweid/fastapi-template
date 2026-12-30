@@ -3,14 +3,15 @@ from unittest.mock import AsyncMock
 
 from src.user.models import User
 from tests.factories.user_factory import build_user
+from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 
 
 class FakeUsersRepository:
     """`UserRepository` over a list, with its filters applied.
 
-    The first row is always somebody else's, so a query that lost its filter finds
-    the wrong account instead of the only one. The methods are mocks: a test asserts
-    on their calls, or gives one a `side_effect` to play a concurrent change.
+    The first row is somebody else's, so a query that lost its filter finds the
+    wrong account. The methods are mocks, for assertions and a `side_effect` that
+    plays a concurrent change.
     """
 
     def __init__(self, *users: User) -> None:
@@ -57,3 +58,9 @@ class FakeUsersRepository:
             for name, value in data.items():
                 setattr(user, name, value)
         return user
+
+
+def users_uow(
+    session: FakeAsyncSession, users_repo: FakeUsersRepository
+) -> FakeUnitOfWork:
+    return FakeUnitOfWork(session=session, repositories={"users": users_repo})

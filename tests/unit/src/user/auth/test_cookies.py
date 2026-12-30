@@ -49,11 +49,7 @@ def _set_cookie_headers(response: Response) -> list[str]:
 
 
 def _cookie_path(set_cookie_header: str) -> str:
-    """Read the exact Path attribute.
-
-    Substring matching would not do: `Path=/` is a prefix of `Path=/v1/users/...`,
-    so an `in` check cannot tell the site-wide path from the refresh-scoped one.
-    """
+    """The exact Path attribute: `Path=/` is a prefix of `Path=/v1/users/...`."""
     for attribute in set_cookie_header.split(";"):
         name, separator, value = attribute.strip().partition("=")
         if separator and name.lower() == "path":
@@ -98,9 +94,8 @@ def test_cookie_transport_without_a_refresh_token_raises_infrastructure_exceptio
     responder: TokenCookieResponder,
 ) -> None:
     response = Response()
-    # Simulates the invariant being violated upstream: a use case that returned no
-    # refresh token at all. TokenModel.refresh_token is `str | None`, so this is a
-    # plain construction - the model itself cannot catch the mistake.
+    # A use case that returned no refresh token at all; the model cannot catch
+    # it.
     tokens = TokenModel(access_token="a")
 
     with pytest.raises(InfrastructureException):
@@ -134,9 +129,9 @@ def test_cookie_transport_sets_both_cookies(
 def test_csrf_cookie_is_not_scoped_to_the_refresh_path(
     responder: TokenCookieResponder,
 ) -> None:
-    # A CSRF cookie scoped to the refresh route is unreadable from `document.cookie`
-    # on any SPA served elsewhere (RFC 6265 path matching), which would make every
-    # browser refresh a 403. The two paths must stay distinct.
+    # A CSRF cookie scoped to the refresh route is unreadable from
+    # `document.cookie` of a SPA served elsewhere, which would make every
+    # browser refresh a 403.
     assert CSRF_COOKIE_PATH != REFRESH_COOKIE_PATH
     assert CSRF_COOKIE_PATH == "/"
 

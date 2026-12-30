@@ -1,10 +1,6 @@
-"""Bootstrap the first admin account.
-
-Run once against a fresh deployment: `make create-admin`. Reads ADMIN_EMAIL
-and ADMIN_PASSWORD from the environment (both required); ADMIN_FIRST_NAME,
-ADMIN_LAST_NAME, ADMIN_USERNAME and ADMIN_PHONE are optional, defaulting to
-values meant to be edited afterwards through the application itself.
-"""
+"""Creates the first admin account: `make create-admin`. Takes ADMIN_EMAIL and
+ADMIN_PASSWORD from the environment and, optionally, ADMIN_FIRST_NAME, ADMIN_LAST_NAME,
+ADMIN_USERNAME and ADMIN_PHONE."""
 
 import asyncio
 from contextlib import AsyncExitStack
@@ -61,12 +57,8 @@ USAGE = (
 class _AdminCredentialsModel(
     StrongPasswordValidationMixin, EmailNormalizationMixin, Base
 ):
-    """Validates the admin email/password with the same rules as self-registration.
-
-    An email that fails EmailStr validation would create an account nobody
-    could ever log into (login validates the same way), so it is rejected
-    here rather than left to surface later as an unexplained login failure.
-    """
+    """The rules of self-registration. Sign-in validates the email the same way, so an account
+    with an invalid one could never log in."""
 
     email: EmailStr
     password: str
@@ -84,22 +76,17 @@ async def ensure_admin(
     username: str,
     phone_number: str,
 ) -> None:
-    """
-    Create the first admin account, or promote an existing one.
+    """Creates the admin account or promotes an existing one.
 
-    An account that is already an admin is left alone, so running again never
-    resets a password. Any other account with this email gets `password` and
-    loses its sessions and mailed links: whoever registered the address first,
-    even with a click on the verification mail, is not proved to be the operator.
-    The profile arguments apply to a new account only, which must satisfy the
-    rules of self-registration.
-    """
+    An admin is left alone, so a second run never resets a password. Any other account with
+    this email gets `password` and loses its sessions and mailed links: whoever registered
+    the address first is not proved to be the operator. The profile arguments apply to a new
+    account only."""
     credentials = _AdminCredentialsModel(email=email, password=password)
     normalized_email = credentials.email
     masked_email = mask_email(normalized_email)
 
-    # Hashed even when nothing will be written: this keeps Argon2 out of the
-    # transaction.
+    # Outside the transaction, even when nothing will be written: Argon2 is slow.
     password_hash = await hash_password(password)
     async with uow:
         # Locked: a second run waits here and finds the admin the first one made,
@@ -127,8 +114,7 @@ async def ensure_admin(
                 id=existing_user.id,
             )
             await uow.flush()
-            # Before the first change in Redis: a refused invalidation then changes
-            # nothing there.
+            # First, so that a refused invalidation changes nothing in Redis.
             await invalidate_cached_user(uow, cache, existing_user.id)
             await invalidate_all_sessions(
                 str(existing_user.id), redis_client, keys=USER_AUTH_REALM.keys
@@ -213,9 +199,7 @@ async def main() -> None:
                 phone_number=phone_number,
             )
         except ValidationError as exc:
-            # Only ['msg'] is ever printed - pydantic also carries the raw
-            # input under ['input'] (and in str(exc)), which would echo the
-            # password back on a validation failure.
+            # Only ['msg']: ['input'] and str(exc) carry the password.
             for error in exc.errors():
                 field = str(error["loc"][0]).upper() if error["loc"] else "INPUT"
                 # `phone_number` is read from ADMIN_PHONE.

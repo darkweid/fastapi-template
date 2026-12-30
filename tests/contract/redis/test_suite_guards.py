@@ -69,9 +69,8 @@ def test_default_run_collects_no_real_redis_test() -> None:
 
 
 def test_integration_run_collects_no_fake_test() -> None:
-    """The integration run is the only place the real half runs; a fake param
-    leaking into it would be harmless but would mean the marker is attached by
-    something other than the backend param."""
+    """A fake test here means the marker is attached by something other than the backend
+    param."""
     collected = _collected_ids("integration")
 
     assert any(_backend_of(test_id) == REAL for test_id in collected)
@@ -86,10 +85,9 @@ def test_integration_run_collects_no_fake_test() -> None:
 def test_real_redis_refuses_before_reaching_the_instance(
     declared_target: str | None,
 ) -> None:
-    """The real fixture FLUSHALLs; aimed by a stray `pytest -m integration` at a
-    developer's own Redis it would wipe their data. The refusal has to come before
-    the first command: pointed at a port nothing listens on, a fixture that
-    connected first would fail with a ConnectionError instead."""
+    """The real fixture FLUSHALLs a developer's own Redis if it does not refuse first.
+    Nothing listens on this port, so one that connected first fails with a
+    ConnectionError."""
     unused_port = _unused_port()
     overrides = {"REDIS_HOST": "127.0.0.1", "REDIS_PORT": str(unused_port)}
     if declared_target is not None:

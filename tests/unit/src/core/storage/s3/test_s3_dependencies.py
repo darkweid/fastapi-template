@@ -16,7 +16,6 @@ def _fake_request(s3_adapter: object | None = None) -> SimpleNamespace:
     return SimpleNamespace(app=SimpleNamespace(state=state))
 
 
-@pytest.mark.asyncio
 async def test_get_s3_adapter_raises_when_disabled(settings: Config) -> None:
     assert settings.s3.S3_ENABLED is False
 
@@ -24,7 +23,6 @@ async def test_get_s3_adapter_raises_when_disabled(settings: Config) -> None:
         await get_s3_adapter(_fake_request(), settings)
 
 
-@pytest.mark.asyncio
 async def test_get_s3_adapter_returns_the_app_state_adapter_when_enabled(
     settings: Config, monkeypatch: pytest.MonkeyPatch
 ) -> None:

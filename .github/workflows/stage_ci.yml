@@ -1,6 +1,5 @@
-# Staging CI: identical checks, a different branch, and a moving tag that never
-# collides with the one production deploys from. The stage branch does not exist
-# in the template - this workflow stays dormant until a fork creates it.
+# Dormant until a fork creates the stage branch. CD (stage) subscribes to this workflow's
+# name.
 name: CI (stage)
 
 on:
@@ -24,13 +23,7 @@ jobs:
     with:
       push_image: ${{ github.event_name == 'push' }}
       moving_tag: stage
-    # No `secrets:` here: CI runs third-party actions on every push and pull
-    # request, and needs nothing beyond the automatic GITHUB_TOKEN.
-    # The ceiling for _ci.yml: a called workflow can never hold more than the
-    # job that calls it, and this block - not the workflow-level one above -
-    # is what that job holds. Coveralls comments on the pull request with the
-    # token CI hands it, and only _ci.yml's unit-tests job takes that write; only
-    # build-and-push, which never runs on a pull request, takes `packages`.
+    # Secrets and permissions: see prod_ci.yml.
     permissions:
       contents: read
       packages: write

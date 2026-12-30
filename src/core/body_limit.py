@@ -1,11 +1,8 @@
 """A cap on every request body and a budget for all of them together.
 
-FastAPI reads and parses a JSON body before any dependency runs, the rate limits
-and the authentication included, and a hostile body takes up to about 100 times
-its text in memory: every unknown field makes a validation error. The bodies in
-flight are all parsed before the first of them is answered, so what a process
-holds follows their sum. A body over its cap is refused, and the others wait
-until their bytes fit into a budget.
+FastAPI parses a JSON body before the rate limits and the authentication run, and a
+hostile one takes about 100 times its text in memory. All bodies in flight may be
+parsed before the first is answered, so what counts is their sum.
 """
 
 import asyncio
@@ -22,21 +19,21 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from src.core.errors.codes import ErrorCode
 from src.core.errors.handlers import format_error_response
 
-# These numbers count on a proxy that buffers the request, as nginx does by default
-# (proxy_request_buffering): without one, a client that sends slowly holds its share
-# of the budget or its upload slot until the read deadline.
+# These numbers count on a proxy that buffers the request, as nginx does by
+# default: without one, a slow client holds its share of the budget until the
+# read deadline.
 BODY_MAX_BYTES: Final = 1024 * 1024
-# Body bytes handled at once per process, at least BODY_MAX_BYTES. Handlers that are
-# slow to answer bodies of hundreds of KB exclude each other here: raise it for them,
-# by about 100 times as much memory per process.
+# Body bytes handled at once per process, at least BODY_MAX_BYTES. Slow handlers
+# of bodies of hundreds of KB exclude each other here: raise it for them, by
+# about 100 times as much memory per process.
 BODY_BUDGET_BYTES: Final = BODY_MAX_BYTES
-# Bodies up to this size, such as a login, have a budget of their own: large ones
-# never hold them back.
+# Bodies up to this size, such as a login, have a budget of their own: large
+# ones never hold them back.
 SMALL_BODY_BYTES: Final = 4 * 1024
 SMALL_BODY_BUDGET_BYTES: Final = 512 * 1024
-# Uploads handled at once per process. In memory: up to 4 x S3_MAX_UPLOAD_SIZE_BYTES
-# (80 MB) once parsed, since only a file over 1 MB is spooled to disk, and up to
-# twice that again while the handlers read their files whole.
+# In memory: up to 4 x S3_MAX_UPLOAD_SIZE_BYTES (80 MB) once parsed, since only
+# a file over 1 MB is spooled to disk, and up to twice that again while the
+# handlers read their files whole.
 UPLOAD_SLOTS: Final = 4
 WAIT_SECONDS: Final = 5.0
 # For the client to send the whole body.
@@ -91,13 +88,12 @@ class BodyLimitMiddleware:
     """Refuse an oversized body and hold the others to a budget, before routing.
 
     The app gets a body only when it arrived in full. Its bytes go back to the
-    budget when the response starts. A background task or a streamed answer then
-    holds no budget, but keeps the parsed body in memory until it ends: slow
-    work on a large body belongs in the task queue.
+    budget when the response starts, but a background task or a streamed answer
+    keeps the parsed body in memory: slow work on a large body belongs in the task
+    queue.
 
-    `upload_paths` are paths as their routes declare them, parameters included.
-    Only a multipart body gets `upload_max_bytes` there, unread: Starlette spools
-    its files to disk, while any other body is held in memory whole.
+    Only a multipart body gets `upload_max_bytes` on an upload path: Starlette
+    spools its files to disk and holds any other body in memory.
     """
 
     def __init__(
@@ -133,8 +129,8 @@ class BodyLimitMiddleware:
     async def _budgeted(
         self, scope: Scope, receive: Receive, send: Send, declared: int | None
     ) -> None:
-        # The server holds a body to the length it declares; an undeclared one is
-        # charged for the most it can be until it has arrived.
+        # The server holds a body to the length it declares; an undeclared one
+        # is charged for the most it can be until it has arrived.
         size = BODY_MAX_BYTES if declared is None else declared
         budget = self._small_budget if size <= SMALL_BODY_BYTES else self._budget
         try:
@@ -214,8 +210,8 @@ def _once(release: Callable[[], None]) -> Callable[[], None]:
 
 
 async def _read(receive: Receive, limit: int) -> bytes | None:
-    """The body, cut just past `limit` when it is longer; None when the client
-    left or was too slow to send it."""
+    """The body, cut just past `limit` when it is longer; None when the client left or
+    was too slow."""
     body = bytearray()
     try:
         async with asyncio.timeout(READ_SECONDS):
@@ -251,9 +247,7 @@ def _replayed(body: bytes, receive: Receive) -> Receive:
 
 def _capped(receive: Receive, limit: int, read_seconds: float | None = None) -> Receive:
     """`receive` that stops a body over the limit, or not in full by the deadline.
-
-    FastAPI passes an HTTPException on; any other becomes a 400.
-    """
+    FastAPI passes an HTTPException on; any other becomes a 400."""
     total = 0
     deadline = (
         None
@@ -296,8 +290,8 @@ def _busy() -> JSONResponse:
 
 
 def _incomplete() -> JSONResponse:
-    """Sent to a client that left as well, since `_read` does not tell it from a
-    slow one; the server drops the answer."""
+    """Also sent to a client that has left, which `_read` does not tell from a slow one;
+    the server drops the answer."""
     return JSONResponse(
         status_code=408,
         content=format_error_response(ErrorCode.PROCESSING_ERROR, INCOMPLETE_MESSAGE),

@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
-from redis import exceptions as redis_exceptions
+import redis.exceptions as redis_exc
 from taskiq import InMemoryBroker
 
 from src.core.outbox import tasks as outbox_tasks
@@ -219,12 +219,12 @@ class RefusingBroker(InMemoryBroker):
 @pytest.mark.parametrize(
     "error",
     [
-        redis_exceptions.ConnectionError("connection refused"),
-        redis_exceptions.TimeoutError("timed out"),
-        redis_exceptions.OutOfMemoryError("command not allowed"),
-        redis_exceptions.ReadOnlyError("read only replica"),
-        redis_exceptions.ResponseError("MISCONF cannot persist"),
-        redis_exceptions.ResponseError("NOREPLICAS not enough replicas"),
+        redis_exc.ConnectionError("connection refused"),
+        redis_exc.TimeoutError("timed out"),
+        redis_exc.OutOfMemoryError("command not allowed"),
+        redis_exc.ReadOnlyError("read only replica"),
+        redis_exc.ResponseError("MISCONF cannot persist"),
+        redis_exc.ResponseError("NOREPLICAS not enough replicas"),
         ConnectionResetError("reset by peer"),
     ],
     ids=lambda error: f"{type(error).__name__}-{str(error).split()[0]}",
@@ -232,8 +232,8 @@ class RefusingBroker(InMemoryBroker):
 async def test_an_unavailable_broker_ends_the_run_and_spends_no_attempt(
     error: Exception, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A Redis outage says nothing about the message; counting it moved every
-    pending row to FAILED within ten sweeps of a flapping Redis."""
+    """A Redis outage says nothing about the message, so counting it would move every
+    pending row to FAILED."""
     first = make_message(attempts=MAX_PUBLISH_ATTEMPTS - 1)
     full = [first, *(make_message() for _ in range(SWEEPER_BATCH_SIZE - 1))]
     uow, repo = make_uow(full)
@@ -259,7 +259,7 @@ async def test_a_message_the_broker_refuses_spends_an_attempt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     uow, repo = make_uow([make_message(), make_message()])
-    broker = RefusingBroker(redis_exceptions.ResponseError("WRONGTYPE"))
+    broker = RefusingBroker(redis_exc.ResponseError("WRONGTYPE"))
     monkeypatch.setattr(outbox_tasks, "broker", broker)
 
     with patch_uow(uow):

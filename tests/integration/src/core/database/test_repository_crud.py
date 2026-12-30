@@ -1,9 +1,5 @@
-"""Repository behaviour that only real SQL can prove.
-
-Soft-delete visibility, the `ilike` search `ListQuery` builds and the primary-key
-tiebreaker appended to every ORDER BY are all properties of the emitted statement, not of
-the Python around it — a fake session would assert nothing about them.
-"""
+"""Soft-delete visibility, the `ilike` search and the primary-key tiebreaker are
+properties of the emitted statement, so a fake session proves nothing about them."""
 
 from typing import Any
 from uuid import uuid4
@@ -23,20 +19,13 @@ from src.user.repositories import UserRepository
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-# Argon2 hashing costs ~100ms per call by design, and every row needs a hash the
-# model's validator accepts. One hash for the whole module is enough — no test asserts
-# anything about the value.
+# One hash for the module: Argon2 costs about 100 ms per call.
 PASSWORD_HASH = password_hasher.hash("integration-password")
 
 
 class SearchableUserRepository(SoftDeleteRepository[User]):
-    """`UserRepository` with the list-query columns opted in.
-
-    The shipped repository declares none, deliberately: `search` and `order_by` come from
-    client input, so a domain has to allow a column before a client can reach it. That
-    leaves the SQL `ListQuery` builds with nowhere to be exercised, so the opt-in lives
-    here instead of being added to the template's default.
-    """
+    """`UserRepository` with the list-query columns opted in: the shipped one allows
+    none."""
 
     model = User
     searchable_fields = ("first_name", "last_name", "email", "username")
@@ -117,14 +106,9 @@ async def test_search_matches_substrings_case_insensitively(
 async def test_pagination_over_a_non_unique_sort_column_is_stable(
     db_session: AsyncSession,
 ) -> None:
-    """Every row shares one `created_at`, so only the tiebreaker keeps the pages disjoint.
-
-    `created_at` defaults to `now()`, which PostgreSQL freezes at the start of the
-    transaction: all five rows below are inserted with the identical value. Ordering by
-    it alone leaves the row order undefined, and limit/offset pagination would duplicate
-    some rows and skip others between pages. The primary key appended by
-    `ListQuery.build_order_by` is what makes the sequence total.
-    """
+    """All five rows share one `created_at`, since PostgreSQL freezes `now()` at the
+    start of the transaction. Without the primary-key tiebreaker their order is
+    undefined, and pages would duplicate some rows and skip others."""
     repository = SearchableUserRepository()
     marker = uuid4().hex[:8]
     created = [
@@ -148,8 +132,7 @@ async def test_pagination_over_a_non_unique_sort_column_is_stable(
     created_at_values = {user.created_at for user in created}
     assert len(created_at_values) == 1
     assert page_sizes == [2, 2, 1]
-    # PostgreSQL orders a `uuid` column by its bytes, which is the same order Python's
-    # UUID comparison gives — so the pages, concatenated, must be the sorted ids.
+    # PostgreSQL orders a `uuid` column by its bytes, as Python compares UUIDs.
     assert collected == sorted(user.id for user in created)
     assert make_paginated_response(items=[], total=5, pagination=pagination).pages == 3
 

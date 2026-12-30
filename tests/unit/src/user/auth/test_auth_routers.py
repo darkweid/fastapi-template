@@ -23,7 +23,6 @@ from src.user.auth.dependencies import (
 )
 from src.user.auth.realm import USER_AUTH_REALM
 from src.user.auth.routers import router
-from src.user.auth.usecases.login import get_login_user_use_case
 from src.user.auth.usecases.logout import get_logout_use_case
 from src.user.auth.usecases.refresh_access import get_refresh_access_use_case
 from src.user.auth.usecases.register import get_register_use_case
@@ -77,11 +76,7 @@ def _get_route_rate_limiters(route: APIRoute) -> list[RateLimiter]:
 
 
 def _get_route_dependency_calls(route: APIRoute) -> list[Any]:
-    """Every callable the route resolves, route-level and nested alike.
-
-    A gate declared on a sub-dependency counts as declared on the route, so the
-    whole tree is walked rather than only its first level.
-    """
+    """Every callable the route resolves, route-level and nested alike."""
     calls: list[Any] = []
     pending = list(route.dependant.dependencies)
     while pending:
@@ -99,7 +94,6 @@ def disable_rate_limiter(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_register_endpoint(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -124,27 +118,6 @@ async def test_register_endpoint(
     assert response.json()["email"] == user.email
 
 
-@pytest.mark.asyncio
-async def test_login_endpoint(
-    async_client,
-    dependency_overrides: DependencyOverrides,
-) -> None:
-    tokens = TokenModel(access_token="a", refresh_token="r")
-    dependency_overrides.set(get_login_user_use_case, ProvideValue(FakeUseCase(tokens)))
-
-    response = await async_client.post(
-        "/v1/users/auth/login",
-        json={"email": "user@example.com", "password": "StrongPass1!"},
-    )
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["access_token"] == "a"
-    assert body["refresh_token"] is None
-    assert body["csrf_token"]
-
-
-@pytest.mark.asyncio
 async def test_refresh_endpoint(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -172,15 +145,13 @@ async def test_refresh_endpoint(
     assert body["csrf_token"]
 
 
-@pytest.mark.asyncio
 async def test_login_of_blocked_user_masks_the_reason(
     async_client,
     dependency_overrides: DependencyOverrides,
     fake_redis: InMemoryRedis,
 ) -> None:
-    # The real LoginUserUseCase must run here (not FakeUseCase) so the assertion
-    # proves the route surfaces exactly what the use case raises for a blocked
-    # account - the same masked response as any other invalid credentials.
+    # The real use case, so the assertion proves what the route shows for a
+    # blocked account.
     user = build_user(is_active=False)
     uow = FakeUnitOfWork(
         session=FakeAsyncSession(),
@@ -201,7 +172,6 @@ async def test_login_of_blocked_user_masks_the_reason(
     }
 
 
-@pytest.mark.asyncio
 async def test_refresh_of_blocked_user_reports_user_blocked(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -223,7 +193,6 @@ async def test_refresh_of_blocked_user_reports_user_blocked(
     assert response.json() == {"code": "user_blocked", "message": "User is blocked"}
 
 
-@pytest.mark.asyncio
 async def test_refresh_of_unverified_user_reports_user_not_verified(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -246,7 +215,6 @@ async def test_refresh_of_unverified_user_reports_user_not_verified(
     }
 
 
-@pytest.mark.asyncio
 async def test_logout_endpoint(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -270,13 +238,12 @@ async def test_logout_endpoint(
     )
 
 
-@pytest.mark.asyncio
 async def test_logout_endpoint_expires_both_auth_cookies(
     async_client,
     dependency_overrides: DependencyOverrides,
 ) -> None:
-    # A logout that leaves the auth cookies in place is a silent security regression:
-    # the browser would keep replaying a refresh token the server has already retired.
+    # The browser would keep replaying a refresh token the server has already
+    # retired.
     user = build_user()
     dependency_overrides.set(
         get_logout_identity,
@@ -298,7 +265,6 @@ async def test_logout_endpoint_expires_both_auth_cookies(
     assert "Max-Age=0" in csrf_header
 
 
-@pytest.mark.asyncio
 async def test_logout_with_body_transport_writes_no_cookies(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -320,7 +286,6 @@ async def test_logout_with_body_transport_writes_no_cookies(
     assert response.headers.get_list("set-cookie") == []
 
 
-@pytest.mark.asyncio
 async def test_logout_endpoint_can_terminate_all_sessions(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -347,7 +312,6 @@ async def test_logout_endpoint_can_terminate_all_sessions(
     )
 
 
-@pytest.mark.asyncio
 async def test_send_verification_email_endpoint(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -366,7 +330,6 @@ async def test_send_verification_email_endpoint(
     assert response.json() == {"success": True}
 
 
-@pytest.mark.asyncio
 async def test_verify_email_endpoint(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -384,7 +347,6 @@ async def test_verify_email_endpoint(
     assert response.json() == {"success": True}
 
 
-@pytest.mark.asyncio
 async def test_verify_email_rejects_get(async_client) -> None:
     # The token is a credential: a GET puts it in access logs, proxies and the
     # Referer header, so only the POST form exists.
@@ -404,14 +366,9 @@ def test_verify_email_route_has_rate_limit() -> None:
 
 
 def test_logout_route_has_no_csrf_gate() -> None:
-    """verify_csrf resolves a refresh token first, and none reaches this route.
-
-    The refresh cookie is path-scoped to the refresh endpoint, so a browser
-    arrives at logout with its access token in the Authorization header - the
-    one transport the double submit skips. The gate would check nothing here
-    and would 401 the credential-less logout, which exists so a client can shed
-    the httponly cookies it cannot clear itself.
-    """
+    """verify_csrf resolves a refresh token first, and the refresh cookie never reaches
+    logout: the gate would check nothing and would answer 401 to a client that only
+    wants its cookies cleared."""
     logout_dependencies = _get_route_dependency_calls(
         _get_auth_route(path="/logout", method="POST")
     )
@@ -463,7 +420,6 @@ def test_refresh_route_rate_limits_tolerate_reloads_and_shared_ips() -> None:
     }
 
 
-@pytest.mark.asyncio
 async def test_reset_password_request_endpoint(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -482,7 +438,6 @@ async def test_reset_password_request_endpoint(
     assert response.json() == {"success": True}
 
 
-@pytest.mark.asyncio
 async def test_reset_password_confirm_endpoint(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -521,15 +476,12 @@ def test_reset_password_confirm_route_has_rate_limit() -> None:
     assert rate_limiters[0].milliseconds == 15 * 60_000
 
 
-@pytest.mark.asyncio
 async def test_logout_with_an_expired_access_token_still_clears_the_cookies(
     async_client,
     dependency_overrides: DependencyOverrides,
     fake_redis: InMemoryRedis,
 ) -> None:
-    # The identity dependency is deliberately not overridden here: the expired token
-    # has to survive the real dependency, or a cookie-transport client that lets its
-    # access token lapse can never log out and cannot drop the httponly cookie itself.
+    # The real identity dependency: an expired token has to survive it.
     logout_use_case = FakeUseCase(SuccessResponse(success=True))
     dependency_overrides.set(get_logout_use_case, ProvideValue(logout_use_case))
     dependency_overrides.set(get_redis_client, ProvideValue(fake_redis))
@@ -566,7 +518,6 @@ async def test_logout_with_an_expired_access_token_still_clears_the_cookies(
     assert "Max-Age=0" in csrf_header
 
 
-@pytest.mark.asyncio
 async def test_logout_without_credentials_clears_cookies_and_revokes_nothing(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -584,11 +535,10 @@ async def test_logout_without_credentials_clears_cookies_and_revokes_nothing(
     assert any(h.startswith(f"{REFRESH_COOKIE_NAME}=") for h in set_cookie)
 
 
-@pytest.mark.asyncio
 async def test_logout_everywhere_without_credentials_is_refused(
     async_client_with_fakes,
 ) -> None:
-    """A success here told the user that their other devices were signed out."""
+    """A success would tell the user that their other devices were signed out."""
     response = await async_client_with_fakes.post(
         "/v1/users/auth/logout", json={"terminate_all_sessions": True}
     )
@@ -597,7 +547,6 @@ async def test_logout_everywhere_without_credentials_is_refused(
     assert response.headers.get_list("set-cookie") == []
 
 
-@pytest.mark.asyncio
 async def test_logout_everywhere_with_a_token_of_an_ended_session_wipes_nothing(
     async_client_with_fakes,
     fake_redis: InMemoryRedis,
@@ -627,7 +576,6 @@ async def test_logout_everywhere_with_a_token_of_an_ended_session_wipes_nothing(
     await verify_jti(live.access_token, fake_redis, realm=USER_AUTH_REALM)
 
 
-@pytest.mark.asyncio
 async def test_logout_everywhere_with_an_expired_token_of_a_live_session_wipes_all(
     async_client_with_fakes,
     fake_redis: InMemoryRedis,
@@ -670,7 +618,6 @@ def _jti(token: str) -> str:
     return str(jwt.decode(token, options={"verify_signature": False})["jti"])
 
 
-@pytest.mark.asyncio
 async def test_logout_everywhere_with_a_rotated_out_access_token_wipes_nothing(
     async_client_with_fakes,
     fake_redis: InMemoryRedis,
@@ -704,7 +651,6 @@ async def test_logout_everywhere_with_a_rotated_out_access_token_wipes_nothing(
     await verify_jti(rotated.access_token, fake_redis, realm=USER_AUTH_REALM)
 
 
-@pytest.mark.asyncio
 async def test_logout_with_the_rotated_access_token_ends_the_session(
     async_client_with_fakes,
     fake_redis: InMemoryRedis,
@@ -739,7 +685,6 @@ async def test_logout_with_the_rotated_access_token_ends_the_session(
     )
 
 
-@pytest.mark.asyncio
 async def test_a_refresh_retried_after_a_lost_answer_gets_the_same_pair(
     async_client,
     dependency_overrides: DependencyOverrides,

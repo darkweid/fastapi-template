@@ -11,7 +11,6 @@ from scripts.app.create_admin import (
     logger as create_admin_logger,
     main,
 )
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.utils.security import is_password_hash, verify_password
 from src.event_log.actor import Actor
 from src.user.auth.realm import USER_AUTH_REALM
@@ -19,6 +18,7 @@ from src.user.cache_keys import user_cache_keys
 from src.user.enums import UserRole
 from src.user.events import UserRoleGranted
 from tests.factories.user_factory import build_user
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
 from tests.fakes.users import FakeUsersRepository

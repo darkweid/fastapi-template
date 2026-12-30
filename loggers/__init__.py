@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import json
 import logging
 import os
@@ -16,10 +16,7 @@ _DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 log_level = getattr(logging, os.environ.get("LOG_LEVEL", "INFO").upper(), logging.INFO)
 
-# Structured JSON logs for log aggregators that parse container output (e.g. a
-# platform shipping to a log index); text formats stay the default
-# for local/dev readability. Parsed with the same tolerant boolean spelling
-# as LOG_LEVEL's siblings elsewhere in the app.
+# One JSON object per line, for a log platform that parses container output.
 LOG_JSON = os.environ.get("LOG_JSON", "false").strip().lower() in {
     "1",
     "true",
@@ -30,16 +27,16 @@ LOG_JSON = os.environ.get("LOG_JSON", "false").strip().lower() in {
 }
 
 
-# The servers' own loggers. Each has handlers and a format of its own by the time
-# the application is imported.
+# Each has handlers and a format of its own by the time the application is
+# imported.
 _SERVER_LOGGERS = ("uvicorn", "uvicorn.error", "gunicorn.error")
 # With DB_ECHO on, SQLAlchemy adds a handler to this one unless it has one.
 _SQL_ECHO_LOGGER = "sqlalchemy.engine.Engine"
 # At INFO they print the whole URL of every request, and it may hold a token.
 _URL_LOGGERS = ("httpx", "httpx2")
 
-# DEL, C1, the two Unicode line breaks, the marks that reorder the text around them,
-# and lone surrogates, which a UTF-8 stream refuses.
+# DEL, C1, the two Unicode line breaks, the marks that reorder the text around
+# them, and lone surrogates, which a UTF-8 stream refuses.
 _UNSAFE = (
     r"\x7f-\x9f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff"
 )
@@ -53,13 +50,9 @@ def _escaped(match: re.Match[str]) -> str:
 
 
 class TextLogFormatter(logging.Formatter):
-    """
-    One line per record, whatever text got into it: a line break or a terminal
-    sequence a client sent is printed escaped.
-
-    A traceback keeps its lines, indented, so that a line break inside an error's
-    message cannot start what looks like a record.
-    """
+    """One line per record: a line break or a terminal sequence a client sent is printed
+    escaped. A traceback keeps its lines, indented, so none of them can pass for a
+    record."""
 
     def formatMessage(self, record: logging.LogRecord) -> str:
         return _CONTROL.sub(_escaped, super().formatMessage(record).rstrip("\n"))
@@ -77,10 +70,8 @@ class TextLogFormatter(logging.Formatter):
 
 
 class SplitStreamHandler(logging.StreamHandler):  # type: ignore[type-arg]
-    """
-    ERROR and above to stderr, the rest to stdout: journald and `docker logs` tell
-    the severity of a line by its stream alone.
-    """
+    """ERROR and above to stderr, the rest to stdout: journald and `docker logs` tell
+    the severity of a line by its stream alone."""
 
     def emit(self, record: logging.LogRecord) -> None:
         # Safe to switch: `handle` holds the handler's lock around `emit`.
@@ -89,12 +80,8 @@ class SplitStreamHandler(logging.StreamHandler):  # type: ignore[type-arg]
 
 
 class RequestIDFilter(logging.Filter):
-    """Stamps every record with the id of the request or worker task being handled.
-
-    Outside both (startup/shutdown code) there is no contextvar value, so
-    records fall back to "-" rather than being missing the field entirely -
-    formats reference %(request_id)s unconditionally.
-    """
+    """Stamps every record with the id of the request or worker task being handled, "-"
+    outside both: the formats always reference it."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         record.request_id = get_request_id() or "-"
@@ -102,13 +89,9 @@ class RequestIDFilter(logging.Filter):
 
 
 class JsonLogFormatter(logging.Formatter):
-    """Renders one JSON object per line instead of the text formats."""
-
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
-            "timestamp": datetime.fromtimestamp(
-                record.created, tz=timezone.utc
-            ).isoformat(),
+            "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
             "level": record.levelname,
             "logger": record.name,
             "message": record.getMessage(),
@@ -135,8 +118,6 @@ def _build_stream_handler(fmt: str) -> SplitStreamHandler:
 
 
 def get_logger(name: str, *, plain_format: bool = False) -> logging.Logger:
-    """Writes to the standard streams only. Containers own log shipping; files and
-    rotation are deliberately not this process's job."""
     logger = logging.getLogger(name)
     if logger.handlers:
         return logger
@@ -149,16 +130,13 @@ def get_logger(name: str, *, plain_format: bool = False) -> logging.Logger:
 
 
 def configure_unconfigured_root(*filters: logging.Filter) -> bool:
-    """Gives the root logger the project handler in a process that started with
-    none, such as the API or a taskiq worker process under forkserver. False when
-    it had one: a second would print every line twice.
+    """Gives a root logger without handlers the project handler. False when it had one:
+    a second would print every line twice.
 
-    `filters` see the records of every library. They are passed in and not
-    imported, because the worker's healthcheck imports this package and must not
-    load what the scrubbing needs.
-
-    The level never drops below INFO whatever LOG_LEVEL says: taskiq logs every
-    message it receives, task arguments included, at DEBUG.
+    `filters` see the records of every library. They are passed in because the
+    worker's healthcheck imports this package and must not load what the scrubbing
+    needs. The level never drops below INFO: at DEBUG taskiq logs every message it
+    receives, task arguments included.
     """
     root = logging.getLogger()
     if root.handlers:
@@ -175,9 +153,8 @@ def configure_unconfigured_root(*filters: logging.Filter) -> bool:
 
 
 def configure_server_logging(*filters: logging.Filter) -> None:
-    """
-    One format, one request id and one scrubbing for every line of an API process:
-    the libraries' and asyncio's through root, uvicorn's and gunicorn's as well.
+    """One format, one request id and one scrubbing for every line of an API process,
+    uvicorn's and gunicorn's included.
 
     Leaves everything alone where someone configured root, `--log-config` included.
     """

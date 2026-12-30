@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from redis.asyncio.connection import SSLConnection, UnixDomainSocketConnection
-from redis.exceptions import ConnectionError
+import redis.exceptions as redis_exc
 
 from src.core.redis.core import create_redis_client
 
@@ -23,7 +23,7 @@ async def test_a_failed_health_check_reconnects_instead_of_raising() -> None:
         connection = client.connection_pool.make_connection()
         connection.next_health_check = 0
         connection._send_ping = AsyncMock(  # type: ignore[method-assign]
-            side_effect=ConnectionError("Connection lost")
+            side_effect=redis_exc.ConnectionError("Connection lost")
         )
         connection.connect_check_health = AsyncMock()  # type: ignore[method-assign]
 
@@ -44,12 +44,12 @@ async def test_a_command_whose_reply_is_lost_is_not_replayed() -> None:
     connection = pool.make_connection()
     connection.send_packed_command = AsyncMock()  # type: ignore[method-assign]
     connection.read_response = AsyncMock(  # type: ignore[method-assign]
-        side_effect=ConnectionError("Connection lost")
+        side_effect=redis_exc.ConnectionError("Connection lost")
     )
     pool.get_connection = AsyncMock(return_value=connection)  # type: ignore[method-assign]
     pool.release = AsyncMock()  # type: ignore[method-assign]
     try:
-        with pytest.raises(ConnectionError):
+        with pytest.raises(redis_exc.ConnectionError):
             await client.incr("login:failures")
 
         connection.send_packed_command.assert_awaited_once()

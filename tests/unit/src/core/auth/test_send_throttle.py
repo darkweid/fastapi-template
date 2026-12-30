@@ -2,7 +2,7 @@ import asyncio
 from typing import Any
 
 import pytest
-from redis.exceptions import ConnectionError as RedisConnectionError
+import redis.exceptions as redis_exc
 
 from src.core.auth.send_throttle import claim_send_slot
 from tests.fakes.redis import InMemoryRedis
@@ -18,11 +18,11 @@ async def test_a_claim_whose_reply_is_lost_is_taken_back(
     async def lose_reply(*args: Any) -> None:
         await run_script(*args)
         await fake_redis.zadd("sends", {"another": 2})
-        raise RedisConnectionError("reply lost")
+        raise redis_exc.ConnectionError("reply lost")
 
     monkeypatch.setattr(fake_redis, "eval", lose_reply)
 
-    with pytest.raises(RedisConnectionError, match="reply lost"):
+    with pytest.raises(redis_exc.ConnectionError, match="reply lost"):
         await claim_send_slot("sends", fake_redis, link_ttl_seconds=600)
 
     assert await fake_redis.zrange("sends", 0, -1) == ["another"]

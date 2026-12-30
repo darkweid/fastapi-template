@@ -11,27 +11,26 @@ from src.core.email_service.interfaces import AbstractMailer
 from src.core.email_service.smtp_mailer import SmtpMailer
 from src.core.errors.describe import describe_error, reportable
 from src.core.errors.exceptions import (
-    InfrastructureException,
     InstanceNotFoundException,
     PayloadTooLargeException,
 )
 from src.core.errors.scrubbed import NotRetryableError
-from src.core.storage.s3.dependencies import build_s3_adapter
+from src.core.storage.s3.dependencies import build_s3_adapter, ensure_s3_enabled
 from src.core.utils.security import mask_email
 from src.main.config import config
 from taskiq_worker.broker import broker
 
 logger = get_logger(__name__)
 
-# Rendering and header building put a template value or an address into the text of
-# these, on top of what `reportable` knows.
+# Rendering and header building put a template value or an address into the text
+# of these.
 DELIVERY_ECHOING_ERRORS = (ValueError, KeyError, TemplateRuntimeError)
 
 # 5.1.7 and 5.1.8 refuse the sender's address: our setting, not the recipient.
 WRONG_RECIPIENT_STATUS = re.compile(r"5\.1\.(?![78]\b)")
 
-# `max_retries` counts the first run: 8 attempts over about 90 minutes, so a mail
-# outlives an outage of the SMTP server.
+# `max_retries` counts the first run: 8 attempts over about 90 minutes, so a
+# mail outlives an outage of the SMTP server.
 DELIVERY_RETRY_LABELS: dict[str, Any] = {
     "retry_on_error": True,
     "max_retries": 8,
@@ -40,17 +39,13 @@ DELIVERY_RETRY_LABELS: dict[str, Any] = {
 
 
 def delivery_failure(error: Exception) -> BaseException:
-    """
-    What a mail task logs and raises in place of `error`.
+    """What a mail task logs and raises in place of `error`: an SMTP error quotes the
+    recipients, and taskiq logs whatever leaves the task.
 
-    An SMTP error quotes the recipients, and taskiq logs whatever leaves the
-    task; an error that echoes nothing is answered as it is.
-
-    Two failures end the retries. A wrong address of every recipient: a quota or a
-    blocklist answers 5xx as well and may let the mail through later. An attachment
-    too large or missing: the caller uploads before it queues the mail, and S3 shows
-    an object as soon as its upload returns. A missing one is retried only when a
-    denied read counts as missing too, since a permission can be fixed.
+    Two failures end the retries: a wrong address of every recipient (a quota or a
+    blocklist answers 5xx too and may pass later) and an attachment too large or
+    missing. A missing one is retried when a denied read counts as missing too,
+    since a permission can be fixed.
     """
     if isinstance(error, PayloadTooLargeException) or (
         isinstance(error, InstanceNotFoundException)
@@ -71,7 +66,6 @@ def delivery_failure(error: Exception) -> BaseException:
 
 
 def get_mailer() -> AbstractMailer:
-    """Build a mailer from config; tasks construct it per run."""
     return SmtpMailer(config.broadcasting)
 
 
@@ -113,12 +107,8 @@ async def send_email_with_s3_attachments_task(
     *,
     cleanup: bool = False,
 ) -> None:
-    # Defensive: the outbox row can outlive a config flip, so a task picked up
-    # after S3 was disabled must fail loudly rather than crash on a missing adapter.
-    if not config.s3.S3_ENABLED:
-        raise InfrastructureException(
-            "S3 is disabled: set S3_ENABLED=true and provide S3 credentials"
-        )
+    # The outbox row can outlive a config flip.
+    ensure_s3_enabled(config.s3)
 
     mailer = get_mailer()
     try:
@@ -139,14 +129,13 @@ async def send_email_with_s3_attachments_task(
                 attachments=attachments,
                 subtype=MessageType(subtype),
             )
-            # Deleting only after a confirmed send keeps a failed attempt (or a
-            # retry) able to re-download the same keys and try again.
+            # Only after a confirmed send, so a retry can download the same
+            # keys.
             if cleanup:
                 failures: list[Exception] = []
                 for key in attachment_keys:
-                    # Delivery already succeeded above; a delete failure must never
-                    # propagate here, or RetryMiddleware would rerun the whole
-                    # task and resend the email that already went out.
+                    # A delete failure must not propagate: the retry would send
+                    # the mail again.
                     try:
                         await s3.delete_object(key)
                     except Exception as error:

@@ -33,8 +33,8 @@ def _cache(redis_client: Redis) -> RedisCache:
 
 
 async def test_a_stored_value_is_read_back(redis_backend: Redis) -> None:
-    """The read and the write resolve the same version string; if they composed
-    it differently every entry would be written and never found."""
+    """If the read and the write composed the version string differently, every entry
+    would be written and never found."""
     cache = _cache(redis_backend)
     key = CacheKey("users", "1", tags=("profile",))
 
@@ -44,12 +44,10 @@ async def test_a_stored_value_is_read_back(redis_backend: Redis) -> None:
 
 
 async def test_an_unknown_key_misses(redis_backend: Redis) -> None:
-    """A miss must read as None, not as an error, or every cold cache is a 500."""
     assert await _cache(redis_backend).get(CacheKey("users", "missing")) is None
 
 
 async def test_invalidating_a_namespace_hides_its_entries(redis_backend: Redis) -> None:
-    """After a write the old response must stop being served."""
     cache = _cache(redis_backend)
     key = CacheKey("users", "1")
     await cache.set(key, {"name": "Ada"})
@@ -60,7 +58,6 @@ async def test_invalidating_a_namespace_hides_its_entries(redis_backend: Redis) 
 
 
 async def test_a_value_set_after_invalidation_is_served(redis_backend: Redis) -> None:
-    """Invalidation must not poison the namespace: the next fill is a hit."""
     cache = _cache(redis_backend)
     key = CacheKey("users", "1")
     await cache.set(key, {"name": "Ada"})
@@ -229,7 +226,7 @@ async def test_a_write_starts_absent_counters_that_outlast_the_value(
     redis_backend: Redis,
 ) -> None:
     """A generation is the server clock in microseconds: digits only, never the
-    `0` an absent counter used to read as."""
+    `0` an absent counter would read as."""
     cache = _cache(redis_backend)
     counters = (
         version_key(PREFIX, "users"),
@@ -555,9 +552,8 @@ async def test_an_invalidation_racing_the_write_never_leaves_the_stale_value(
 async def test_a_value_misses_after_its_counter_is_evicted_and_a_sibling_writes(
     redis_backend: Redis,
 ) -> None:
-    """An evicted counter must not restart at a generation an earlier value still
-    lives under: read as 0 when absent, the sibling write would bring back the
-    generation the first write used, and the value invalidated since would be
+    """Read as 0 when absent, an evicted counter would let the sibling write bring back
+    the generation the first write used, and the value invalidated since would be
     served again."""
     cache = _cache(redis_backend)
     key = CacheKey("users", "1")

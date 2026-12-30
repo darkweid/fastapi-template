@@ -142,11 +142,8 @@ def test_list_query_params_normalizes_blank_search_to_none() -> None:
 
 
 def test_list_query_params_binds_from_query_string() -> None:
-    # This is the documented router pattern (`architecture.md`):
-    # `Annotated[ListQueryParams, Query()]`. It is the one integration point
-    # where a Pydantic-model-as-query-params regression in a FastAPI bump
-    # would land silently, so it is worth pinning with a real `TestClient`
-    # instead of only constructing `ListQueryParams` directly.
+    # The documented router pattern, through a real client: a FastAPI bump could
+    # break a model as query parameters without any error.
     app = FastAPI()
 
     @app.get("/items")

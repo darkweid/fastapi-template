@@ -22,8 +22,8 @@
     mode: "0440"
     validate: /usr/sbin/visudo -cf %s
 
-# authorized_key would set the owner and mode of the link's target, which may belong to
-# another account, and put a file of its own in place of a linked authorized_keys.
+# authorized_key would set the owner and mode of a link's target, which may belong to
+# another account, and replace a linked authorized_keys with a file.
 - name: Look at the key files this role writes
   ansible.builtin.stat:
     path: "~{{ item }}"

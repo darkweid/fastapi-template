@@ -14,7 +14,6 @@ class DummyRepository(BaseRepository[DummyModel]):
     model = DummyModel
 
 
-@pytest.mark.asyncio
 async def test_try_xact_lock_namespaces_and_returns_bool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -30,7 +29,6 @@ async def test_try_xact_lock_namespaces_and_returns_bool(
     lock_mock.assert_awaited_once_with(session, "dummy:order:1")
 
 
-@pytest.mark.asyncio
 async def test_try_advisory_xact_lock_requires_transaction() -> None:
     session = MagicMock()
     session.in_transaction.return_value = False

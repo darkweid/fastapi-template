@@ -1,8 +1,6 @@
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-import pytest
-
 from src.core.auth.credentials import SessionIdentity
 from src.core.schemas import SuccessResponse
 from src.user.auth.usecases.logout import UserLogoutUseCase
@@ -16,7 +14,6 @@ def build_use_case(
     return UserLogoutUseCase(uow=uow, logout=logout), uow
 
 
-@pytest.mark.asyncio
 async def test_logout_records_which_sessions_it_ended(
     fake_session: FakeAsyncSession,
 ) -> None:
@@ -41,7 +38,6 @@ async def test_logout_records_which_sessions_it_ended(
     uow.commit.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_sessions_are_invalidated_before_the_row_is_written(
     fake_session: FakeAsyncSession,
 ) -> None:

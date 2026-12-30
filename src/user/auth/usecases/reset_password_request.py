@@ -23,18 +23,11 @@ logger = get_logger(__name__)
 
 
 class ResetPasswordRequestUseCase:
-    """
-    Send a password reset email.
+    """Send a password reset email.
 
-    Answers success whether or not anything was sent, the unelapsed throttle
-    window included: a caller must not be able to tell an unknown address from
-    one that was mailed minutes ago. A blocked account is answered the same
-    way and claims, sends and records nothing. The throttle slot is released
-    when anything after the claim fails, the commit included.
-
-    Side effects:
-    - Appends `user.password_reset_requested` to the event log when an email
-      is actually queued.
+    Answers success whether or not anything was sent, the throttle included: a
+    caller must not learn which addresses exist. The throttle slot is released when
+    anything after the claim fails.
     """
 
     def __init__(
@@ -82,10 +75,7 @@ class ResetPasswordRequestUseCase:
                 return SuccessResponse(success=True)
 
             try:
-                # Anonymous: anyone may type an address into that form, and this
-                # row is what later tells a takeover attempt from a forgotten
-                # password. The branches above return before it - none of them
-                # queued an email.
+                # Anyone may type an address into that form.
                 await uow.publish(
                     Actor.anonymous(ip=ip),
                     UserPasswordResetRequested(object_id=user.id),

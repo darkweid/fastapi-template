@@ -60,7 +60,6 @@ router = APIRouter()
 @router.post(
     "/register",
     status_code=201,
-    response_model=UserProfileViewModel,
     dependencies=[Depends(RateLimiter(times=10, minutes=10))],
 )
 async def signup_user(
@@ -98,11 +97,9 @@ async def send_verification_email(
 @router.post(
     "/verify",
     status_code=200,
-    # POST, not GET: the token is a credential, and a GET would spread it into
-    # access logs, proxy caches and the Referer header. Without a live link a
-    # request costs a JWT decode and one Redis read; a password is checked only
-    # beside one, and its holder can set a new password through a reset anyway.
-    # 30 per window keeps an office behind one NAT able to onboard a team.
+    # POST: a GET would spread the token into access logs, proxy caches and the
+    # Referer header. A password is checked only beside a live link. 30 per
+    # window lets an office behind one NAT onboard a team.
     dependencies=[Depends(RateLimiter(times=30, minutes=15))],
 )
 async def verify_email(
@@ -123,10 +120,8 @@ async def verify_email(
 
 @router.post(
     "/login",
-    response_model=TokenModel,
-    # Five a minute per IP, shared by everyone behind one office or CGNAT
-    # address. The per-email soft throttle in the usecase catches stuffing
-    # spread over many addresses.
+    # Shared by everyone behind one address; the per-email throttle of the use
+    # case catches stuffing spread over many.
     dependencies=[Depends(RateLimiter(times=5, seconds=60))],
 )
 async def login_user(
@@ -150,21 +145,19 @@ async def login_user(
 
 @router.post(
     "/login/refresh",
-    response_model=TokenModel,
     dependencies=[
-        Depends(  # IP-based rate limiting: bounds an unauthenticated flood
+        Depends(  # Bounds an unauthenticated flood
             RateLimiter(
                 times=300,
                 minutes=15,
             )
         ),
-        # The CSRF gate must precede the session-scoped limiter: its identifier reads
-        # the refresh cookie and verifies it, so a forged cross-site request would
-        # otherwise burn the victim's refresh budget (and reach reuse detection)
-        # before being rejected. FastAPI caches get_refresh_credentials, so the token
-        # is still resolved only once per request.
+        # Before the session-scoped limiter: its identifier verifies the refresh
+        # cookie, so a forged cross-site request would burn the victim's budget
+        # and reach reuse detection before being rejected.
         Depends(verify_csrf),
-        # A page that keeps its access token in memory refreshes on every reload.
+        # A page that keeps its access token in memory refreshes on every
+        # reload.
         Depends(
             RateLimiter(
                 times=30,
@@ -203,14 +196,9 @@ async def get_access_by_refresh(
 
 @router.post(
     "/logout",
-    response_model=SuccessResponse,
-    # No verify_csrf here: it resolves a refresh token first and answers 401
-    # without one, and the refresh cookie is path-scoped to the refresh route,
-    # so none ever reaches logout. A forged cross-site logout expires two
-    # cookies; ending a session server-side needs a signed access token.
-    #
-    # Logout works with expired credentials, so it is an unauthenticated write
-    # to Redis; the limiter bounds a flood without hindering a real client.
+    # No verify_csrf: it needs the refresh cookie, which is scoped to the refresh
+    # route, and a forged logout only expires two cookies. The limiter bounds the
+    # Redis writes of an unauthenticated flood: expired credentials are accepted.
     dependencies=[Depends(RateLimiter(times=20, minutes=1))],
 )
 async def logout_user(
@@ -246,7 +234,6 @@ async def logout_user(
 
 @router.post(
     "/password/reset",
-    response_model=SuccessResponse,
     dependencies=[
         Depends(
             RateLimiter(
@@ -271,7 +258,6 @@ async def send_reset_password_request(
 
 @router.put(
     "/password/reset/confirm",
-    response_model=SuccessResponse,
     dependencies=[
         Depends(
             RateLimiter(

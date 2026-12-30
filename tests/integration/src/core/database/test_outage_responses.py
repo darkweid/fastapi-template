@@ -1,9 +1,5 @@
-"""What a request answers when PostgreSQL goes away, and when it merely refuses.
-
-Which exception a lost or refused connection surfaces as is decided by asyncpg and
-SQLAlchemy together, so only the real pair shows it: none of these is an
-OperationalError until the engine's `do_connect` listener makes one.
-"""
+"""What a request answers when PostgreSQL goes away, and when it merely refuses. Which
+exception that surfaces as is decided by asyncpg and SQLAlchemy together."""
 
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable

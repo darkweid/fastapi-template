@@ -1,8 +1,7 @@
 name: Release
 
-# Tagging vX.Y.Z publishes a versioned image next to the sha- and latest- tags
-# CI pushes, and opens a GitHub Release with generated notes. Nothing deploys
-# from here: CD still follows main.
+# Pushing a tag vX.Y.Z publishes the image CI built under that version and opens a GitHub
+# Release. Nothing deploys from here: CD follows main.
 on:
   push:
     tags:
@@ -47,9 +46,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Only an image CI built - after the checks passed - is ever released. A
-      # tag on a commit that never went through CI on main has no such image,
-      # and building one here would publish code no check ran on.
+      # Building a missing image here would publish code no check ran on.
       - name: Look for the image CI built for this commit
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
@@ -60,13 +57,8 @@ jobs:
             exit 1
           fi
 
-      # Build once, promote many: the release tag points at the exact image CI
-      # built and CD deployed. A rebuild would run the same code on newer base
-      # layers, so v1.2.0 would not be the artifact that was tested.
-      # `imagetools create` copies the manifest by digest inside the registry,
-      # so no layer is pulled or pushed. The version therefore lives in the tag
-      # and the release, not in an image label - changing a label would change
-      # the config blob, and with it the digest.
+      # `imagetools create` copies the manifest by digest, so the release is the very image that
+      # was tested. The version is not in an image label, which would change the digest.
       - name: Promote the CI-built image to the release tag
         env:
           IMAGE: ${{ steps.meta.outputs.image }}

@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# `make server-provision CHECK=1` previews a run, a port move included, and
-# changes nothing on the server.
+# `make server-provision CHECK=1` previews a run, a port move included, and changes nothing.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

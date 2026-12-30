@@ -3,7 +3,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.core.auth.errors import InvalidCredentialsError
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.errors.exceptions import (
     InstanceNotFoundException,
     InstanceProcessingException,
@@ -15,6 +14,7 @@ from src.user.auth.schemas import UserNewPassword
 from src.user.cache_keys import user_cache_keys
 from src.user.usecases.update_password import UpdateUserPasswordUseCase
 from tests.factories.user_factory import build_user
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
 from tests.fakes.users import FakeUsersRepository
@@ -33,7 +33,6 @@ def change_password_data(current: str = CURRENT_PASSWORD) -> UserNewPassword:
     return UserNewPassword(current_password=current, password=NEW_PASSWORD)
 
 
-@pytest.mark.asyncio
 async def test_update_password_user_not_found(
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
@@ -95,17 +94,14 @@ async def test_update_password_decides_on_the_locked_row(
     uow.commit.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_update_password_rejects_wrong_current_password(
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
     monkeypatch: pytest.MonkeyPatch,
     cache: InMemoryCache,
 ) -> None:
-    """
-    A valid access token alone must not be enough to take over the account: the
-    change also wipes every session, so an attacker would lock the owner out.
-    """
+    """A stolen access token alone must not take over the account and lock the owner
+    out."""
     user = build_user(password=CURRENT_PASSWORD)
     users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
@@ -131,17 +127,13 @@ async def test_update_password_rejects_wrong_current_password(
     uow.commit.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_update_password_rejects_reusing_the_current_password(
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
     monkeypatch: pytest.MonkeyPatch,
     cache: InMemoryCache,
 ) -> None:
-    """
-    Going through with it would still sign every session out, so a mistyped form
-    would look exactly like a hijack to the user.
-    """
+    """It would still sign every session out, which looks like a hijack."""
     user = build_user(password=CURRENT_PASSWORD)
     users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
@@ -167,7 +159,6 @@ async def test_update_password_rejects_reusing_the_current_password(
     uow.commit.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_update_password_missing_row_on_update_is_reported(
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
@@ -196,7 +187,6 @@ async def test_update_password_missing_row_on_update_is_reported(
     uow.commit.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_update_password_success(
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
@@ -233,7 +223,6 @@ async def test_update_password_success(
     assert uow.published_codes == ["user.password_changed"]
 
 
-@pytest.mark.asyncio
 async def test_update_password_redis_failure_skips_commit(
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
@@ -261,7 +250,6 @@ async def test_update_password_redis_failure_skips_commit(
     uow.rollback.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_update_password_commit_failure_after_invalidation(
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
@@ -292,7 +280,6 @@ async def test_update_password_commit_failure_after_invalidation(
     uow.rollback.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_update_password_retires_the_live_reset_link(
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,

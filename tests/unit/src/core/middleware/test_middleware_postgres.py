@@ -3,7 +3,7 @@ import json
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from src.core.middleware import PostgresqlErrorHandlingResult, handle_postgresql_error
+from src.core.middleware import integrity_error_response
 
 
 class DummyNotNullViolation:
@@ -63,107 +63,99 @@ class DummyUnknownViolation:
         return "unknown error"
 
 
-@pytest.mark.asyncio
-async def test_handle_postgresql_error_not_null_returns_500() -> None:
+async def test_not_null_returns_500() -> None:
     err = IntegrityError("msg", None, DummyNotNullViolation())  # type: ignore[arg-type]
 
-    result: PostgresqlErrorHandlingResult = handle_postgresql_error(err)
+    result = integrity_error_response(err)
 
-    assert result.response.status_code == 500
-    assert json.loads(result.response.body) == {
+    assert result.status_code == 500
+    assert json.loads(result.body) == {
         "code": "internal_error",
         "message": "Unexpected error",
     }
 
 
-@pytest.mark.asyncio
-async def test_handle_postgresql_error_unique_violation_returns_409() -> None:
+async def test_unique_violation_returns_409() -> None:
     err = IntegrityError("msg", None, DummyUniqueViolation())  # type: ignore[arg-type]
 
-    result = handle_postgresql_error(err)
+    result = integrity_error_response(err)
 
-    assert result.response.status_code == 409
-    assert json.loads(result.response.body) == {
+    assert result.status_code == 409
+    assert json.loads(result.body) == {
         "code": "already_exists",
         "message": "Resource already exists.",
     }
 
 
-@pytest.mark.asyncio
 async def test_unique_violation_does_not_leak_the_conflicting_value() -> None:
     err = IntegrityError("msg", None, DummyUniqueViolation())  # type: ignore[arg-type]
 
-    result = handle_postgresql_error(err)
+    result = integrity_error_response(err)
 
-    body = json.loads(result.response.body)
+    body = json.loads(result.body)
     assert body == {"code": "already_exists", "message": "Resource already exists."}
-    assert "user@example.com" not in result.response.body.decode()
+    assert "user@example.com" not in result.body.decode()
 
 
-@pytest.mark.asyncio
-async def test_handle_postgresql_error_foreign_key_violation_returns_400() -> None:
+async def test_foreign_key_violation_returns_400() -> None:
     err = IntegrityError("msg", None, DummyForeignKeyViolation())  # type: ignore[arg-type]
 
-    result = handle_postgresql_error(err)
+    result = integrity_error_response(err)
 
-    assert result.response.status_code == 400
-    assert json.loads(result.response.body) == {
+    assert result.status_code == 400
+    assert json.loads(result.body) == {
         "code": "invalid_reference",
         "message": "Referenced resource does not exist.",
     }
-    assert "user_id" not in result.response.body.decode()
+    assert "user_id" not in result.body.decode()
 
 
-@pytest.mark.asyncio
-async def test_handle_postgresql_error_foreign_key_without_detail_returns_400() -> None:
+async def test_foreign_key_without_detail_returns_400() -> None:
     err = IntegrityError(
         "msg", None, DummyForeignKeyViolationNoDetail()  # type: ignore[arg-type]
     )
 
-    result = handle_postgresql_error(err)
+    result = integrity_error_response(err)
 
-    assert result.response.status_code == 400
-    assert json.loads(result.response.body) == {
+    assert result.status_code == 400
+    assert json.loads(result.body) == {
         "code": "invalid_reference",
         "message": "Referenced resource does not exist.",
     }
 
 
-@pytest.mark.asyncio
-async def test_handle_postgresql_error_check_violation_returns_500() -> None:
+async def test_check_violation_returns_500() -> None:
     err = IntegrityError("msg", None, DummyCheckViolation())  # type: ignore[arg-type]
 
-    result = handle_postgresql_error(err)
+    result = integrity_error_response(err)
 
-    assert result.response.status_code == 500
-    assert json.loads(result.response.body) == {
+    assert result.status_code == 500
+    assert json.loads(result.body) == {
         "code": "internal_error",
         "message": "Unexpected error",
     }
 
 
-@pytest.mark.asyncio
-async def test_handle_postgresql_error_exclusion_violation_returns_500() -> None:
+async def test_exclusion_violation_returns_500() -> None:
     err = IntegrityError("msg", None, DummyExclusionViolation())  # type: ignore[arg-type]
 
-    result = handle_postgresql_error(err)
+    result = integrity_error_response(err)
 
-    assert result.response.status_code == 500
-    assert json.loads(result.response.body) == {
+    assert result.status_code == 500
+    assert json.loads(result.body) == {
         "code": "internal_error",
         "message": "Unexpected error",
     }
-    assert "room_id" not in result.response.body.decode()
+    assert "room_id" not in result.body.decode()
 
 
-@pytest.mark.asyncio
-async def test_handle_postgresql_error_unknown_violation_returns_500() -> None:
+async def test_unknown_violation_returns_500() -> None:
     err = IntegrityError("msg", None, DummyUnknownViolation())  # type: ignore[arg-type]
 
-    result = handle_postgresql_error(err)
+    result = integrity_error_response(err)
 
-    assert result.response.status_code == 500
-    assert json.loads(result.response.body) == {
+    assert result.status_code == 500
+    assert json.loads(result.body) == {
         "code": "internal_error",
         "message": "Unexpected error",
     }
@@ -202,7 +194,7 @@ def test_the_statement_tells_which_end_of_a_foreign_key_failed(
 ) -> None:
     error = IntegrityError(statement, None, DummyForeignKeyViolation())  # type: ignore[arg-type]
 
-    result = handle_postgresql_error(error)
+    result = integrity_error_response(error)
 
-    assert result.response.status_code == status
-    assert json.loads(result.response.body)["message"] == message
+    assert result.status_code == status
+    assert json.loads(result.body)["message"] == message

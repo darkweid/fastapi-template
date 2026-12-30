@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# PostgreSQL's archive_command. Ships a WAL segment only when backups are on and
-# the stanza exists.
+# PostgreSQL's archive_command.
 set -euo pipefail
 
 STATE_DIR="${STATE_DIR:-/var/lib/postgresql/pgbackrest/state}"
@@ -9,16 +8,14 @@ enabled=$(printf '%s' "${BACKUP_ENABLED:-}" | tr '[:upper:]' '[:lower:]')
 case "$enabled" in
     1 | true | t | y | yes | on) ;;
     *)
-        # PostgreSQL recycles the segment, which leaves a hole after the last backup.
-        # check-archive closes it once backups are on again.
+        # The recycled segment leaves a hole, which check-archive closes once backups are on.
         [ ! -f "$STATE_DIR/stanza-ready" ] || touch "$STATE_DIR/gap-open"
         exit 0
         ;;
 esac
 
-# Until deploy.sh creates the stanza, archiving fails, and the image's init
-# server cannot stop on a fresh volume. WAL from before the stanza has no
-# backup to replay onto.
+# Before deploy.sh creates the stanza archiving fails, and the image's init server would
+# not stop. That WAL has no backup to replay onto.
 [ -f "$STATE_DIR/stanza-ready" ] || exit 0
 
 exec pgbackrest --stanza=main archive-push "$1"

@@ -1,12 +1,3 @@
-"""
-Reading and verifying the credentials one auth realm's requests carry.
-
-This is the request-facing counterpart to tokens.py: tokens.py issues and
-rotates tokens, this module locates and verifies them on an incoming request.
-Every function here is realm-parametrized so a second class of principals
-reuses this logic by declaring a realm, not by copying it.
-"""
-
 from dataclasses import dataclass
 from typing import cast
 
@@ -28,16 +19,12 @@ from src.core.errors.exceptions import UnauthorizedException
 
 @dataclass(frozen=True, slots=True)
 class RefreshCredentials:
-    """A refresh token together with where it actually came from."""
-
     token: str
     from_cookie: bool
 
 
 @dataclass(frozen=True, slots=True)
 class SessionIdentity:
-    """The subject and session a token names, without loading the underlying entity."""
-
     subject_id: str
     session_id: str
 
@@ -45,12 +32,10 @@ class SessionIdentity:
 def read_refresh_credentials(
     request: Request, realm: AuthRealm
 ) -> RefreshCredentials | None:
-    """
-    Locate the refresh token on a request: cookie first, Authorization header second.
+    """Locate the refresh token: cookie first, Authorization header second.
 
-    The source is a fact about the request, never a client claim. A caller must not
-    be able to skip the CSRF check by declaring a body transport while still relying
-    on the cookie the browser attached automatically.
+    The source is read from the request, never declared by the client: otherwise a
+    caller could skip the CSRF check while using the cookie the browser attached.
     """
     cookie_token = request.cookies.get(realm.refresh_cookie)
     if cookie_token:
@@ -64,21 +49,11 @@ def read_refresh_credentials(
 
 
 async def verify_jti(token: str, redis_client: Redis, realm: AuthRealm) -> JWTPayload:
-    """
-    Verify JWT claims and compare the token JTI against Redis state.
+    """Verify JWT claims and compare the token JTI against Redis state: a token rotated
+    out or revoked fails here, unless `is_replay_of_live_pair` allows it.
 
-    A valid signature is not enough: the jti must still be the one Redis holds
-    for that session, so a token that was rotated out or revoked fails here
-    while verifying cryptographically. The one exception is a refresh token
-    rotated inside the grace window whose successor refresh token has not been
-    rotated yet: it passes, and rotation answers it with that pair. Expiry raises
-    TokenExpiredError, whose own error code lets a client tell "refresh and
-    retry" apart from "this token is not ours"; everything else answers the
-    generic 401, a reuse that ended a session included, which raises
-    RefreshTokenReuseError.
-
-    The `Bearer ` prefix is optional - callers hand over whatever the transport
-    gave them, header or cookie.
+    Expiry raises TokenExpiredError, whose own code tells a client to refresh;
+    everything else answers the generic 401.
     """
     if isinstance(token, str) and token.lower().startswith("bearer "):
         token = token[7:].strip()
@@ -101,9 +76,8 @@ async def verify_jti(token: str, redis_client: Redis, realm: AuthRealm) -> JWTPa
     if mode not in {"access_token", "refresh_token"}:
         raise UnauthorizedException("Invalid token structure")
 
-    # The order of the rotation script: the live jti first, then the marker.
-    # redis-py types every reply as bytes-or-str because its stubs cannot see
-    # decode_responses; create_redis_client fixes it on, so a string arrives.
+    # The order of the rotation script: the live jti first, then the marker. The
+    # client is built with decode_responses, so a string arrives.
     live_jti = cast(
         str | None,
         await redis_client.get(realm.keys.session_key(mode, subject_id, session_id)),
@@ -118,8 +92,8 @@ async def verify_jti(token: str, redis_client: Redis, realm: AuthRealm) -> JWTPa
     ):
         return payload_typed
 
-    # Any other rotated-out token is reuse and ends its session - unless a
-    # logout or a wipe ended it since the read above, which is not reuse.
+    # A session that a logout or a wipe ended since the read above is not a
+    # reuse.
     if not await invalidate_session(
         subject_id, session_id, redis_client, keys=realm.keys
     ):
@@ -132,27 +106,11 @@ async def verify_jti(token: str, redis_client: Redis, realm: AuthRealm) -> JWTPa
 async def decode_logout_identity(
     token: str | None, redis_client: Redis, realm: AuthRealm
 ) -> SessionIdentity | None:
-    """
-    Identify the session a logout request asks to terminate.
+    """Identify the session a logout request asks to terminate, or None.
 
-    Unlike verify_jti this tolerates an expired token and answers None instead
-    of raising when it cannot identify a session. Logout has to stay usable
-    once the access token expires: the refresh cookie is scoped to the refresh
-    route and never reaches logout, and a browser cannot drop an httponly
-    cookie itself, so a rejected logout would leave the client holding a
-    session it can neither use nor clear. The signature is still verified -
-    only the `exp` claim is relaxed - so a forged token identifies nothing.
-
-    The token must be the newest access token of a live session: its jti has
-    to match the session's `latest_access` key, which rotation rewrites and
-    every session wipe deletes, and which lives as long as the refresh token.
-    Without that, any access token ever signed for the subject - one leaked
-    long ago, one a refresh already rotated out, one from a session a password
-    change ended - could order a wipe of every session the subject holds today.
-
-    Answers None for every unusable case alike: no token, a forged or malformed
-    one, one that is not an access token, one that is no longer its session's
-    newest, or one whose session has ended.
+    An expired token is accepted, or the client would keep a session it can neither
+    use nor clear. The jti must match the session's `latest_access` key: otherwise
+    any access token ever leaked could end every session the subject holds today.
     """
     if not token:
         return None
