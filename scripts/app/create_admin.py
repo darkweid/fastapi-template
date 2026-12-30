@@ -42,6 +42,7 @@ from src.user.auth.realm import (
     USER_AUTH_REALM,
     VERIFICATION_PURPOSE,
 )
+from src.user.auth.schemas import CreateUserModel
 from src.user.cache_keys import user_cache_keys
 from src.user.enums import UserRole
 from src.user.events import UserPasswordReset, UserRoleGranted
@@ -91,11 +92,12 @@ async def ensure_admin(
     resets a password. Any other account with this email gets `password` and
     loses its sessions and mailed links: whoever registered the address first,
     even with a click on the verification mail, is not proved to be the operator.
-    The profile arguments apply to a new account only.
+    The profile arguments apply to a new account only, and are validated for one
+    only, with the rules of self-registration.
 
-    Email and password are validated with the same rules as self-registration,
-    before any repository call: an address that login would reject must not
-    become an account nobody can sign into.
+    Email and password are validated with those rules before any repository call:
+    an address that login would reject must not become an account nobody can sign
+    into.
     """
     credentials = _AdminCredentialsModel(email=email, password=password)
     normalized_email = credentials.email
@@ -160,14 +162,18 @@ async def ensure_admin(
             )
             return
 
+        profile = CreateUserModel(
+            first_name=first_name,
+            last_name=last_name,
+            email=normalized_email,
+            username=username,
+            phone_number=phone_number,
+            password=password,
+        )
         user = await uow.users.create(
             uow.session,
             {
-                "first_name": first_name,
-                "last_name": last_name,
-                "email": normalized_email,
-                "username": username,
-                "phone_number": phone_number,
+                **profile.model_dump(exclude={"password"}),
                 "password_hash": password_hash,
                 "role": UserRole.ADMIN,
                 "is_active": True,
@@ -219,6 +225,8 @@ async def main() -> None:
             # password back on a validation failure.
             for error in exc.errors():
                 field = str(error["loc"][0]).upper() if error["loc"] else "INPUT"
+                # `phone_number` is read from ADMIN_PHONE.
+                field = field.removesuffix("_NUMBER")
                 print(f"Invalid ADMIN_{field}: {error['msg']}", file=sys.stderr)
             raise SystemExit(2) from exc
         except IntegrityError:

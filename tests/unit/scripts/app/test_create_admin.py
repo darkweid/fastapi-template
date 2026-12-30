@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 from pydantic import ValidationError
 import pytest
 
+from scripts.app import create_admin
 from scripts.app.create_admin import (
     _AdminCredentialsModel,
     ensure_admin,
@@ -195,6 +196,55 @@ async def test_ensure_admin_rejects_invalid_credentials_before_db_access(
     users_repo.create.assert_not_awaited()
     users_repo.update.assert_not_awaited()
     uow.commit.assert_not_awaited()
+
+
+async def test_a_promotion_ignores_the_profile_arguments(
+    fake_session: FakeAsyncSession, create: Create
+) -> None:
+    """The username defaults to the local part of the address, which may be one
+    the API refuses."""
+    users_repo = FakeUsersRepository(user=build_user(email="ops+a@example.com"))
+    uow = build_uow(fake_session, users_repo)
+
+    await create(uow, email="ops+a@example.com", username="ops+a")
+
+    uow.commit.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("ADMIN_USERNAME", "u" * 61),
+        ("ADMIN_FIRST_NAME", "A" * 51),
+        ("ADMIN_LAST_NAME", "A" * 51),
+        ("ADMIN_PHONE", "+" + "1" * 20),
+    ],
+)
+async def test_main_names_a_profile_value_the_api_would_refuse(
+    variable: str,
+    value: str,
+    fake_session: FakeAsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """One over the column's length would end in a driver traceback."""
+    users_repo = FakeUsersRepository(user=None)
+    monkeypatch.setattr(
+        create_admin,
+        "ApplicationUnitOfWork",
+        lambda _: build_uow(fake_session, users_repo),
+    )
+    monkeypatch.setattr(create_admin, "create_redis_client", lambda _: InMemoryRedis())
+    monkeypatch.setenv("ADMIN_EMAIL", "admin@example.com")
+    monkeypatch.setenv("ADMIN_PASSWORD", STRONG_PASSWORD)
+    monkeypatch.setenv(variable, value)
+
+    with pytest.raises(SystemExit) as stopped:
+        await main()
+
+    assert stopped.value.code == 2
+    assert f"Invalid {variable}:" in capsys.readouterr().err
+    users_repo.create.assert_not_awaited()
 
 
 def test_password_validation_message_does_not_echo_password() -> None:

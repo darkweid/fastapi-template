@@ -383,8 +383,10 @@ ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD='StrongPass1!' make create-admin
 ```
 
 Exits with code `2` and a usage message if `ADMIN_EMAIL`/`ADMIN_PASSWORD` are
-missing or the password fails validation; the password itself is never logged
-or printed. Exits with code `1` when another account holds the username (compared
+missing or a value fails validation; the password itself is never logged or
+printed. A new account's name, username and phone follow the registration rules, so
+set `ADMIN_USERNAME` when the local part of the address is shorter than 4 characters
+or holds a `+`. Exits with code `1` when another account holds the username (compared
 without case) or registered the address during the run: set another
 `ADMIN_USERNAME`, or run it again.
 

@@ -81,10 +81,10 @@ Redis-backed **fixed window** counter via Lua script:
 - Lua script ensures atomic increment-or-reject.
 - Sensitive auth routes carry their own budgets — login is a loose 5/min per IP
   (CGNAT puts many users behind one address) backed by a per-email soft throttle
-  inside the use case (25 attempts / 15 min, cleared by a successful login or a
-  password reset). An attempt takes its slot before the password is hashed, so
-  parallel guesses share the limit, and gives it back when no password was
-  refused (a blocked account, an outage). Email verification accepts `POST /verify`
+  inside the use case (25 attempts / 15 min, cleared by a successful login, a
+  password reset or a promotion by `make create-admin`). An attempt takes its slot
+  before the password is hashed, so parallel guesses share the limit, and gives it
+  back when no password was refused (a blocked account, an outage). Email verification accepts `POST /verify`
   (the token never enters URLs or logs) at 30 / 15 min per IP. It needs no throttle
   per account: a password is checked only beside a live link, and whoever reads that
   mailbox can set a new password anyway.
