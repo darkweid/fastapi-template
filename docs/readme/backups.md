@@ -361,6 +361,12 @@ Without `target`, two checks guard against a restore that stops short:
   data would replace newer. Close it with `make backup-now type=diff` and start from that backup:
   drop an older `backup=<label>`, which would still stop at the hole.
 - After recovery, replay must reach the newest segment the repository holds. If it ended before,
+Without `target` the same failure means that the backup it started from misses its WAL. A backup
+taken while the archive heartbeat was red with `has not been able to archive` is one: the repository
+holds WAL of another history under its segment names. Start from an older one, which
+`make backup-info` lists: `make backup-restore backup=<label> CONFIRM=1`. What was written after
+archiving stopped never reached the repository, so no restore brings it back.
+
   the command fails with `a hole in the WAL`, and the server stays up on the data before the hole.
   A segment under a delete marker can come back (*A stolen bucket key*): then restore with
   the `timeline=N` the message names, because a plain rerun follows the branch this run created

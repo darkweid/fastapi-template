@@ -2432,6 +2432,8 @@ def test_a_restart_loop_tells_the_operator_how_to_stop_it() -> None:
     script = (PROJECT_ROOT / "scripts/ops/backup_restore_wait.sh").read_text()
     assert r"stop it with \`${COMPOSE[*]} stop postgres\`" in script
     assert "with an earlier target" in script
+    # Without a target the backup itself cannot be replayed.
+    assert "backup=<an older label from make backup-info>" in script
 
 
 def test_a_cancelled_drill_exits_with_the_signal_convention() -> None:
