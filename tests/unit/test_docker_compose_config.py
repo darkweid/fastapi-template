@@ -265,6 +265,14 @@ def test_the_scheduler_is_stopped_by_the_signal_it_handles() -> None:
     assert "stop_grace_period" in scheduler
 
 
+def test_the_scheduler_leaves_logging_to_the_application() -> None:
+    """The CLI configures root before it imports the application, whose own format,
+    scrubbing and stderr for errors then never apply."""
+    command = _compose()["services"]["scheduler"]["command"]
+
+    assert "--no-configure-logging" in command.split()
+
+
 def test_a_profile_has_connections_for_a_rolling_deploy() -> None:
     """During a roll two app containers hold their pools at once beside the
     worker and the scheduler; past max_connections the new container fails its

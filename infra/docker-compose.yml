@@ -208,7 +208,8 @@ services:
     container_name: template-scheduler
     image: ${APP_IMAGE:-template-app-image:latest}
     env_file: ../.env
-    command: taskiq scheduler taskiq_worker.scheduler:scheduler
+    # taskiq_worker/app.py sets the logging up, unless the CLI has done it first.
+    command: taskiq scheduler taskiq_worker.scheduler:scheduler --no-configure-logging
     restart: unless-stopped
     logging: *journald
     # The scheduler has a handler for SIGINT alone: as PID 1 it ignores SIGTERM
@@ -248,7 +249,7 @@ services:
       # replaces a changed file with a new inode, and a single-file bind mount
       # stays on the old one, so the deploy's reload would serve the previous
       # configuration while `nginx -t` passed the new one. nginx auto-loads
-      # conf.d/*.conf (main.conf, app.conf); the *.inc files are included by
+      # conf.d/*.conf (access_log.conf, app.conf, main.conf); the *.inc files are included by
       # those, and the mount also hides the image's own default.conf, which
       # would otherwise serve the stock page to Host "localhost".
       - ./nginx:/etc/nginx/conf.d:ro
