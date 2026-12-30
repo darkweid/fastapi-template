@@ -8,7 +8,8 @@
 # between two rows, which must return only the first. Last, the live restore of
 # `make backup-restore` onto a fresh volume, as on a replacement box: it must
 # return every row and ship the new timeline's history file to the repository.
-# Before the rows, an S3 outage: the server must not restart, a long session must
+# Before the rows, backups switched off and on again, which the hourly check has to
+# notice, and an S3 outage: the server must not restart, a long session must
 # survive, and archiving must recover when the bucket returns. After the restore,
 # what must fail: a target past a fork, a hole in the WAL, an open gap, a hidden
 # manifest and a damaged object; and an expire under Object Lock, which leaves delete
@@ -114,6 +115,24 @@ grep -q 'pgbackrest/backup/main/.*/bundle/' "$WORK_DIR/objects" \
   || fail "the full backup left no bundle/ object: bundling is off"
 "${COMPOSE[@]}" run --rm --no-deps -T backup pgrep -V >/dev/null \
   || fail "the image has no pgrep: a drill cannot see a running expire"
+
+echo "[smoke] backups off and on again: the hourly check closes the hole"
+gap_open() {
+  "${COMPOSE[@]}" exec -T -u postgres postgres test -e /var/lib/postgresql/pgbackrest/state/gap-open
+}
+SMOKE_BACKUP_ENABLED=false "${COMPOSE[@]}" up -d --wait postgres
+psql_smoke "CREATE TABLE smoke_off (id int PRIMARY KEY)"
+psql_smoke "SELECT pg_switch_wal()" >/dev/null
+for _ in $(seq 1 30); do
+  gap_open && break
+  sleep 1
+done
+"${COMPOSE[@]}" up -d --wait postgres
+gap_open || fail "the WAL skipped while backups were off left no gap marker"
+"${COMPOSE[@]}" run --rm --no-deps -T backup check-archive
+if gap_open; then
+  fail "check-archive passed with the gap still open"
+fi
 
 # A crash of the cluster, from the postmaster's log. Nothing else prints these; an
 # untracked child that exits 0 is harmless, so that line alone does not count.

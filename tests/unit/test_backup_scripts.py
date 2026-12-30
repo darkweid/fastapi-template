@@ -132,11 +132,29 @@ def test_archive_wal_ships_nothing_while_disabled(
     assert sandbox.pgbackrest_calls() == []
 
 
-def test_archive_wal_ships_nothing_before_the_stanza_exists(sandbox: Sandbox) -> None:
-    """The init server of a fresh volume cannot stop while archiving fails."""
-    result = sandbox.run("pgbackrest-archive-push", SEGMENT, BACKUP_ENABLED="true")
+@pytest.mark.parametrize("enabled", ["true", "false"])
+def test_archive_wal_ships_nothing_before_the_stanza_exists(
+    sandbox: Sandbox, enabled: str
+) -> None:
+    """The init server of a fresh volume cannot stop while archiving fails. No backup
+    precedes that WAL, so it leaves no hole."""
+    result = sandbox.run("pgbackrest-archive-push", SEGMENT, BACKUP_ENABLED=enabled)
     assert result.returncode == 0
     assert sandbox.pgbackrest_calls() == []
+    assert not sandbox.gap_open()
+
+
+def test_backups_switched_off_and_on_again_leave_a_gap_to_close(
+    sandbox: Sandbox,
+) -> None:
+    """PostgreSQL recycles what the wrapper skipped, and `check` stays green over it."""
+    sandbox.mark_stanza_ready()
+    sandbox.run("pgbackrest-archive-push", SEGMENT, BACKUP_ENABLED="false")
+    assert sandbox.gap_open()
+
+    assert sandbox.run("check-archive").returncode == 0
+    assert "--stanza=main --type=diff backup" in sandbox.pgbackrest_calls()
+    assert not sandbox.gap_open()
 
 
 @pytest.mark.parametrize(
