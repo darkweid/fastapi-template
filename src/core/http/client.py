@@ -62,13 +62,19 @@ def _is_refused_address(error: Exception) -> bool:
     return isinstance(error.__cause__, NonPublicAddressError)
 
 
+def _is_invalid_host(error: Exception) -> bool:
+    # A body with a lone surrogate raises a UnicodeError too, of another codec.
+    return isinstance(error, UnicodeEncodeError) and error.encoding == "idna"
+
+
 def is_transient(error: Exception) -> bool:
     """False for any TLS failure (a certificate, a handshake the peer cut), a
-    malformed URL and an address that is not public. A TLS error is a ClientConnectorError too, so this is not
-    a question of the error's family; a reset mid-handshake is counted with
-    them, since a retry within a call seldom outlives a broken TLS setup."""
+    malformed URL or host name and an address that is not public. A TLS error is
+    a ClientConnectorError too, so this is not a question of the error's family;
+    a reset mid-handshake is counted with them, since a retry within a call
+    seldom outlives a broken TLS setup."""
     return not (
-        isinstance(error, aiohttp.ClientSSLError | aiohttp.InvalidURL)
+        isinstance(error, aiohttp.ClientSSLError | aiohttp.InvalidURL | UnicodeError)
         or _is_refused_address(error)
     )
 
@@ -155,7 +161,13 @@ class HttpClient:
         if "User-Agent" in self._headers:
             raise ValueError("pass the User-Agent as user_agent, not in headers")
         self._headers["User-Agent"] = user_agent
-        url = URL(base_url)
+        try:
+            url = URL(base_url)
+            # What getaddrinfo does to the name: an empty label or one over 63
+            # characters fails here and not on the first request.
+            (url.raw_host or "").encode("idna")
+        except UnicodeError:
+            raise ValueError("base_url holds an invalid host name") from None
         if url.scheme not in ("http", "https") or not url.host:
             raise ValueError("base_url needs an http(s) scheme and a host")
         if "?" in base_url or "#" in base_url:
@@ -376,11 +388,14 @@ class HttpClient:
             raise HttpTransportError(
                 operation, reason, transient=error.status in RETRYABLE_STATUSES
             ) from None
-        except (aiohttp.ClientError, TimeoutError) as error:
+        except (aiohttp.ClientError, TimeoutError, UnicodeError) as error:
             reason = self._reason(error)
             self._log_ws_failure(operation, reason, started)
             raise HttpTransportError(
-                operation, reason, transient=is_transient(error)
+                operation,
+                reason,
+                request_sent=not _is_invalid_host(error),
+                transient=is_transient(error),
             ) from None
         logger.debug(
             "WebSocket operation=%s host=%s opened elapsed_ms=%d",
@@ -395,6 +410,8 @@ class HttpClient:
         # learn what an internal name resolves to.
         if _is_refused_address(error):
             return f"NonPublicAddress host={self._host}"
+        if _is_invalid_host(error):
+            return "InvalidHost"
         return type(error).__name__
 
     def _log_ws_failure(self, operation: str, reason: str, started: float) -> None:
@@ -455,7 +472,9 @@ class HttpClient:
                 trace_request_ctx=progress,
             ) as response:
                 body = await self._read_body(response, operation)
-        except (aiohttp.ClientError, TimeoutError) as error:
+        except (aiohttp.ClientError, TimeoutError, UnicodeError) as error:
+            if isinstance(error, UnicodeError) and not _is_invalid_host(error):
+                raise
             reason = self._reason(error)
             logger.debug(
                 "HTTP %s operation=%s host=%s failed=%s elapsed_ms=%d",

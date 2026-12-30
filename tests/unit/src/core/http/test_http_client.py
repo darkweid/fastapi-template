@@ -504,12 +504,56 @@ def test_a_user_agent_among_the_default_headers_is_refused() -> None:
         "https://api.example/#top",
         "https://api.example/api?",
         "https://api.example/api#",
+        f"https://{'a' * 64}.example",
+        f"https://{'ü' * 60}.example",
+        "https://api..example",
+        "https://.example",
     ],
 )
 def test_a_base_url_that_cannot_prefix_a_path_is_refused(base_url: str) -> None:
     """Caught where the client is built, not on the first send in production."""
     with pytest.raises(ValueError, match="base_url"):
         HttpClient(name="test", base_url=base_url, user_agent=USER_AGENT)
+
+
+@pytest.fixture
+def unencodable_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The error `getaddrinfo` raises for a name the constructor let through."""
+
+    async def resolve(*args: object, **kwargs: object) -> None:
+        "a..example".encode("idna")
+
+    monkeypatch.setattr(aiohttp.DefaultResolver, "resolve", resolve)
+
+
+@pytest.mark.usefixtures("unencodable_host")
+@pytest.mark.parametrize("method", ["request", "ws_connect"])
+async def test_a_host_dns_cannot_carry_is_a_transport_error(method: str) -> None:
+    client = HttpClient(
+        name="test",
+        base_url="http://api.example",
+        user_agent=USER_AGENT,
+        retry=RETRY_CONNECT_ONLY,
+        sleep=Sleeps(),
+    )
+
+    with pytest.raises(HttpTransportError) as caught:
+        if method == "request":
+            await client.request("GET", "/", operation="test.get")
+        else:
+            await client.ws_connect("/", operation="test.get")
+
+    assert str(caught.value) == "test.get: InvalidHost"
+    assert caught.value.request_sent is False
+    assert caught.value.transient is False
+    assert caught.value.__cause__ is None
+
+
+async def test_a_body_that_cannot_be_encoded_is_not_blamed_on_the_host() -> None:
+    with pytest.raises(UnicodeEncodeError, match="surrogates"):
+        await refused_client().request(
+            "POST", "/", operation="test.send", data="\ud800"
+        )
 
 
 async def test_one_failing_close_does_not_keep_the_others_open() -> None:
