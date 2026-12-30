@@ -2,7 +2,14 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from pydantic import ConfigDict, Field, SecretBytes, SecretStr, computed_field
+from pydantic import (
+    ConfigDict,
+    Field,
+    Secret,
+    SecretBytes,
+    SecretStr,
+    computed_field,
+)
 from pydantic.dataclasses import dataclass
 import pytest
 
@@ -71,6 +78,20 @@ def test_a_model_reads_its_own_dump_back() -> None:
     assert serializer.loads(serializer.dumps(section), Section) == section
 
 
+class Crossed(Base):
+    """`title` is filled from the source's `name`, which is a field here too."""
+
+    name: str
+    title: str = Field(validation_alias="name")
+
+
+def test_an_alias_equal_to_another_field_does_not_swap_the_values() -> None:
+    serializer = JsonSerializer()
+    value = Crossed.model_construct(name="Ada", title="Countess")
+
+    assert serializer.loads(serializer.dumps(value, Crossed), Crossed) == value
+
+
 class WithSecret(Base):
     keys: list[SecretStr | None] = []
 
@@ -81,6 +102,16 @@ class WithExcluded(Base):
 
 class WithConditional(Base):
     note: str = Field("", exclude_if=lambda value: value == "")
+
+
+class Deferred(Base):
+    model_config = ConfigDict(defer_build=True)
+
+    note: str = Field("", exclude=True)
+
+
+class SecretNumber(Secret[int]):
+    pass
 
 
 @dataclass
@@ -97,6 +128,9 @@ class ExcludingDataclass:
         (list[WithExcluded], "'note'"),
         (WithConditional, "'note'"),
         (ExcludingDataclass, "'note'"),
+        (Deferred, "'note'"),
+        (Secret[int], "Secret"),
+        (list[SecretNumber], "Secret"),
     ],
 )
 def test_a_type_whose_dump_is_not_its_value_is_refused(

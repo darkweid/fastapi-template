@@ -363,8 +363,14 @@ The declared type is the return annotation of an `@cached` function or a
 `@cached_route` endpoint, where it must equal the route's `response_model`. A payload
 it does not accept, such as one stored by the previous release, is a miss, and the
 value computed next replaces it. A type whose dump is not its value - one with a
-`SecretStr`, a `SecretBytes` or a field declared with `exclude` - is refused when the
-decorator runs, at import.
+`SecretStr`, a `SecretBytes`, a `Secret[...]` or a field declared with `exclude` - is
+refused when the decorator runs, at import. Two more cases are not detected there:
+- A `field_serializer` runs twice, on the dump and on the response built from it. One
+  that is not idempotent (`cents * 100`) changes the body; compute such a value in
+  the endpoint instead.
+- An infinite or NaN `float` is dumped as `null`, which a `float` field rejects, so
+  the route answers 500. JSON has no such number: declare the field `float | None`,
+  which is what a client receives without the cache too.
 
 Invalidation deletes a version counter over Lua, not a key scan or a tag registry —
 there is no `KEYS`/`SCAN` call and no set of members to enumerate. An entry answers
