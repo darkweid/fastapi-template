@@ -138,34 +138,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python
-        id: setup-python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.14'
-          cache: 'pip'
-          cache-dependency-path: |
-            infra/requirements/base.txt
-            infra/requirements/dev.txt
-            infra/requirements/prod.txt
-
-      - name: Cache venv
-        id: cache-venv
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .venv
-          key: venv-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('infra/requirements/dev.txt') }}
-
-      - name: Create venv and install deps
-        if: steps.cache-venv.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          python -m venv .venv
-          ./.venv/bin/python -m pip install --upgrade pip
-          ./.venv/bin/pip install -r infra/requirements/dev.txt
-
-      - name: Create .env file from .env.example
-        run: cp .env.example .env
+      - name: Set up the project's virtualenv
+        uses: ./.github/actions/project-venv
 
       - name: Cache pre-commit
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -205,34 +179,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python
-        id: setup-python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.14'
-          cache: 'pip'
-          cache-dependency-path: |
-            infra/requirements/base.txt
-            infra/requirements/dev.txt
-            infra/requirements/prod.txt
-
-      - name: Cache venv
-        id: cache-venv
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .venv
-          key: venv-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('infra/requirements/dev.txt') }}
-
-      - name: Create venv and install deps
-        if: steps.cache-venv.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          python -m venv .venv
-          ./.venv/bin/python -m pip install --upgrade pip
-          ./.venv/bin/pip install -r infra/requirements/dev.txt
-
-      - name: Create .env file from .env.example
-        run: cp .env.example .env
+      - name: Set up the project's virtualenv
+        uses: ./.github/actions/project-venv
 
       - name: Run unit tests with coverage
         shell: bash
@@ -461,34 +409,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python
-        id: setup-python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.14'
-          cache: 'pip'
-          cache-dependency-path: |
-            infra/requirements/base.txt
-            infra/requirements/dev.txt
-            infra/requirements/prod.txt
-
-      - name: Cache venv
-        id: cache-venv
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .venv
-          key: venv-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('infra/requirements/dev.txt') }}
-
-      - name: Create venv and install deps
-        if: steps.cache-venv.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          python -m venv .venv
-          ./.venv/bin/python -m pip install --upgrade pip
-          ./.venv/bin/pip install -r infra/requirements/dev.txt
-
-      - name: Create .env file from .env.example
-        run: cp .env.example .env
+      - name: Set up the project's virtualenv
+        uses: ./.github/actions/project-venv
 
       # Migrations are not applied in a step of their own: the `migrated_database`
       # fixture does it, and that is the path developers run locally. Under `-n`

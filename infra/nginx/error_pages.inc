@@ -29,19 +29,8 @@ error_page 429 = @error_rate_limited;
 error_page 502 = @error_bad_gateway;
 error_page 504 = @error_gateway_timeout;
 
-# The CORS headers below are what makes the JSON readable: without them a
-# browser blocks the response and a cross-origin SPA sees a network error
-# instead of the body. The origin is reflected rather than matched against a
-# list, which nginx does not have - these responses carry a fixed string
-# and no application data, and the real allowlist stays in the app's CORS
-# middleware, which answers every non-error request.
 location = /__nginx_error/bad_request {
-    default_type application/json;
-    include /etc/nginx/conf.d/security_headers.inc;
-    add_header Access-Control-Allow-Origin $http_origin always;
-    add_header Access-Control-Allow-Credentials true always;
-    add_header Vary Origin always;
-    add_header X-Request-ID $request_id always;
+    include /etc/nginx/conf.d/error_headers.inc;
     return 400 '{"code":"bad_request","message":"The request is malformed"}';
 }
 
@@ -49,85 +38,45 @@ location = /__nginx_error/bad_request {
 # caller outside them gets the body the app answers for a route that does not
 # exist, so the probes' existence is not advertised.
 location @error_not_found {
-    default_type application/json;
-    include /etc/nginx/conf.d/security_headers.inc;
-    add_header Access-Control-Allow-Origin $http_origin always;
-    add_header Access-Control-Allow-Credentials true always;
-    add_header Vary Origin always;
-    add_header X-Request-ID $request_id always;
+    include /etc/nginx/conf.d/error_headers.inc;
     return 404 '{"code":"not_found","message":"Not Found"}';
 }
 
 location @error_method_not_allowed {
-    default_type application/json;
-    include /etc/nginx/conf.d/security_headers.inc;
-    add_header Access-Control-Allow-Origin $http_origin always;
-    add_header Access-Control-Allow-Credentials true always;
-    add_header Vary Origin always;
-    add_header X-Request-ID $request_id always;
+    include /etc/nginx/conf.d/error_headers.inc;
     add_header Allow "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS" always;
     return 405 '{"code":"method_not_allowed","message":"Method not allowed"}';
 }
 
 location @error_payload_too_large {
-    default_type application/json;
-    include /etc/nginx/conf.d/security_headers.inc;
-    add_header Access-Control-Allow-Origin $http_origin always;
-    add_header Access-Control-Allow-Credentials true always;
-    add_header Vary Origin always;
-    add_header X-Request-ID $request_id always;
+    include /etc/nginx/conf.d/error_headers.inc;
     return 413 '{"code":"payload_too_large","message":"Request body exceeds the maximum allowed size"}';
 }
 
 location = /__nginx_error/uri_too_long {
-    default_type application/json;
-    include /etc/nginx/conf.d/security_headers.inc;
-    add_header Access-Control-Allow-Origin $http_origin always;
-    add_header Access-Control-Allow-Credentials true always;
-    add_header Vary Origin always;
-    add_header X-Request-ID $request_id always;
+    include /etc/nginx/conf.d/error_headers.inc;
     return 414 '{"code":"uri_too_long","message":"Request URI is too long"}';
 }
 
 location @error_misdirected_request {
-    default_type application/json;
-    include /etc/nginx/conf.d/security_headers.inc;
-    add_header Access-Control-Allow-Origin $http_origin always;
-    add_header Access-Control-Allow-Credentials true always;
-    add_header Vary Origin always;
-    add_header X-Request-ID $request_id always;
+    include /etc/nginx/conf.d/error_headers.inc;
     return 421 '{"code":"misdirected_request","message":"The request was sent to the wrong host"}';
 }
 
 # One second gives a client back 100 requests (limit_req_zone in main.conf).
 location @error_rate_limited {
-    default_type application/json;
-    include /etc/nginx/conf.d/security_headers.inc;
-    add_header Access-Control-Allow-Origin $http_origin always;
-    add_header Access-Control-Allow-Credentials true always;
+    include /etc/nginx/conf.d/error_headers.inc;
     add_header Access-Control-Expose-Headers "Retry-After, X-Request-ID" always;
-    add_header Vary Origin always;
-    add_header X-Request-ID $request_id always;
     add_header Retry-After 1 always;
     return 429 '{"code":"rate_limited","message":"Too many requests","retry_after":1}';
 }
 
 location @error_bad_gateway {
-    default_type application/json;
-    include /etc/nginx/conf.d/security_headers.inc;
-    add_header Access-Control-Allow-Origin $http_origin always;
-    add_header Access-Control-Allow-Credentials true always;
-    add_header Vary Origin always;
-    add_header X-Request-ID $request_id always;
+    include /etc/nginx/conf.d/error_headers.inc;
     return 502 '{"code":"bad_gateway","message":"The service is temporarily unreachable"}';
 }
 
 location @error_gateway_timeout {
-    default_type application/json;
-    include /etc/nginx/conf.d/security_headers.inc;
-    add_header Access-Control-Allow-Origin $http_origin always;
-    add_header Access-Control-Allow-Credentials true always;
-    add_header Vary Origin always;
-    add_header X-Request-ID $request_id always;
+    include /etc/nginx/conf.d/error_headers.inc;
     return 504 '{"code":"gateway_timeout","message":"The service took too long to respond"}';
 }

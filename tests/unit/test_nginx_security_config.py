@@ -75,15 +75,14 @@ def test_a_refused_flood_stays_out_of_the_error_log() -> None:
 
 
 def test_every_error_location_includes_the_security_headers() -> None:
-    """A location declaring add_header of its own drops every add_header of
-    the server around it, and each error page adds CORS headers - so without
-    the include here the JSON error answers carry no security headers."""
+    """A location with an add_header of its own drops those of its server, so an
+    error page has the security headers only through this include."""
     locations = _location_blocks(_read("error_pages.inc"))
 
+    assert SECURITY_HEADERS_INCLUDE in _read("error_headers.inc")
     assert locations
     for location in locations:
-        assert "add_header" in location
-        assert SECURITY_HEADERS_INCLUDE in location, location
+        assert "include /etc/nginx/conf.d/error_headers.inc;" in location, location
 
 
 def test_no_nginx_config_sets_strict_transport_security() -> None:
@@ -224,7 +223,7 @@ def test_the_api_vhost_refuses_methods_outside_the_api_set() -> None:
 def test_every_file_the_configs_include_is_in_the_mounted_directory() -> None:
     """infra/nginx is mounted as /etc/nginx/conf.d, so an include path outside
     it names a file the container does not have."""
-    for name in ("app.conf", "tls.conf.example", "proxy.inc", "error_pages.inc"):
+    for name in (*SERVER_CONFIGS, "proxy.inc", "error_pages.inc", "error_headers.inc"):
         for included in re.findall(r"include /etc/nginx/conf\.d/(\S+);", _read(name)):
             assert (NGINX_DIR / included).is_file(), included
 

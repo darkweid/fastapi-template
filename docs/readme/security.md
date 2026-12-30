@@ -331,7 +331,7 @@ public port via `DOCKER-USER`/`ufw-docker` closes that gap.
 
 ## Nginx Hardening
 
-`infra/nginx/app.conf`, `infra/nginx/access_log.conf`, `infra/nginx/main.conf`, `infra/nginx/proxy.inc`, `infra/nginx/error_pages.inc`, `infra/nginx/security_headers.inc`
+`infra/nginx/app.conf`, `infra/nginx/access_log.conf`, `infra/nginx/main.conf`, `infra/nginx/proxy.inc`, `infra/nginx/error_pages.inc`, `infra/nginx/error_headers.inc`, `infra/nginx/security_headers.inc`
 
 - `server_tokens off` — no version disclosure, set once for the whole http context.
 - Unknown hosts are dropped: a `default_server` answers every Host that is not a configured `server_name` with 444 (no response at all), and under TLS refuses the handshake for an unknown SNI name. A forged Host never reaches the app, and nothing nginx builds — the http-to-https redirect uses `$server_name` — reflects one. The app itself never redirects to its slash-twin path (`redirect_slashes=False`), the one place it used to build a URL from the Host header.
@@ -352,7 +352,7 @@ public port via `DOCKER-USER`/`ufw-docker` closes that gap.
 - The request log leaves out the query string and the Referer, where one-time tokens travel. The nginx error log prints both when it refuses a probe or cannot reach the application; that format is fixed.
 - Proper proxy headers (`X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`).
 - WebSocket upgrade support with secure defaults.
-- [Security headers](#security-headers) in `security_headers.inc`, which every server and every error location includes. nginx drops the enclosing level's `add_header` directives in any location that declares its own, and the JSON error pages add CORS headers, so a server-level copy alone does not reach them.
+- [Security headers](#security-headers) in `security_headers.inc`, which every server includes. nginx drops the enclosing level's `add_header` directives in any location that declares its own, and the JSON error pages add CORS headers, so each of them includes both through `error_headers.inc`.
 - `proxy.inc` holds the proxy body shared by the plain-http server and the TLS
   server in `tls.conf.example`, so the two cannot drift apart.
 - `Strict-Transport-Security` is sent by the application only, never by Nginx. Two
