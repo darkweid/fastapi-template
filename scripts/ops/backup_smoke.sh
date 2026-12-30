@@ -12,7 +12,7 @@
 # notice, and an S3 outage: the server must not restart, a long session must
 # survive, and archiving must recover when the bucket returns. After the restore,
 # what must fail: a target and a backup past a fork, a hole in the WAL, an open gap, a damaged page, a
-# hidden manifest and a damaged object; and an expire under Object Lock, which leaves delete
+# hidden manifest, a damaged object and a lost timeline history; and an expire under Object Lock, which leaves delete
 # markers over locked versions and a repository the drill still restores.
 # Needs Docker and openssl, no secret and no network beyond the image registries.
 #
@@ -458,5 +458,45 @@ if verify; then
 fi
 grep -q 'the repository holds damaged objects' "$WORK_DIR/verify.out" \
   || fail "the repository check let a damaged object through"
+
+echo "[smoke] a lost timeline history: the restore refuses, the way out it names ends on a new repository path"
+"${COMPOSE[@]}" up -d --wait postgres
+restore || fail "the restore before the lost history did not finish"
+psql_smoke "CREATE TABLE smoke_lost (id int PRIMARY KEY)"
+# Enough segments under this timeline for a backup on the reused number to find its own names.
+for _ in 1 2 3 4 5; do pgbackrest_smoke check; done
+lost_timeline="$(psql_smoke "SELECT substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8)")"
+"${COMPOSE[@]}" run --rm --no-deps -T mc --insecure ls --recursive smoke/backups > "$WORK_DIR/objects"
+lost_history="$(grep -m1 -oE "pgbackrest/archive/main/.*/${lost_timeline}\.history" "$WORK_DIR/objects" || true)"
+[ -n "$lost_history" ] || fail "no history file of timeline $lost_timeline"
+"${COMPOSE[@]}" run --rm --no-deps -T mc --insecure rm "smoke/backups/$lost_history"
+if "${COMPOSE[@]}" run --rm --no-deps -T backup check-archive; then
+  fail "check-archive passed with the history of the running timeline lost"
+fi
+if restore 2> "$WORK_DIR/refused"; then
+  fail "a restore without the history of the newest timeline was not refused"
+fi
+grep -q "lacks ${lost_timeline}.history" "$WORK_DIR/refused" || fail "the refusal does not name the lost history"
+RESTORE_TIMELINE=current restore > "$WORK_DIR/reused" || fail "the restore without the lost history did not finish"
+grep -q 'set a new PGBACKREST_REPO1_PATH' "$WORK_DIR/reused" \
+  || fail "the restore does not say that its timeline number is taken"
+psql_smoke "SELECT pg_switch_wal()" >/dev/null
+# Both run at once, with no segment old and, at first, no failed attempt on record.
+for command in "run-backup full" check-archive; do
+  # shellcheck disable=SC2086  # the command and its argument
+  if "${COMPOSE[@]}" run --rm --no-deps -T -e ARCHIVER_WAIT_SECONDS=20 backup $command 2> "$WORK_DIR/stuck"; then
+    fail "$command passed while archiving fails"
+  fi
+  grep -q 'has not been able to archive' "$WORK_DIR/stuck" || { cat "$WORK_DIR/stuck" >&2; fail "$command failed for another reason than the stuck segment"; }
+  if grep -q 'backup-restore' "$WORK_DIR/stuck"; then
+    fail "$command names a restore while archiving fails"
+  fi
+done
+gap_open || fail "a backup taken while archiving fails left no gap marker"
+echo "PGBACKREST_REPO1_PATH=/pgbackrest-2" >> "$SMOKE_BACKUP_ENV_FILE"
+"${COMPOSE[@]}" up -d --wait postgres
+pgbackrest_smoke stanza-create
+"${COMPOSE[@]}" run --rm --no-deps -T backup run-backup full
+"${COMPOSE[@]}" run --rm --no-deps -T backup check-archive || fail "archiving did not recover on the new repository path"
 
 echo "[smoke] PASS"

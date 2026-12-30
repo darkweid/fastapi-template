@@ -3,10 +3,12 @@
 #   <label> ok
 #   <label> damaged       pgBackRest exits 0 over a page whose checksum is wrong and tells
 #                         only here
-#   <label> past-fork     a restore to latest follows a branch without the end of this backup
-#   replaced <arguments>  this server is not on that branch itself: another one was restored
-#                         from the repository. The arguments of make backup-restore bring
-#                         back the data of this one
+#   <label> past-fork     a restore to latest follows a branch without the end of this backup,
+#                         or cannot find it: a timeline history is lost
+#   replaced ok|damaged <arguments>
+#                         this server is not on that branch itself: another one was restored
+#                         from the repository. The state is that of the newest backup of this
+#                         server, and the arguments of make backup-restore bring back its data
 # Perl because the image has no other JSON parser.
 use strict;
 use warnings;
@@ -41,25 +43,30 @@ my $newest = $backups[-1];
 my $timeline = timeline($newest->{archive}{stop});
 
 # The branch a restore to latest follows is the newest timeline. Its .history says where
-# each parent was left; a restored server ships it before it has any backup.
+# each parent was left; a restored server ships it before it has any backup. Without that
+# file the timeline still shows in the WAL.
 my ($archive) = grep { $_->{database}{id} == $cluster } @{ $stanza->{archive} };
 my $path = "archive/main/$archive->{id}";
-my @histories = grep { /^[0-9A-F]{8}\.history$/ }
+my %created = map { timeline($_) => 1 } grep { /^[0-9A-F]{8}\.history$/ }
     keys %{ decode_json(pgbackrest('--output=json', '--filter=\.history$', 'repo-ls', $path)) };
-my ($followed) = sort { $b <=> $a } map { timeline($_) } @histories, map { $_->{archive}{stop} } @backups;
+my ($followed) = sort { $b <=> $a } keys %created,
+    map { timeline($_) } $archive->{max} // (), map { $_->{archive}{stop} } @backups;
 
 if ($followed > 1) {
     my $own = timeline(run('psql', '-XAtq', '-U', $ENV{PGBACKREST_PG1_USER}, '-d', 'postgres',
         '-c', 'SELECT pg_walfile_name(pg_current_wal_lsn())'));
     if ($own < $followed) {
-        my ($mine) = grep { timeline($_->{archive}{stop}) == $own } reverse @backups;
-        print 'replaced ', $mine ? "backup=$mine->{label} " : '', "timeline=$own\n";
+        my @own = grep { timeline($_->{archive}{stop}) == $own } reverse @backups;
+        my ($clean) = grep { !$_->{error} } @own;
+        print 'replaced ', @own && $own[0]{error} ? 'damaged ' : 'ok ',
+            $clean ? "backup=$clean->{label} " : '', "timeline=$own\n";
         exit;
     }
 }
 if ($timeline != $followed) {
-    my $file = sprintf('%08X.history', $followed);
-    my $history = (grep { $_ eq $file } @histories) ? pgbackrest('repo-get', "$path/$file") : '';
+    # PostgreSQL probes one number after another and stops at the first file it misses.
+    my $lost = grep { !$created{$_} } $timeline + 1 .. $followed;
+    my $history = $lost ? '' : pgbackrest('repo-get', sprintf('%s/%08X.history', $path, $followed));
     my ($left) = $history =~ m{^\s*$timeline\s+([0-9A-Fa-f]+/[0-9A-Fa-f]+)\s}m;
     if (!defined $left || position($newest->{lsn}{stop}) > position($left)) {
         print "$newest->{label} past-fork\n";

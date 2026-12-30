@@ -38,6 +38,7 @@ case " $* " in
   *" repo-ls "*) printf '%s\\n' "$STUB_LISTING" ;;
   *" repo-get "*) printf '%s\\n' "$STUB_HISTORY" ;;
   *pg_walfile_name*) echo "$STUB_SEGMENT" ;;
+  *pg_stat_archiver*) printf '%s' "$STUB_STUCK_SEGMENT" ;;
 esac
 exit 0
 """
@@ -125,6 +126,8 @@ class Sandbox:
             stub = stubs / name
             stub.write_text(STUB.replace("$STUB_LOG", f"${name.upper()}_CALLS"))
             stub.chmod(0o755)
+        (stubs / "sleep").write_text(f'#!/bin/sh\necho "$@" >> "{root}/slept"\n')
+        (stubs / "sleep").chmod(0o755)
         self.stubs = stubs
         self.env = {
             "PATH": f"{stubs}:/usr/bin:/bin",
@@ -138,6 +141,8 @@ class Sandbox:
             "STUB_LISTING": "{}",
             "STUB_HISTORY": "",
             "STUB_SEGMENT": "000000010000000000000001",
+            "STUB_STUCK_SEGMENT": "",
+            "ARCHIVER_WAIT_SECONDS": "10",
             "PSQL_CALLS": str(root / "psql.calls"),
             "PGBACKREST_PG1_USER": "user",
             "BACKUP_HEARTBEAT_URL": BACKUP_URL,
@@ -407,13 +412,171 @@ def test_an_old_box_learns_that_a_restore_loses_its_backup(sandbox: Sandbox) -> 
     result = sandbox.run("run-backup", "diff", STUB_INFO=OLD_BOX_NEWEST, **OLD_SERVER)
     assert result.returncode == 1
     assert "another server was restored" in result.stderr
+    assert "make backup-restore backup=backup-3 timeline=9 CONFIRM=1" in result.stderr
     assert sandbox.pings()[-1] == f"{BACKUP_URL}/fail"
+
+
+def test_an_old_box_closes_its_own_gap(sandbox: Sandbox) -> None:
+    """The restore back to this server refuses an open gap and names a differential."""
+    sandbox.state.mkdir()
+    (sandbox.state / "gap-open").touch()
+    old_box = partial(sandbox.run, STUB_INFO=OLD_BOX_NEWEST, **OLD_SERVER)
+
+    check = old_box("check-archive")
+    assert check.returncode == 1
+    assert "make backup-now type=diff" in check.stderr
+    # The command of the moment would lose what was written after the gap.
+    assert "backup=" not in check.stderr
+    assert sandbox.pgbackrest_calls() == ["--stanza=main check"]
+
+    backup = old_box("run-backup", "diff")
+    assert "make backup-restore backup=backup-3 timeline=9 CONFIRM=1" in backup.stderr
+    assert not sandbox.gap_open()
+
+
+def test_a_gap_made_during_the_backup_of_an_old_box_stays_open(
+    sandbox: Sandbox,
+) -> None:
+    sandbox.state.mkdir()
+    result = sandbox.run(
+        "run-backup",
+        "diff",
+        STUB_INFO=OLD_BOX_NEWEST,
+        STUB_SIDE_EFFECT=_backup_that(f"touch {sandbox.state}/gap-open"),
+        **OLD_SERVER,
+    )
+    assert sandbox.gap_open()
+    assert "make backup-now type=diff" in result.stderr
+    assert "make backup-restore" not in result.stderr
+
+
+def test_a_damaged_backup_of_an_old_box_closes_no_gap(sandbox: Sandbox) -> None:
+    sandbox.state.mkdir()
+    (sandbox.state / "gap-open").touch()
+    info = _repository(False, False, True, timelines=(9, 10, 9))
+    for script in (["run-backup", "diff"], ["check-archive"]):
+        result = sandbox.run(*script, STUB_INFO=info, **OLD_SERVER)
+        assert result.returncode == 1
+        assert "holds damaged pages" in result.stderr
+        assert "make backup-restore" not in result.stderr
+    assert sandbox.gap_open()
+
+
+@pytest.mark.parametrize(
+    "damaged, arguments",
+    [
+        ((False, False, True), "backup=backup-1 timeline=9"),
+        # The restore names what is left when it finds the damage.
+        ((True, False, True), "timeline=9"),
+    ],
+)
+def test_the_way_back_to_an_old_box_avoids_its_damaged_backup(
+    sandbox: Sandbox, damaged: tuple[bool, ...], arguments: str
+) -> None:
+    result = sandbox.run(
+        "check-archive",
+        STUB_INFO=_repository(*damaged, timelines=(9, 10, 9)),
+        **OLD_SERVER,
+    )
+    assert f"make backup-restore {arguments} CONFIRM=1" in result.stderr
 
 
 def test_check_archive_pings_fail_when_check_fails(sandbox: Sandbox) -> None:
     result = sandbox.run("check-archive", STUB_FAIL_ON="check")
     assert result.returncode == 1
     assert sandbox.pings() == [f"{ARCHIVE_URL}/fail"]
+
+
+STUCK = "000000030000000000000009"
+
+
+@pytest.mark.parametrize("fail_on", ["never-matches", "check"])
+def test_a_failing_archiver_is_all_the_check_reports(
+    sandbox: Sandbox, fail_on: str
+) -> None:
+    """A server on a timeline number the repository already holds cannot archive, and the
+    segment of that name satisfies `check`. Following a restore command there replaces the
+    live rows by those of the other history."""
+    sandbox.write_drops(1)
+    result = sandbox.run(
+        "check-archive",
+        STUB_FAIL_ON=fail_on,
+        STUB_STUCK_SEGMENT=STUCK,
+        STUB_INFO=OLD_BOX_NEWEST,
+        **OLD_SERVER,
+    )
+    assert result.returncode == 1
+    assert STUCK in result.stderr
+    assert "PGBACKREST_REPO1_PATH" in result.stderr
+    assert "backup-restore" not in result.stderr
+    assert "another server" not in result.stderr
+    assert sandbox.pgbackrest_calls() == ["--stanza=main check"]
+    assert set(sandbox.pings()) == {f"{ARCHIVE_URL}/fail"}
+
+
+@pytest.mark.parametrize("server", [{}, {"STUB_INFO": OLD_BOX_NEWEST, **OLD_SERVER}])
+def test_a_backup_beside_a_failing_archiver_does_not_count(
+    retrying: ExpireSandbox, server: dict[str, str]
+) -> None:
+    """Its WAL can be of another history under the same names, and stays so when archiving
+    works again: the marker makes the check take another backup then."""
+    result = retrying.run("run-backup", "full", STUB_STUCK_SEGMENT=STUCK, **server)
+    assert result.returncode == 1
+    assert STUCK in result.stderr
+    assert "backup-restore" not in result.stderr
+    assert "another server" not in result.stderr
+    assert retrying.pings() == [f"{BACKUP_URL}/start", f"{BACKUP_URL}/fail"]
+    assert retrying.pgbackrest_calls() == ["--stanza=main --type=full backup"]
+    assert retrying.gap_open()
+
+    assert retrying.run("check-archive").returncode == 0
+    assert "--stanza=main --type=diff backup" in retrying.pgbackrest_calls()
+    assert not retrying.gap_open()
+
+
+def test_a_failing_archiver_keeps_the_gap_open(sandbox: Sandbox) -> None:
+    sandbox.write_drops(1)
+    result = sandbox.run(
+        "check-archive",
+        STUB_STUCK_SEGMENT="",
+        STUB_SIDE_EFFECT=f"[ ! -e {sandbox.state}/gap-open ] || STUB_STUCK_SEGMENT={STUCK}",
+    )
+    assert result.returncode == 1
+    assert "--stanza=main --type=diff backup" in sandbox.pgbackrest_calls()
+    assert sandbox.gap_open()
+
+
+@pytest.mark.parametrize("script", [["check-archive"], ["run-backup", "full"]])
+def test_archiving_that_recovers_from_an_outage_is_green(
+    sandbox: Sandbox, script: list[str]
+) -> None:
+    """PostgreSQL waits a minute after three failures, so it can lag behind the bucket."""
+    result = sandbox.run(
+        *script,
+        STUB_STUCK_SEGMENT=STUCK,
+        STUB_SIDE_EFFECT=f"[ ! -e {sandbox.root}/slept ] || STUB_STUCK_SEGMENT=",
+    )
+    assert result.returncode == 0, result.stderr
+    assert _lines(sandbox.root / "slept") == ["5"]
+    assert not sandbox.gap_open()
+
+
+def test_a_failing_archiver_gets_five_minutes(sandbox: Sandbox) -> None:
+    del sandbox.env["ARCHIVER_WAIT_SECONDS"]
+    assert sandbox.run("check-archive", STUB_STUCK_SEGMENT=STUCK).returncode == 1
+    assert sum(int(line) for line in _lines(sandbox.root / "slept")) == 300
+
+
+@pytest.mark.parametrize("script", [["check-archive"], ["run-backup", "full"]])
+def test_an_archiver_that_cannot_be_asked_is_red(
+    sandbox: Sandbox, script: list[str]
+) -> None:
+    psql = sandbox.stubs / "psql"
+    psql.write_text("#!/bin/sh\nexit 2\n")
+    result = sandbox.run(*script)
+    assert result.returncode == 1
+    assert "cannot ask PostgreSQL" in result.stderr
+    assert sandbox.pings()[-1].endswith("/fail")
 
 
 def test_check_archive_with_no_log_and_no_state_is_green(sandbox: Sandbox) -> None:
@@ -492,6 +655,8 @@ def test_an_old_box_that_came_back_is_red(sandbox: Sandbox) -> None:
         pytest.param((1, 2), (2, 3), _left(1, "1/500"), True, id="abandoned-branch"),
         pytest.param((2, 1), (), "", True, id="history-missing"),
         pytest.param((1, 1), (2,), "garbage", True, id="history-unreadable"),
+        # PostgreSQL looks for the next number only, so it never finds timeline 3.
+        pytest.param((1, 1), (3,), _left(1, "9/0"), True, id="history-lost-between"),
     ],
 )
 def test_the_check_is_red_while_the_newest_backup_is_off_the_followed_branch(
@@ -510,6 +675,21 @@ def test_the_check_is_red_while_the_newest_backup_is_off_the_followed_branch(
         STUB_SEGMENT="000000FF0000000000000004",
     )
     assert result.returncode == int(red), result.stderr
+
+
+def test_a_timeline_only_the_wal_shows_is_followed(sandbox: Sandbox) -> None:
+    """Its history file is lost and it has no backup: a restore to latest would not see
+    it and would open the same number again."""
+    [stanza] = json.loads(_repository(False))
+    stanza["archive"][0]["max"] = "000000020000000100000009"
+    result = sandbox.run(
+        "check-archive",
+        STUB_INFO=json.dumps([stanza]),
+        STUB_SEGMENT="00000002000000010000000A",
+    )
+    assert result.returncode == 1
+    assert "make backup-now type=full" in result.stderr
+    assert "00000002.history" in (_problem(stanza) or "")
 
 
 @pytest.mark.parametrize("command", ["repo-ls", "repo-get"])
@@ -1402,7 +1582,10 @@ def test_a_backup_of_the_previous_major_is_not_restored() -> None:
 
 def test_a_backup_of_a_replaced_cluster_has_to_be_named() -> None:
     [stanza] = json.loads(_repository(False, current=2, versions=(MAJOR, MAJOR)))
-    assert "before the last stanza-upgrade" in (_problem(stanza) or "")
+    problem = _problem(stanza) or ""
+    assert "before the last stanza-upgrade" in problem
+    # Without it the restored server cannot archive.
+    assert "pgbackrest --stanza=main stanza-upgrade" in problem
     assert _problem(stanza, label="backup-1") is None
 
 
@@ -1524,6 +1707,30 @@ FORK = {2: _left(1, "1/500")}
         pytest.param((2, 2), {}, None, {}, None, id="on-the-timeline-followed"),
         pytest.param((2, 1), {}, None, {}, "timeline=current", id="history-missing"),
         pytest.param(
+            (1, 1),
+            {3: _left(1, "9/0")},
+            None,
+            {},
+            "00000002.history",
+            id="history-lost-between",
+        ),
+        pytest.param(
+            (1, 1),
+            {3: _left(1, "9/0")},
+            None,
+            {"timeline": "3"},
+            None,
+            id="named-timeline-reads-its-own-history",
+        ),
+        pytest.param(
+            (1, 2),
+            {},
+            None,
+            {"label": "backup-1", "timeline": "2"},
+            "00000002.history",
+            id="history-of-the-named-timeline-lost",
+        ),
+        pytest.param(
             (1, 1), {2: "garbage"}, None, {}, "timeline=current", id="history-garbage"
         ),
         pytest.param(
@@ -1534,7 +1741,7 @@ FORK = {2: _left(1, "1/500")}
             FORK,
             None,
             {"timeline": "7"},
-            "no history of",
+            "holds no timeline 7",
             id="no-such-timeline",
         ),
         pytest.param((1, 1), {}, None, {"timeline": "0x1"}, "a number", id="spelling"),
@@ -1574,6 +1781,34 @@ def test_the_clean_backup_named_is_on_the_followed_branch(
     flags = [number == damaged for number in range(1, len(timelines) + 1)]
     [stanza] = json.loads(_repository(*flags, timelines=timelines))
     assert f"backup=backup-{clean}," in (_problem(stanza, histories=FORK) or "")
+
+
+def test_a_lost_history_comes_back_before_another_way_is_tried() -> None:
+    """Without the file PostgreSQL opens the lost number again, and the segments the
+    repository already holds under it stop the archiving for good."""
+    [stanza] = json.loads(_repository(False, False, timelines=(3, 1)))
+    problem = _problem(stanza, histories={2: _left(1, "9/0")}) or ""
+    back = problem.index("Bring the file back first")
+    assert problem.index("00000003.history") < back < problem.index("timeline=current")
+    assert "PGBACKREST_REPO1_PATH" in problem
+
+
+def test_the_own_timeline_of_a_damaged_backup_says_what_it_did_not_look_at() -> None:
+    [stanza] = json.loads(_repository(False, True, timelines=(1, 2)))
+    assert "no clean backup of this timeline before it" in (
+        _problem(stanza, timeline="current") or ""
+    )
+
+
+def test_a_damaged_backup_past_a_fork_is_not_offered_by_name() -> None:
+    """Naming it would accept the damage before anything has mentioned it."""
+    [stanza] = json.loads(_repository(False, True))
+    problem = _problem(stanza, histories=FORK) or ""
+    assert "with timeline=1 " in problem
+    assert "backup=backup-2" not in problem
+    assert "holds damaged pages" in (
+        _problem(stanza, histories=FORK, timeline="1") or ""
+    )
 
 
 def test_a_backup_without_wal_is_not_offered() -> None:
@@ -1689,9 +1924,34 @@ def test_a_restore_to_latest_without_a_hole_finishes(
 def test_only_a_restore_to_the_newest_end_compares_positions(
     tmp_path: Path, env: dict[str, str]
 ) -> None:
-    restore = _restore(tmp_path, info=HOLE_INFO, **env)
+    restore = _restore(tmp_path, info=HOLE_INFO, STUB_REPLAY=HOLE_REPLAY, **env)
     assert restore.returncode == 0, restore.stderr
-    assert not restore.has("pg_last_wal_replay_lsn")
+
+
+@pytest.mark.parametrize(
+    "newest, opened, warned",
+    [
+        (1, "00000001", True),
+        (1, "00000002", False),
+        (1, "0000000A", False),
+        # The history of timeline 2 is lost, that of 3 is not.
+        (3, "00000002", True),
+    ],
+)
+def test_a_restore_onto_a_timeline_the_repository_holds_ends_with_a_warning(
+    tmp_path: Path, newest: int, opened: str, warned: bool
+) -> None:
+    """Its segments carry names the repository refuses, so it never archives again."""
+    [stanza] = json.loads(HOLE_INFO)
+    stanza["archive"][0]["max"] = f"{newest:08X}0000000000000009"
+    restore = _restore(
+        tmp_path,
+        info=json.dumps([stanza]),
+        STUB_REPLAY=f"0000000000000009 {opened}",
+        RESTORE_TIMELINE="current",
+    )
+    assert restore.returncode == 0, restore.stderr
+    assert ("PGBACKREST_REPO1_PATH" in restore.stdout) is warned
 
 
 FORK_HISTORY = (

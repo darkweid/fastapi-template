@@ -63,7 +63,7 @@ warning="$(python3 "$SCRIPTS/backup_info.py" check-restore "$TARGET" "$BACKUP" "
 # A target with a commit after it ahead of the hole is not affected; any later one stops
 # the server in recovery.
 if [ -z "$TARGET" ] && [ "${RESTORE_ACCEPT_GAP:-}" != 1 ] && "${RUN[@]}" test -e "$PGBACKREST_DIR/state/gap-open"; then
-  echo "[restore] the WAL has a hole no backup has closed: a restore to latest stops before it and older data replaces newer. Close it with make backup-now type=diff, or accept that with RESTORE_ACCEPT_GAP=1. On a database with damaged pages that backup fails and the hole stays open, but it lies after the hole: RESTORE_ACCEPT_GAP=1 with backup=<its label> keeps the later data, the damage included (docs/readme/backups.md, Damaged pages)" >&2
+  echo "[restore] the WAL has a hole no backup has closed: a restore to latest stops before it and older data replaces newer. Close it with make backup-now type=diff and start from that backup, since an older one still stops at the hole, or accept that with RESTORE_ACCEPT_GAP=1. On a database with damaged pages that backup fails and the hole stays open, but it lies after the hole: RESTORE_ACCEPT_GAP=1 with backup=<its label> keeps the later data, the damage included (docs/readme/backups.md, Damaged pages)" >&2
   exit 1
 fi
 newest_wal="$(python3 "$SCRIPTS/backup_info.py" newest-wal "$TARGET" "$BACKUP" <<< "$info")"
@@ -95,13 +95,16 @@ phase=recovering
 # branch this recovery followed is the one below the timeline it promoted onto; a max on
 # an older branch means the followed one holds no segment yet, and then positions say
 # nothing. Read at the preflight, max can only lag: replay past it is normal.
-if [ -z "$TARGET" ] && [ -z "$TIMELINE" ] && [ -n "$newest_wal" ]; then
+reused=""
+if [ -n "$newest_wal" ]; then
   # shellcheck disable=SC2016  # expanded by the shell inside the container
   position="$("${COMPOSE[@]}" exec -T -u postgres postgres sh -c \
     'psql -XAtq -F " " -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT substr(pg_walfile_name(pg_last_wal_replay_lsn()), 9), substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8)"')"
   read -r replayed timeline <<< "$position"
   followed="$(printf '%08X' "$((16#$timeline - 1))")"
-  if [[ ! "${newest_wal:0:8}" < "$followed" ]] && [[ "$replayed" < "${newest_wal:8}" ]]; then
+  # PostgreSQL takes the first number without a history file.
+  [[ "${newest_wal:0:8}" < "$timeline" ]] || reused="$((16#$timeline))"
+  if [ -z "$TARGET$TIMELINE" ] && [[ ! "${newest_wal:0:8}" < "$followed" ]] && [[ "$replayed" < "${newest_wal:8}" ]]; then
     if [ "${RESTORE_ACCEPT_GAP:-}" = 1 ]; then
       echo "[restore] replay ended at position $replayed, the repository holds up to $newest_wal: the commits past the hole are lost, as RESTORE_ACCEPT_GAP=1 accepts"
     else
@@ -112,6 +115,9 @@ if [ -z "$TARGET" ] && [ -z "$TIMELINE" ] && [ -n "$newest_wal" ]; then
 fi
 
 [ -z "$warning" ] || echo "[restore] WARN: $warning"
+if [ -n "$reused" ]; then
+  echo "[restore] WARN: this server opened timeline $reused, and the repository already holds other WAL under that number, so archiving fails for good. Before you deploy, set a new PGBACKREST_REPO1_PATH in .env.backup (docs/readme/backups.md, A lost timeline history)"
+fi
 echo "PostgreSQL runs on the restored data; with BACKUP_ENABLED=true it archives the new timeline."
 echo "App, worker, scheduler and the backup sidecar stay stopped."
 echo "Next: check the data (make psql). After a bad migration read docs/readme/backups.md before deploying:"
