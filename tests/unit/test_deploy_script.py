@@ -53,6 +53,17 @@ def test_docker_waits_longer_than_gunicorn_drains() -> None:
     assert stop_grace > _gunicorn_option("--graceful-timeout")
 
 
+def test_a_reload_lets_an_idle_client_reuse_its_connection() -> None:
+    """Without the minimum, a worker the reload retires closes idle keepalive
+    connections at once, under a client that may be sending its next request."""
+    main_conf = (NGINX_DIR / "main.conf").read_text(encoding="utf-8")
+    match = re.search(r"^keepalive_min_timeout (\d+)s;$", main_conf, re.M)
+    drain = re.search(r"^NGINX_DRAIN_TIMEOUT_SECONDS=(\d+)$", _script(), re.M)
+    assert match is not None and drain is not None
+
+    assert 0 < int(match.group(1)) < int(drain.group(1))
+
+
 def test_nginx_closes_idle_upstream_connections_before_the_app_does() -> None:
     """The other way round, the app can close a connection while nginx writes a
     request on it, which nginx cannot retry for a POST."""
@@ -130,6 +141,13 @@ SERVICE_NAME = "server app:8001 resolve;\n"
         pytest.param("server shop-app-2:8001 resolve;\n", None, id="mid-roll"),
         pytest.param(
             "server shop-app-9:8001 resolve;\n", SERVICE_NAME, id="container gone"
+        ),
+        # Kept, the service name on the old APP_BACKEND_PORT is a 502 for good.
+        pytest.param("server app:8000 resolve;\n", SERVICE_NAME, id="other port"),
+        pytest.param(
+            "server shop-app-2:8001 resolve;\nserver shop-app-1:80011 resolve;\n",
+            SERVICE_NAME,
+            id="other port on one of two",
         ),
     ],
 )
