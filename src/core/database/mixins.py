@@ -14,6 +14,7 @@ class TimestampMixin:
 
     # An UPDATE returns the new `updated_at`; without this the attribute expires at
     # the flush and the next read needs a query, which async code cannot run there.
+    # A model with its own __mapper_args__ replaces this one and must repeat it.
     __mapper_args__: ClassVar[dict[str, bool]] = {"eager_defaults": True}
 
     created_at: Mapped[datetime] = mapped_column(

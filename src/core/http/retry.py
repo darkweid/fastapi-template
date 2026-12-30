@@ -17,7 +17,8 @@ class RetryPolicy:
     that deduplicates by an idempotency key.
 
     A `Retry-After` longer than `max_retry_after_seconds` ends the retries, and none
-    starts past `max_elapsed_seconds`.
+    starts past `max_elapsed_seconds`. The last attempt may run its full timeout past
+    it, so the worst case is the cap plus one timeout.
     """
 
     max_attempts: int = 3
