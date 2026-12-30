@@ -57,8 +57,9 @@ class LoginUserUseCase:
     unknown email is still verified against a dummy hash, so timing does not
     reveal whether the account exists. A refused password keeps the slot and a
     sign-in clears the window. Every other failure gives the slot back: an
-    admission failure proved the password, an outage judged none. A cancelled
-    attempt keeps it, since its hash may still be running.
+    admission failure proved the password, an outage judged none. Two attempts
+    keep it until the window ends: a cancelled one, since its hash may still be
+    running, and one that took the slot but lost the Redis reply.
 
     Wrong credentials, an unverified account and a blocked account all answer
     InvalidCredentialsError under one code, by design - the client learns that

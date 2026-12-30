@@ -145,7 +145,7 @@ async def decode_logout_identity(
 
     The token must be the newest access token of a live session: its jti has
     to match the session's `latest_access` key, which rotation rewrites and
-    every session wipe deletes, and which lives as long as either token.
+    every session wipe deletes, and which lives as long as the refresh token.
     Without that, any access token ever signed for the subject - one leaked
     long ago, one a refresh already rotated out, one from a session a password
     change ended - could order a wipe of every session the subject holds today.
