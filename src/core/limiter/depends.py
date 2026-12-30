@@ -2,15 +2,18 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from threading import Lock
 import time
-from typing import Annotated, ClassVar
+from typing import ClassVar
 
 from fastapi import Request, Response
-from pydantic import Field
 import redis.exceptions as redisExc
 
 from loggers import get_logger
 from src.core.errors.describe import describe_error, scrub
-from src.core.limiter import FastAPILimiter
+from src.core.limiter import (
+    FastAPILimiter,
+    default_identifier,
+    http_default_callback,
+)
 from src.core.redis.degradation import RedisDegradationReporter
 
 logger = get_logger(__name__)
@@ -46,15 +49,15 @@ class RateLimiter:
 
     def __init__(
         self,
-        times: Annotated[int, Field(ge=1)] = 1,
-        milliseconds: Annotated[int, Field(ge=0)] = 0,
-        seconds: Annotated[int, Field(ge=0)] = 0,
-        minutes: Annotated[int, Field(ge=0)] = 0,
-        hours: Annotated[int, Field(ge=0)] = 0,
-        identifier: Callable[[Request], Awaitable[str]] = FastAPILimiter.identifier,
+        times: int = 1,
+        milliseconds: int = 0,
+        seconds: int = 0,
+        minutes: int = 0,
+        hours: int = 0,
+        identifier: Callable[[Request], Awaitable[str]] = default_identifier,
         callback: Callable[
             [Request, Response, int], Awaitable[None]
-        ] = FastAPILimiter.http_callback,
+        ] = http_default_callback,
     ) -> None:
         """
         The four duration arguments add up into one window, so
@@ -63,8 +66,10 @@ class RateLimiter:
         client IP, and a realm's `principal_id_from_access_token` buckets
         per authenticated principal instead.
         """
-        if FastAPILimiter.identifier is None or FastAPILimiter.http_callback is None:
-            raise RuntimeError("FastAPILimiter must be initialized before use.")
+        if times < 1:
+            raise ValueError("Rate limiter must admit at least 1 call per window.")
+        if min(milliseconds, seconds, minutes, hours) < 0:
+            raise ValueError("Rate limiter window cannot have a negative part.")
 
         self.times = times
         self.milliseconds = (

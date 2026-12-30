@@ -48,9 +48,22 @@ def limiter_state() -> Iterator[None]:
     RateLimiter._degradation_reporter = prev_reporter
 
 
-def test_rate_limiter_invalid_window_raises() -> None:
-    with pytest.raises(ValueError, match="Rate limiter window must be greater than 0"):
-        RateLimiter(times=1)
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"times": 1},
+        {"times": 0, "seconds": 1},
+        {"times": -1, "seconds": 1},
+        {"times": 1, "minutes": 1, "seconds": -30},
+    ],
+    ids=["no window", "no calls", "negative calls", "negative part"],
+)
+def test_rate_limiter_refuses_a_limit_that_means_nothing(
+    arguments: dict[str, int],
+) -> None:
+    """`times=0` admitted one call per window, where it reads as none."""
+    with pytest.raises(ValueError, match="Rate limiter"):
+        RateLimiter(**arguments)
 
 
 @pytest.mark.asyncio

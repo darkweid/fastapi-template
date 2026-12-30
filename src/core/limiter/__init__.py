@@ -1,4 +1,3 @@
-from collections.abc import Awaitable, Callable
 from ipaddress import ip_network
 from math import ceil
 
@@ -59,25 +58,13 @@ class FastAPILimiter:
     redis: aredis.Redis | None = None
     prefix: str = "limiter"
     lua_sha: str | None = None
-    identifier: Callable[[Request], Awaitable[str]] = default_identifier
-    http_callback: Callable[[Request, Response, int], Awaitable[None]] = (
-        http_default_callback
-    )
     lua_script: str = lua_script
 
     @classmethod
-    async def init(
-        cls,
-        redis_client: aredis.Redis,
-        prefix: str | None = None,
-        identifier: Callable[[Request], Awaitable[str]] | None = None,
-        http_callback: None | (
-            Callable[[Request, Response, int], Awaitable[None]]
-        ) = None,
-    ) -> None:
+    async def init(cls, redis_client: aredis.Redis, prefix: str | None = None) -> None:
         """
-        Stores the shared Redis client, identifier and callback, then loads the
-        Lua script and keeps its SHA for evalsha.
+        Stores the shared Redis client, then loads the Lua script and keeps its
+        SHA for evalsha.
 
         The client is passed in rather than built from a DSN: the application
         already owns one on app.state, and a second pool would double the
@@ -85,8 +72,6 @@ class FastAPILimiter:
         """
         cls.redis = redis_client
         cls.prefix = prefix or cls.prefix
-        cls.identifier = identifier or cls.identifier
-        cls.http_callback = http_callback or cls.http_callback
 
         try:
             cls.lua_sha = await redis_client.script_load(cls.lua_script)
