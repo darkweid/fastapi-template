@@ -10,7 +10,7 @@ from src.core.schemas import SuccessResponse
 from src.core.utils.datetime_utils import get_utc_now
 from src.core.utils.security import mask_email
 from src.event_log.actor import Actor
-from src.user.auth.realm import USER_AUTH_REALM
+from src.user.auth.realm import RESET_PASSWORD_PURPOSE, USER_AUTH_REALM
 from src.user.auth.schemas import SendResetPasswordRequestModel
 from src.user.auth.services.email_notifier import (
     EmailNotifier,
@@ -64,7 +64,9 @@ class ResetPasswordRequestUseCase:
                 )
                 return SuccessResponse(success=True)
 
-            throttle_key = USER_AUTH_REALM.keys.throttle("password-reset", user.email)
+            throttle_key = USER_AUTH_REALM.keys.link_sends(
+                RESET_PASSWORD_PURPOSE, user.email
+            )
             try:
                 slot = await self.notifier.send(
                     uow=uow,

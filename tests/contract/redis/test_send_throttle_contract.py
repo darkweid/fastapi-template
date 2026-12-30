@@ -13,7 +13,7 @@ from src.core.auth.send_throttle import (
     claim_send_slot,
     release_send_slot,
 )
-from src.user.auth.realm import USER_AUTH_REALM
+from src.user.auth.realm import RESET_PASSWORD_PURPOSE, USER_AUTH_REALM
 
 LINK_TTL_SECONDS = 180 * 60
 MARGIN_SECONDS = 5
@@ -21,7 +21,9 @@ MARGIN_SECONDS = 5
 
 @pytest.fixture
 def key() -> str:
-    return USER_AUTH_REALM.keys.throttle("password-reset", f"{uuid4().hex}@example.com")
+    return USER_AUTH_REALM.keys.link_sends(
+        RESET_PASSWORD_PURPOSE, f"{uuid4().hex}@example.com"
+    )
 
 
 async def _claim(

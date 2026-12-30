@@ -8,7 +8,7 @@ from src.core.database.uow import ApplicationUnitOfWork
 from src.core.errors.exceptions import InstanceProcessingException
 from src.core.schemas import SuccessResponse
 from src.core.utils.security import mask_email
-from src.user.auth.realm import USER_AUTH_REALM
+from src.user.auth.realm import USER_AUTH_REALM, VERIFICATION_PURPOSE
 from src.user.auth.schemas import ResendVerificationModel
 from src.user.auth.services.email_notifier import (
     EmailNotifier,
@@ -60,8 +60,8 @@ class SendVerificationUseCase:
                 )
                 return SuccessResponse(success=True)
 
-            throttle_key = USER_AUTH_REALM.keys.throttle(
-                "resend_verification", user.email
+            throttle_key = USER_AUTH_REALM.keys.link_sends(
+                VERIFICATION_PURPOSE, user.email
             )
             try:
                 slot = await self.notifier.send(

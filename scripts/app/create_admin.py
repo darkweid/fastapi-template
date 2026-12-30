@@ -135,6 +135,9 @@ async def ensure_admin(
             challenges = ActiveChallengeRegistry(USER_AUTH_REALM)
             for purpose in (VERIFICATION_PURPOSE, RESET_PASSWORD_PURPOSE):
                 await challenges.invalidate(purpose, normalized_email, redis_client)
+                await redis_client.delete(
+                    USER_AUTH_REALM.keys.link_sends(purpose, normalized_email)
+                )
             namespace = user_cache_keys.namespace(existing_user.id)
             await cache.invalidate(namespace)
             uow.add_after_commit_hook(partial(cache.invalidate, namespace))

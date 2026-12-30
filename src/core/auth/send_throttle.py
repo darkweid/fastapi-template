@@ -28,8 +28,13 @@ async def claim_send_slot(
 
     Every new link retires the previous one, so whoever keeps asking for them
     could keep the owner from using any. A busy address therefore waits out the
-    lifetime of its live link instead of being refused for the day: one usable
-    link always exists. The wait never exceeds a day.
+    lifetime of its live link instead of being refused for the day. The wait
+    never exceeds a day.
+
+    That holds only while the link works, so a flow that spends or retires it
+    deletes the key (`AuthRedisKeyBuilder.link_sends`). Only the holder of the
+    link or of the account may cause that: a request, or a link that did not
+    decode, must never reset the count.
     """
     slot = ThrottleSlot(key, uuid4().hex)
     claimed = await cast(

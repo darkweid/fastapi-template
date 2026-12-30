@@ -90,7 +90,10 @@ Redis-backed **fixed window** counter via Lua script:
   24 hours on, one per lifetime of the mailed link. Every new link retires the
   previous one, so without the longer wait anyone could keep the owner of an
   address from using any link. A request inside the wait answers `success=True`,
-  sends nothing and leaves the live link usable.
+  sends nothing and leaves the live link usable. The count starts over once the
+  link is spent or retired: a reset or verification with a valid link, a password
+  change by the signed-in owner, a promotion by `make create-admin`. Each needs the
+  mailbox, the password or the server, so asking for mails never resets the count.
 
 **In-memory fallback** activates on Redis failure:
 - Thread-safe dictionary with lock.

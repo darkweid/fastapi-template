@@ -37,7 +37,8 @@ class VerifyEmailUseCase:
 
     The token is spent before the transaction runs, which is what stops two
     concurrent clicks from both proceeding; a failed commit therefore burns the
-    link and the user asks for a new one.
+    link and the user asks for a new one. The count of verification mails to the
+    address is cleared with it, so that request is mailed.
 
     Side effects:
     - Appends `user.email_verified` to the event log when the flag is set.
@@ -75,6 +76,11 @@ class VerifyEmailUseCase:
         except jwt.InvalidTokenError:
             logger.info("[VerifyEmail] Token is invalid.")
             return SuccessResponse(success=False)
+
+        # No link is live from here on, whatever happens to this verification.
+        await self.redis_client.delete(
+            USER_AUTH_REALM.keys.link_sends(VERIFICATION_PURPOSE, normalized_email)
+        )
 
         async with self.uow as uow:
             user = await uow.users.get_single(

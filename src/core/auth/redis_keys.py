@@ -45,6 +45,12 @@ class AuthRedisKeyBuilder:
         """Window-scoped counter of failed logins for one login identifier."""
         return self.throttle("login-fail", identifier)
 
+    def link_sends(self, purpose: str, identifier: str) -> str:
+        """The mailed links of one purpose counted against one address. Whoever
+        ends the live link deletes this too, or the address waits out the
+        lifetime of a link that no longer works."""
+        return self.throttle(f"link-sends:{purpose}", identifier)
+
     def one_time(self, purpose: str, identifier: str) -> str:
         """The single active challenge for one purpose and one identifier."""
         return f"{self._prefix}:{build_throttle_key(f'one-time:{purpose}', identifier)}"

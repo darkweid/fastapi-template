@@ -48,6 +48,8 @@ class ResetPasswordConfirmUseCase:
       of leaving a new password alongside sessions that still hold the old one.
       The reset token itself is already spent by then - decoding consumes it,
       so two concurrent submissions of one link cannot both set a password.
+    - Clears the count of reset mails to the address once the link is spent, so
+      the next request is mailed even when this reset fails.
     - Clears the per-email login-failure counter. The reset proves mailbox
       ownership, so a throttled address must not stay locked out of login.
     - Bumps the user:{id} cache namespace version twice, pre- and post-commit.
@@ -87,6 +89,11 @@ class ResetPasswordConfirmUseCase:
         except jwt.InvalidTokenError:
             logger.info("[ResetPasswordConfirm] Token is invalid.")
             return SuccessResponse(success=False)
+
+        # No link is live from here on, whatever happens to this reset.
+        await self.redis_client.delete(
+            USER_AUTH_REALM.keys.link_sends(RESET_PASSWORD_PURPOSE, normalized_email)
+        )
 
         new_password_hash = await hash_password(data.password)
         async with self.uow as uow:

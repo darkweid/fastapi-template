@@ -4,16 +4,16 @@ from fastapi import Depends
 from redis.exceptions import RedisError
 
 from loggers import get_logger
+from src.core.auth.send_throttle import ThrottleSlot
 from src.core.database.session import get_unit_of_work
 from src.core.database.uow import ApplicationUnitOfWork
 from src.core.errors.exceptions import InstanceProcessingException
 from src.core.utils.security import hash_password
 from src.event_log.actor import Actor
-from src.user.auth.realm import USER_AUTH_REALM
+from src.user.auth.realm import USER_AUTH_REALM, VERIFICATION_PURPOSE
 from src.user.auth.schemas import CreateUserModel
 from src.user.auth.services.email_notifier import (
     EmailNotifier,
-    ThrottleSlot,
     get_verification_notifier,
 )
 from src.user.events import UserRegistered
@@ -86,7 +86,7 @@ class RegisterUseCase:
     async def _queue_verification(
         self, uow: ApplicationUnitOfWork, user: User
     ) -> ThrottleSlot | None:
-        throttle_key = USER_AUTH_REALM.keys.throttle("resend_verification", user.email)
+        throttle_key = USER_AUTH_REALM.keys.link_sends(VERIFICATION_PURPOSE, user.email)
         try:
             return await self.notifier.send(
                 uow=uow, user=user, throttle_key=throttle_key

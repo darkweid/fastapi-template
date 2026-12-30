@@ -5,6 +5,7 @@ import jwt
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from src.core.auth.send_throttle import ThrottleSlot
 from src.core.cache.memory_cache import InMemoryCache
 from src.core.errors.exceptions import InstanceProcessingException
 from src.core.schemas import SuccessResponse
@@ -22,7 +23,6 @@ from src.user.auth.schemas import (
     ResetPasswordModel,
     SendResetPasswordRequestModel,
 )
-from src.user.auth.services.email_notifier import ThrottleSlot
 from src.user.auth.usecases import register as register_module
 from src.user.auth.usecases.register import RegisterUseCase
 from src.user.auth.usecases.resend_verification import SendVerificationUseCase
@@ -131,8 +131,8 @@ async def test_register_usecase_creates_user_and_sends_email(
     assert notifier.send.await_args.kwargs == {
         "uow": uow,
         "user": user,
-        "throttle_key": USER_AUTH_REALM.keys.throttle(
-            "resend_verification", user.email
+        "throttle_key": USER_AUTH_REALM.keys.link_sends(
+            VERIFICATION_PURPOSE, user.email
         ),
     }
     logged_actor, logged_event = uow.published[0]
@@ -206,8 +206,8 @@ async def test_resend_verification_success(
     result = await use_case.execute(data=ResendVerificationModel(email=user.email))
 
     assert result == SuccessResponse(success=True)
-    expected_throttle_key = USER_AUTH_REALM.keys.throttle(
-        "resend_verification", user.email
+    expected_throttle_key = USER_AUTH_REALM.keys.link_sends(
+        VERIFICATION_PURPOSE, user.email
     )
     notifier.send.assert_awaited_once_with(
         uow=uow, user=user, throttle_key=expected_throttle_key
@@ -295,7 +295,9 @@ async def test_reset_password_request_success(
     result = await use_case.execute(data=data)
 
     assert result == SuccessResponse(success=True)
-    expected_throttle_key = USER_AUTH_REALM.keys.throttle("password-reset", user.email)
+    expected_throttle_key = USER_AUTH_REALM.keys.link_sends(
+        RESET_PASSWORD_PURPOSE, user.email
+    )
     notifier.send.assert_awaited_once_with(
         uow=uow, user=user, throttle_key=expected_throttle_key, requested_at=now
     )
