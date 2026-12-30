@@ -191,7 +191,11 @@ def test_a_worker_has_time_for_its_first_heartbeat() -> None:
 
 
 def test_the_scheduler_is_stopped_by_the_signal_it_handles() -> None:
-    assert _compose()["services"]["scheduler"]["stop_signal"] == "SIGINT"
+    scheduler = _compose()["services"]["scheduler"]
+
+    assert scheduler["stop_signal"] == "SIGINT"
+    # The default killed it, exit 137, after its shutdown on a loaded host.
+    assert "stop_grace_period" in scheduler
 
 
 def test_a_profile_has_connections_for_a_rolling_deploy() -> None:
