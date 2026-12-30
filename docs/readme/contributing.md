@@ -19,7 +19,7 @@
 - Caching: venv by `infra/requirements/dev.txt` hash, pre-commit, deps.
 - Quality: `make lint`, which includes Bandit and the single Alembic head check.
 - Tests: generates `.env` from example and runs `make test-cov`.
-- Security: `pip-audit` and `gitleaks` have jobs of their own; Bandit runs in `lint`.
+- Security: `pip-audit` and `gitleaks` have jobs of their own.
 - Dependency audit uses pinned files `infra/requirements/base.txt`, `infra/requirements/dev.txt`, and `infra/requirements/prod.txt` instead of floating installs.
 - `gitleaks` scans every commit reachable from the checked-out one and relies on a narrow repo allowlist only for known example/test placeholders. A secret that was committed fails every later run: revoke it, then add the fingerprint from the job's log to `.gitleaksignore`. CI downloads the release binary; bump `GITLEAKS_VERSION` and `GITLEAKS_SHA256` in `_ci.yml` together, from the release's `checksums.txt`, since Dependabot does not see them.
 - Security jobs are expected to fail on real findings, so dependency bumps should keep lockfiles current.

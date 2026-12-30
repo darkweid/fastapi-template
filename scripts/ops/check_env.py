@@ -120,8 +120,8 @@ BACKUP_CIPHER_PASS_KEY = "PGBACKREST_REPO1_CIPHER_PASS"  # nosec B105
 BACKUP_CIPHER_PASS_PATTERN = re.compile(r"^[A-Za-z0-9]{32,}$")
 
 
-# Compose's dotenv reader: a quoted value is what lies between its quotes and
-# anything after the closing quote is ignored; an unquoted value ends at the
+# Compose's dotenv reader: a quoted value is what lies between its quotes, with
+# nothing but a comment allowed after them; an unquoted value ends at the
 # first "#" that follows whitespace. Reading it any other way lets
 # `DEBUG=true # temp` reach as_bool as "true # temp", parse as neither boolean,
 # and pass the gate while the container runs with DEBUG on.

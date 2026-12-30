@@ -86,8 +86,10 @@ rejects `TESTING=true`, `EMAIL_USE_TLS` and `EMAIL_STARTTLS` with the same value
 sender (`EMAIL_FROM_ADDRESS`, or `EMAIL_USER` when it is blank) that is not an address,
 `S3_VERIFY_SSL=false` while S3 is enabled, a `*_TOKEN_EXPIRE_MINUTES` that is not a
 positive whole number, an `ACCESS_TOKEN_EXPIRE_MINUTES` above
-`REFRESH_TOKEN_EXPIRE_MINUTES`, a localhost CORS origin, a blank Postgres or Redis
-password, Sentry enabled without a DSN, and a `$` that compose would expand.
+`REFRESH_TOKEN_EXPIRE_MINUTES`, a localhost CORS origin, the example `EMAIL_USER` or
+`EMAIL_FROM_NAME`, a blank Postgres or Redis password, Sentry enabled without a DSN, and
+a value compose would read differently (a bare `$`, an unclosed quote, a comment in
+place of the value).
 
 ## Delayed Email Attachments
 `EmailService.send_file_to_email_with_delay` queues `send_email_with_s3_attachments_task`
