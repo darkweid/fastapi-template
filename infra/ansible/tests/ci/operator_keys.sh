@@ -81,6 +81,15 @@ refused_with="is a symbolic link" refuse ops ops
 sudo mv -T "$ssh_dir/authorized_keys.ci" "$ssh_dir/authorized_keys"
 sudo rm "$ssh_dir/authorized_keys2"
 
+for account in ops deploy; do
+    echo "== the .ssh of $account is a link"
+    sudo mv "/home/$account/.ssh" "/home/$account/.ssh.ci"
+    sudo ln -s .ssh.ci "/home/$account/.ssh"
+    refused_with="/home/$account/.ssh is a symbolic link" refuse ops ops
+    sudo rm "/home/$account/.ssh"
+    sudo mv "/home/$account/.ssh.ci" "/home/$account/.ssh"
+done
+
 echo "== a list with the operator on it"
 provision_with ops2 ops2
 ops_login ops2 || fail "ops cannot log in with the listed key"
