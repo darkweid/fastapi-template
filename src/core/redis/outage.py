@@ -6,17 +6,17 @@ OUTAGE_ERRORS = (
     redis_exc.OutOfMemoryError,
     redis_exc.ReadOnlyError,
 )
+# redis-py has no class for these answers.
+OUTAGE_PREFIXES = ("MISCONF ", "NOREPLICAS ")
 
 
 def is_redis_outage(error: redis_exc.RedisError) -> bool:
     """
     True for a Redis that is unreachable, busy or refusing writes: out of memory
-    (`OOM`), unable to persist (`MISCONF`) or demoted to a replica (`READONLY`).
+    (`OOM`), unable to persist (`MISCONF`), demoted to a replica (`READONLY`) or
+    short of replicas (`NOREPLICAS`).
 
     Any other error, a broken script above all, is a bug: swallowed, it would stay
     hidden behind a fake outage.
     """
-    if isinstance(error, OUTAGE_ERRORS):
-        return True
-    # redis-py has no class for this one.
-    return str(error).startswith("MISCONF ")
+    return isinstance(error, OUTAGE_ERRORS) or str(error).startswith(OUTAGE_PREFIXES)

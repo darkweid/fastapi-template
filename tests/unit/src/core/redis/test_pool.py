@@ -105,6 +105,22 @@ async def test_a_deadline_passes_an_outer_cancellation_on(client: Redis) -> None
         await task
 
 
+async def test_closing_the_client_fails_its_waiters_at_once(client: Redis) -> None:
+    """Left waiting, each takes a released connection and opens it again after the
+    close."""
+    pool = client.connection_pool
+    held = await pool.get_connection()
+    waiters = [asyncio.create_task(pool.get_connection()) for _ in range(2)]
+    await asyncio.sleep(0)
+
+    await client.aclose()
+    await pool.release(held)
+
+    async with asyncio.timeout(1):
+        failures = await asyncio.gather(*waiters, return_exceptions=True)
+    assert [type(failure) for failure in failures] == [ConnectionError] * 2
+
+
 async def test_closing_the_client_closes_its_pool(
     client: Redis, monkeypatch: pytest.MonkeyPatch
 ) -> None:

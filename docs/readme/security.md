@@ -363,8 +363,14 @@ The declared type is the return annotation of an `@cached` function or a
 `@cached_route` endpoint, where it must equal the route's `response_model`. A payload
 it does not accept, such as one stored by the previous release, is a miss, and the
 value computed next replaces it. A type whose dump is not its value - one with a
-`SecretStr`, a `SecretBytes` or a field declared with `exclude` - is refused when the
-decorator runs, at import.
+`SecretStr`, a `SecretBytes`, a `Secret[...]` or a field declared with `exclude` - is
+refused when the decorator runs, at import. Two more cases are not detected there:
+- A `field_serializer` runs twice, on the dump and on the response built from it. One
+  that is not idempotent (`cents * 100`) changes the body; compute such a value in
+  the endpoint instead.
+- An infinite or NaN `float` is dumped as `null`, which a `float` field rejects, so
+  the route answers 500. JSON has no such number: declare the field `float | None`,
+  which is what a client receives without the cache too.
 
 Invalidation deletes a version counter over Lua, not a key scan or a tag registry —
 there is no `KEYS`/`SCAN` call and no set of members to enumerate. An entry answers
@@ -385,17 +391,24 @@ this; other code calls `read_or_reserve` first and `set_reserved` after computin
 **Fail-open, and what it costs:** a read, a reservation or a write swallows an
 outage, so a Redis failure degrades the API instead of breaking it. An outage is a
 lost connection, a timeout, a full connection pool, or a Redis that refuses writes:
-out of memory (`OOM`), unable to persist (`MISCONF`) or demoted to a replica
-(`READONLY`). Each of these calls has half a second
+out of memory (`OOM`), unable to persist (`MISCONF`), demoted to a replica
+(`READONLY`) or short of replicas (`NOREPLICAS`). Each of these calls has half a second
 (`CALL_DEADLINE_SECONDS`), the wait for a connection included, and a read that
 failed is not followed by a reservation, so a hung Redis costs a request one
-deadline. A Redis that only refuses writes keeps serving hits.
+deadline. A Redis that only refuses writes keeps serving hits, with one exception:
+under `MISCONF` it refuses `PING` as well, so a read on a connection due for its
+health check (idle for 30 seconds) is a miss.
 
 `invalidate`, `invalidate_tags` and `delete` swallow only an unreachable Redis.
 While Redis answers, the value they failed to retire is still being served, so they
-raise: called before the commit, that fails the mutation and changes nothing. They
-have the client's own timeouts instead of the deadline. `OOM` never refuses a
-deletion.
+report the refusal to Sentry and raise a 503. Deletions have the client's own
+timeouts instead of the deadline. `OOM` never refuses one.
+
+A flow invalidates before its commit and before it ends a session or spends a link,
+so a refusal leaves both the row and Redis as they were, and a mailed link stays
+usable. The flow invalidates once more after the commit, for what a reader stored in
+between. A refusal then cannot undo the commit: the after-commit runner swallows it,
+and the stored value keeps serving until its TTL runs out.
 
 The outage is reported once per cooldown. The recovery is reported only at a stored
 value, since a Redis that refuses writes still answers reads, and only after a

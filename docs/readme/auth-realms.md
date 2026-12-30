@@ -100,7 +100,9 @@ Follow `src/user/auth/` as the worked example throughout.
    account) calls `retire_mailed_link`. A link that confirms an address a stranger
    could have registered is spent together with the account's password:
    `read_one_time_token` checks the link, and `ActiveChallengeRegistry.consume`
-   spends it once the password matched. Refresh and logout need no new
+   spends it once the password matched. A flow that can still be refused after
+   reading the link, as the password reset is by a cache invalidation, spends it
+   the same way, under the row lock. Refresh and logout need no new
    UseCase at all: import `RefreshAccessUseCase` and `LogoutUseCase` from
    `src/core/auth/usecases/` and give each a thin provider module next to the
    realm's other usecases - `src/<module>/auth/usecases/refresh_access.py`

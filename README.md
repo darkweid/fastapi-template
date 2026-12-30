@@ -185,12 +185,16 @@ A client should expect and can rely on:
 the same transaction, so a `GET` that starts after the `PATCH` has returned normally
 observes the new body. A `GET` that missed the cache before the `PATCH` and is still
 computing reserved its version counters first, so its already-stale body is not
-stored. Three gaps are left open on purpose, each bounded by the TTL:
+stored. Four gaps are left open on purpose, each bounded by the TTL:
 
 - Redis is unreachable at that moment: the counter deletion is swallowed while the
   transaction commits. A value cached before the outage keeps serving, and a value
   computed across it may still be stored. A Redis that answers but refuses the
-  deletion fails the `PATCH` instead.
+  deletion inside the transaction fails the `PATCH` with a 503 instead.
+- Redis starts refusing between that deletion and the one after the commit: the
+  change stands, and a value another request stored in between keeps serving. The
+  refusal is reported to Sentry. `cleanup_unverified_users` invalidates only after
+  its commit, so there any cached summary of a deleted account keeps serving.
 - The process dies between the commit and the after-commit invalidation: a value
   another request started computing after the invalidation inside the transaction
   and before the commit keeps serving.
@@ -210,11 +214,13 @@ sessions, one-time challenges, rate limits and the task queue stay on the main
 instance. That instance may run `maxmemory-policy allkeys-lru`: an evicted
 version counter is a miss, never a stale hit. A cached read
 fails open either way: an unreachable Redis turns it into a miss after at most
-half a second, and one that refuses writes (`OOM`, `MISCONF`, `READONLY`) drops
-only the writes - hits keep serving. An invalidation such a Redis refuses is
-raised, since the stale value is still being served. Sentry hears of it once per cooldown, and of the recovery at the
-first write that succeeds after a minute without a failure, so `/health/` does
-not probe the cache instance. A custom `CACHE_REDIS_URL` must percent-encode its
+half a second, and one that refuses writes (`OOM`, `MISCONF`, `READONLY`,
+`NOREPLICAS`) drops the writes while hits keep serving, except under `MISCONF` on
+a connection idle for 30 seconds: Redis refuses its health check too, and the read
+is a miss. An invalidation such a Redis refuses is raised as a 503, since the stale
+value is still being served. Sentry hears of it once per cooldown, and of the
+recovery at the first write that succeeds after a minute without a failure, so
+`/health/` does not probe the cache instance. A custom `CACHE_REDIS_URL` must percent-encode its
 password. `.env` must carry the key, blank or not: the deploy gate
 (`scripts/ops/check_env.py`) requires every key of `.env.example`.
 

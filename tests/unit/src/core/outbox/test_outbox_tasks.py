@@ -225,6 +225,7 @@ class RefusingBroker(InMemoryBroker):
         redis_exceptions.OutOfMemoryError("command not allowed"),
         redis_exceptions.ReadOnlyError("read only replica"),
         redis_exceptions.ResponseError("MISCONF cannot persist"),
+        redis_exceptions.ResponseError("NOREPLICAS not enough replicas"),
         ConnectionResetError("reset by peer"),
     ],
     ids=lambda error: f"{type(error).__name__}-{str(error).split()[0]}",

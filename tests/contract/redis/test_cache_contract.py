@@ -5,12 +5,12 @@ from unittest.mock import MagicMock
 
 import pytest
 from redis.asyncio import Redis
-from redis.exceptions import ReadOnlyError
 
 from src.core.cache.interface import CacheKey
 from src.core.cache.keys import tag_version_key, value_key, version_key
 from src.core.cache.redis_cache import RESERVATION_TTL_SECONDS, RedisCache
 from src.core.cache.serializer import JsonSerializer
+from src.core.errors.exceptions import ServiceUnavailableException
 from src.core.redis.degradation import RedisDegradationReporter
 from tests.fakes.redis import InMemoryRedis
 
@@ -587,9 +587,26 @@ async def test_a_replica_serves_hits_and_refuses_an_invalidation(
     try:
         assert await cache.get(hit) == {"n": 1}
         assert await cache.get_or_set(CacheKey("notes", "1"), compute) == {"n": 2}
-        with pytest.raises(ReadOnlyError):
+        with pytest.raises(ServiceUnavailableException):
             await cache.invalidate("users")
     finally:
         await real_redis.replicaof("NO", "ONE")
+
+    sentry_capture.assert_called_once()
+
+
+async def test_a_primary_short_of_replicas_is_an_outage(
+    real_redis: Redis, sentry_capture: MagicMock
+) -> None:
+    """Pins the text a script gets back: redis-py has no class to tell it by."""
+    cache = _cache(real_redis)
+    key = CacheKey("users", "1")
+    await real_redis.config_set("min-replicas-to-write", 1)
+    try:
+        await cache.set(key, {"n": 1})
+        with pytest.raises(ServiceUnavailableException):
+            await cache.invalidate("users")
+    finally:
+        await real_redis.config_set("min-replicas-to-write", 0)
 
     sentry_capture.assert_called_once()

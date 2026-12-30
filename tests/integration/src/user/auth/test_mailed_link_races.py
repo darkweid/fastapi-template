@@ -18,6 +18,7 @@ from sqlalchemy.sql.dml import UpdateBase
 from src.core.auth.errors import RefreshTokenReuseError
 from src.core.cache.memory_cache import InMemoryCache
 from src.core.database.uow import ApplicationUnitOfWork
+from src.core.utils.security import verify_password
 from src.event_log.models import EventLog
 from src.user.auth import refresh_reuse
 from src.user.auth.realm import USER_AUTH_REALM
@@ -48,15 +49,17 @@ class Link:
         self.redis = InMemoryRedis()
         self.sessions = async_sessionmaker(engine, expire_on_commit=False)
 
-    async def _spend(self, session: AsyncSession, flow: str, token: str) -> Any:
+    async def _spend(
+        self, session: AsyncSession, flow: str, token: str, password: str = PASSWORD
+    ) -> Any:
         uow = ApplicationUnitOfWork(session)
         if flow == "verify":
             return await verify_email.VerifyEmailUseCase(
                 uow, self.redis, self.cache
-            ).execute(VerifyEmailRequestModel(token=token, password=PASSWORD))
+            ).execute(VerifyEmailRequestModel(token=token, password=password))
         return await reset_password_confirm.ResetPasswordConfirmUseCase(
             uow, self.redis, self.cache
-        ).execute(ResetPasswordModel(token=token, password=PASSWORD))
+        ).execute(ResetPasswordModel(token=token, password=password))
 
     async def token(self, flow: str) -> str:
         build = (
@@ -67,6 +70,14 @@ class Link:
     async def verify(self, token: str) -> Any:
         async with self.sessions() as session:
             return await self._spend(session, "verify", token)
+
+    async def reset(self, token: str, password: str) -> Any:
+        async with self.sessions() as session:
+            return await self._spend(session, "reset", token, password)
+
+    async def stored_hash(self) -> str:
+        async with self.sessions() as session:
+            return (await session.get_one(User, self.user_id)).password_hash
 
     async def spend_against(self, flow: str, change: UpdateBase) -> Any:
         token = await self.token(flow)
@@ -154,6 +165,25 @@ async def test_two_parallel_verifications_verify_once(
         "user.email_verified"
     ]
     assert not (await link.verify(token)).success
+
+
+async def test_two_parallel_resets_set_one_password(
+    link: Link, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both read a live link; the one that waited for the row finds it spent."""
+    token = await link.token("reset")
+    paused = pause(monkeypatch, link.cache, "invalidate", after=False)
+    first = asyncio.create_task(link.reset(token, "FirstPass1!"))
+    await asyncio.wait_for(paused.reached.wait(), WAIT_SECONDS)
+    second = asyncio.create_task(link.reset(token, "SecondPass1!"))
+    await wait_for_lock_wait(link.engine, "users")
+    paused.release.set()
+
+    assert (await first).success
+    assert not (await second).success
+    assert await verify_password("FirstPass1!", await link.stored_hash())
+    codes = [event.event_type for event in await link.events()]
+    assert sorted(codes) == ["user.email_verified", "user.password_reset"]
 
 
 async def test_no_transaction_is_open_while_a_verification_hashes(
