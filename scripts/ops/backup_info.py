@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Reads `pgbackrest --output=json info` from stdin, for the restore scripts.
 
-check-restore [target]  exits 1 with the reason unless a restore can succeed: a
-                        healthy stanza with a backup, and a target that is neither
-                        in the future nor older than the oldest backup. pgBackRest
-                        and PostgreSQL find both out only after the services stop.
+check-restore <target> <backup>  exits 1 with the reason unless a restore can succeed: a
+                        healthy stanza with a backup, a target that is neither in the
+                        future nor older than the oldest backup, and a starting
+                        backup of this major version with no damaged page. pgBackRest
+                        and PostgreSQL find these out only after the services stop.
+                        Either argument may be empty; a backup given by its label is
+                        taken as it is.
 archive-id              prints the id of the newest archive, for reading its .history files.
 newest-wal              prints the newest segment the repository holds, if any.
 newest-history <listing>  prints the newest .history in a JSON repo-ls listing; no stdin.
@@ -40,8 +43,24 @@ def parse_target(target: str) -> datetime:
     return moment
 
 
+def starting_backup(
+    stanza: dict[str, Any], target: str | None, label: str
+) -> dict[str, Any] | None:
+    """The backup pgBackRest restores: the one named, or the newest that ended before
+    the target."""
+    moment = parse_target(target).timestamp() if target else None
+    backups: list[dict[str, Any]] = stanza["backup"]
+    for backup in backups[::-1]:
+        if label:
+            if backup["label"] == label:
+                return backup
+        elif moment is None or backup["timestamp"]["stop"] < moment:
+            return backup
+    return None
+
+
 def restore_problem(
-    stanza: dict[str, Any], target: str | None, now: datetime
+    stanza: dict[str, Any], target: str | None, now: datetime, label: str = ""
 ) -> str | None:
     status = stanza["status"]
     if status["code"] != 0:
@@ -49,8 +68,11 @@ def restore_problem(
     backups = stanza["backup"]
     if not backups:
         return "the repository holds no backup"
+    backup = starting_backup(stanza, None, label)
+    if backup is None:
+        return f"the repository holds no backup {label}"
     if not target:
-        return None
+        return None if label else backup_problem(stanza, target)
     try:
         moment = parse_target(target)
     except ValueError:
@@ -59,9 +81,45 @@ def restore_problem(
         return f"target '{target}' is in the future; omit it to restore to the latest point"
     oldest_stop = min(backup["timestamp"]["stop"] for backup in backups)
     oldest = datetime.fromtimestamp(oldest_stop, tz=timezone.utc)
-    if moment < oldest:
+    if moment <= oldest:
         return f"target '{target}' is older than the oldest backup, which ended at {oldest}"
+    if not label:
+        return backup_problem(stanza, target)
+    if backup["timestamp"]["stop"] >= moment.timestamp():
+        return f"backup {label} ended after the target '{target}'"
     return None
+
+
+def backup_problem(stanza: dict[str, Any], target: str | None) -> str | None:
+    """What rules out the backup pgBackRest would pick. A page damaged on the disk is
+    whole in an older clean backup with the WAL after it, so that way loses nothing."""
+    backup = starting_backup(stanza, target, "")
+    if backup is None:
+        return None
+    label = backup["label"]
+    if backup["database"]["id"] != stanza["db"][-1]["id"]:
+        return (
+            f"backup {label} is of the PostgreSQL major version before the upgrade, and "
+            "this one cannot start on it (docs/readme/backups.md, A new major version "
+            "of PostgreSQL)"
+        )
+    if not backup.get("error"):
+        return None
+    older = stanza["backup"][: stanza["backup"].index(backup)]
+    clean = [
+        candidate["label"]
+        for candidate in older
+        if not candidate.get("error") and candidate["database"] == backup["database"]
+    ]
+    way_out = (
+        f"Start from the clean backup before it and replay more WAL with backup={clean[-1]}"
+        if clean
+        else "The repository holds no clean backup before it"
+    )
+    return (
+        f"backup {label} holds damaged pages. {way_out}, or take the damage along with "
+        f"backup={label} (docs/readme/backups.md, Damaged pages)"
+    )
 
 
 def history_times(listing: str) -> dict[int, int]:
@@ -144,9 +202,10 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    if command == "check-restore":
-        target = sys.argv[2] if len(sys.argv) > 2 else None
-        problem = restore_problem(stanza, target, datetime.now(timezone.utc))
+    if command == "check-restore" and len(sys.argv) == 4:
+        problem = restore_problem(
+            stanza, sys.argv[2], datetime.now(timezone.utc), sys.argv[3]
+        )
         if problem:
             print(problem, file=sys.stderr)
             return 1
@@ -160,7 +219,8 @@ def main() -> int:
         print(archives[-1].get("max") or "")
         return 0
     print(
-        "usage: backup_info.py check-restore [target] | archive-id | newest-wal"
+        "usage: backup_info.py check-restore <target> <backup>"
+        " | archive-id | newest-wal"
         " | newest-history <listing> | check-fork <target> <listing>",
         file=sys.stderr,
     )

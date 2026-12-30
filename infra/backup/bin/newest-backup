@@ -1,0 +1,18 @@
+#!/usr/bin/perl
+# Prints "<label> ok" or "<label> damaged" for the newest backup of the running
+# cluster, nothing when it has none. pgBackRest exits 0 over a page whose checksum is
+# wrong and tells only here. Perl because the image has no other JSON parser.
+use strict;
+use warnings;
+use JSON::PP qw(decode_json);
+
+open(my $pipe, '-|', qw(pgbackrest --stanza=main --output=json
+    --log-level-console=off --log-level-stderr=warn info)) or die "pgbackrest: $!\n";
+my $info = do { local $/; <$pipe> };
+close($pipe) or die "newest-backup: pgbackrest info failed\n";
+
+my $stanza = decode_json($info)->[0];
+# After a stanza-upgrade the backups of the previous major version stay in the list.
+my $cluster = $stanza->{db}[-1]{id};
+my @backups = grep { $_->{database}{id} == $cluster } @{ $stanza->{backup} };
+print $backups[-1]{label}, $backups[-1]{error} ? " damaged\n" : " ok\n" if @backups;

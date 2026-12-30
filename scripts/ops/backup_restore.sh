@@ -15,6 +15,8 @@
 #                          before it and older data replaces newer
 #   RESTORE_TIMELINE=N     follow timeline N instead of the newest, which skips the
 #                          refusal of a target past a fork
+#   RESTORE_BACKUP=LABEL   start from this backup instead of the newest before the
+#                          target, which skips the refusal of one with damaged pages
 #   RESTORE_STOP_SERVICES  what writes to the database (the smoke has none of them)
 set -euo pipefail
 
@@ -26,6 +28,7 @@ fi
 COMPOSE=("$@")
 TARGET="${RESTORE_TARGET:-}"
 TIMELINE="${RESTORE_TIMELINE:-}"
+BACKUP="${RESTORE_BACKUP:-}"
 read -r -a STOP_SERVICES <<< "${RESTORE_STOP_SERVICES-app worker scheduler}"
 SCRIPTS="$(cd "$(dirname "$0")" && pwd)"
 PGBACKREST_DIR=/var/lib/postgresql/pgbackrest
@@ -53,7 +56,7 @@ if ! info="$("${RUN[@]}" pgbackrest --stanza=main --output=json info)"; then
   echo "[restore] cannot read the repository: $info" >&2
   exit 1
 fi
-python3 "$SCRIPTS/backup_info.py" check-restore ${TARGET:+"$TARGET"} <<< "$info"
+python3 "$SCRIPTS/backup_info.py" check-restore "$TARGET" "$BACKUP" <<< "$info"
 if [ -n "$TARGET" ] && [ -z "$TIMELINE" ]; then
   "$SCRIPTS/backup_check_fork.sh" "$TARGET" "$info" "${RUN[@]}" pgbackrest
 fi
@@ -74,6 +77,10 @@ if [ -n "$TARGET" ]; then
 fi
 if [ -n "$TIMELINE" ]; then
   set -- "$@" "--target-timeline=$TIMELINE"
+fi
+if [ -n "$BACKUP" ]; then
+  # Without the second option pgBackRest refuses a damaged page.
+  set -- "$@" "--set=$BACKUP" --no-checksum-page-error
 fi
 "${RUN[@]}" pgbackrest "$@" restore
 "${RUN[@]}" touch "$PGBACKREST_DIR/state/stanza-ready"

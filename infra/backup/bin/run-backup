@@ -53,9 +53,20 @@ while true; do
     status=0
     pgbackrest --stanza=main --type="$1" backup || status=$?
     if [ "$status" -eq 0 ]; then
-        rm -f "$STATE_DIR/gap-open"
-        heartbeat ""
-        exit 0
+        newest="$("$(dirname "$0")/newest-backup")" || newest=""
+        case "$newest" in
+            *" ok")
+                rm -f "$STATE_DIR/gap-open"
+                heartbeat ""
+                exit 0
+                ;;
+            *" damaged")
+                echo "run-backup: backup ${newest% *} holds damaged pages, named in the WARN lines above: the database itself is damaged (docs/readme/backups.md, Damaged pages)" >&2
+                ;;
+            *) echo "run-backup: cannot tell whether the new backup is good" >&2 ;;
+        esac
+        # Another attempt would copy the same pages.
+        break
     fi
     # Only at the first attempt: the backup holding the lock reports its own result and,
     # when it succeeds, clears gap-open itself. On a retry the holder may be a gap backup
