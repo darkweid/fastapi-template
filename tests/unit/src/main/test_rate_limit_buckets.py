@@ -1,4 +1,6 @@
-from fastapi import routing
+from collections.abc import Iterator
+
+from fastapi import FastAPI, routing
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 
@@ -17,23 +19,54 @@ def _rate_limiters(dependant: Dependant) -> list[RateLimiter]:
     return found
 
 
-def _limited_routes(app) -> dict[str, list[RateLimiter]]:
+def _routes(app: FastAPI) -> Iterator[tuple[str, APIRoute]]:
     # `app.routes` nests included routers behind `_IncludedRouter` wrappers, so a
     # mounted path is only visible through the effective route contexts. See the
     # note in tests/unit/src/user/auth/test_token_transport.py: this traversal
     # helper is a FastAPI internal, and an ImportError after an upgrade means the
     # helper needs replacing, not the assertion.
-    limited = {}
     for route_context in routing.iter_route_contexts(app.routes):
-        if (
-            not isinstance(route_context.original_route, APIRoute)
-            or route_context.path is None
-        ):
-            continue
-        limiters = _rate_limiters(route_context.original_route.dependant)
-        if limiters:
-            limited.setdefault(route_context.path, []).extend(limiters)
+        route = route_context.original_route
+        if isinstance(route, APIRoute) and route_context.path is not None:
+            yield route_context.path, route
+
+
+def _limited_routes(app: FastAPI) -> dict[str, list[RateLimiter]]:
+    limited: dict[str, list[RateLimiter]] = {}
+    for path, route in _routes(app):
+        if limiters := _rate_limiters(route.dependant):
+            limited.setdefault(path, []).extend(limiters)
     return limited
+
+
+def test_every_route_that_takes_a_credential_or_sends_mail_is_limited(
+    app: FastAPI,
+) -> None:
+    """A limiter is one line in a decorator, and nothing else fails without it. A
+    route added under the auth prefix is held to the same without being listed."""
+    must_be_limited = {
+        ("GET", "/docs"),
+        ("GET", "/openapi.json"),
+        ("GET", "/redoc"),
+        ("PATCH", "/v1/users/me/password"),
+        ("POST", "/v1/users/auth/login"),
+        ("POST", "/v1/users/auth/login/refresh"),
+        ("POST", "/v1/users/auth/logout"),
+        ("POST", "/v1/users/auth/password/reset"),
+        ("POST", "/v1/users/auth/register"),
+        ("POST", "/v1/users/auth/verification-email"),
+        ("POST", "/v1/users/auth/verify"),
+        ("PUT", "/v1/users/auth/password/reset/confirm"),
+    }
+    limited = set()
+    for path, route in _routes(app):
+        endpoints = {(method, path) for method in route.methods}
+        if path.startswith("/v1/users/auth/"):
+            must_be_limited |= endpoints
+        if _rate_limiters(route.dependant):
+            limited |= endpoints
+
+    assert must_be_limited - limited == set()
 
 
 def test_the_refresh_bound_identifier_is_only_used_where_the_cookie_reaches(
