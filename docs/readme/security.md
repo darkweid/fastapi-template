@@ -141,9 +141,9 @@ another realm's session invalidation.
 `src/user/auth/permissions/`
 
 Three-tier model:
-- `Permission` enum — granular permissions (view, create, edit, delete per resource).
+- `Permission` enum — one member per action a route or a policy checks.
 - `UserRole` enum — `ADMIN`, `EDITOR`, `VIEWER`.
-- `ROLE_PERMISSIONS` matrix — maps each role to its allowed permissions.
+- `ROLE_PERMISSIONS` matrix — maps each role to its allowed permissions. `VIEWER`, the role of a new account, holds none: anyone may register.
 - `require_permission()` — FastAPI dependency that checks RBAC only; account admission (active + verified) is enforced by `get_current_user`.
 
 **Why it matters:** Endpoint-level auth checks (`Depends(current_user)`) only verify identity. Permission checks verify authorization, preventing horizontal and vertical privilege escalation.
