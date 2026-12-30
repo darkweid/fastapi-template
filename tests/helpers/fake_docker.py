@@ -295,6 +295,8 @@ def execute(args: list[str]) -> None:
         state["backup"].append("marker")
     elif service == "postgres" and line.endswith("pgbackrest --stanza=main check"):
         state["backup"].append("check")
+    elif service == "postgres" and line.endswith("wait-archiver"):
+        state["backup"].append("archiver")
     else:
         raise NotImplementedError
 

@@ -225,6 +225,7 @@ def test_the_app_takes_its_worker_count_from_the_environment() -> None:
 
 BACKUP_STANZA_CREATE = "pgbackrest --stanza=main stanza-create"
 BACKUP_CHECK = "pgbackrest --stanza=main check"
+WAIT_ARCHIVER = "wait-archiver"
 
 
 def test_the_backup_steps_are_bounded() -> None:
@@ -235,11 +236,20 @@ def test_the_backup_steps_are_bounded() -> None:
     for step, outer, inner in (
         (BACKUP_STANZA_CREATE, 300, 280),
         (BACKUP_CHECK, 350, 330),
+        (WAIT_ARCHIVER, 350, 330),
     ):
         (line,) = (line for line in lines if step in line and "exec" in line)
         command = line.strip().replace("if ! ", "")
         assert command.startswith(f"timeout {outer} ")
-        assert f"postgres postgres timeout {inner} pgbackrest" in command
+        assert f"postgres postgres timeout {inner} {step}" in command
+
+
+def test_the_deploy_lets_the_archiver_wait_end_by_itself() -> None:
+    """Killed first, it would not say which segment is stuck and what to do."""
+    wait = (PROJECT_ROOT / "infra/backup/bin/wait-archiver").read_text(encoding="utf-8")
+    [limit] = re.findall(r"ARCHIVER_WAIT_SECONDS:-(\d+)", wait)
+    [inner] = re.findall(r"timeout (\d+) wait-archiver", _script())
+    assert int(inner) > int(limit)
 
 
 def test_the_deploy_check_outlasts_the_archive_timeout() -> None:

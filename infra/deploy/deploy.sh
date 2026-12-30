@@ -656,6 +656,13 @@ if [ "$BACKUP_ENABLED" = "true" ]; then
     fi
     exit 1
   fi
+  # check passes on a segment name the repository holds from another history while every
+  # push fails. A failure stops the deploy here, with the app still serving: a migration
+  # could not be undone from a backup.
+  if ! timeout 350 "${COMPOSE[@]}" exec -T -u postgres postgres timeout 330 wait-archiver; then
+    echo "[deploy] PostgreSQL does not archive its WAL (see above): no migration was applied and the app was not touched"
+    exit 1
+  fi
   "${COMPOSE[@]}" up -d --no-deps backup
 else
   # Removes a sidecar left by an earlier enabled deploy; a no-op otherwise.

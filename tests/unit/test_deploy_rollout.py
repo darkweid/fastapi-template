@@ -571,6 +571,7 @@ def test_backups_are_checked_before_the_migrations(box: DeployBox) -> None:
         "stanza",
         "marker",
         "check",
+        "archiver",
         "sidecar",
         "migrations",
     ]
@@ -585,7 +586,7 @@ OF_ANOTHER_CLUSTER = 28
 LOCK_HELD = 50
 
 
-@pytest.mark.parametrize("step", [STANZA_CREATE, CHECK])
+@pytest.mark.parametrize("step", [STANZA_CREATE, CHECK, "wait-archiver"])
 def test_a_failed_backup_step_migrates_nothing(running: DeployBox, step: str) -> None:
     running.switch_backups_on()
     running.plan("fail", step)

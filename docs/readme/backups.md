@@ -118,8 +118,9 @@ The passphrase is the one thing the bucket cannot give back. Keep a copy outside
    WAL the box holds while the bucket is unreachable: a whole number with a unit (`MiB`,
    `GiB`, `TiB`), at least `16MiB`. `check_env.py` refuses any other spelling, because
    pgBackRest would reject it at every archive call and nothing would bound the queue.
-8. Deploy. `deploy.sh` runs `stanza-create` and `pgbackrest check`, then starts the sidecar,
-   and refuses to continue when either fails. Take the first full backup right away:
+8. Deploy. `deploy.sh` runs `stanza-create` and `pgbackrest check`, asks PostgreSQL whether
+   archiving works, then starts the sidecar. When one of them fails it stops before the migrations,
+   with the app still serving. Take the first full backup right away:
    `make backup-now type=full`. Until there is one the archive heartbeat is red. Then check that the lock really
    lands on what pgBackRest writes; this must print `COMPLIANCE` and a date about 9 days ahead:
 
@@ -360,18 +361,18 @@ the container would restart in a loop. The command fails, prints the log tail an
 command that stops the server; run it (or `make down`) and repeat with an earlier target.
 `make backup-info` shows the WAL range.
 
-Without `target`, two checks guard against a restore that stops short:
-
-- An open gap marker refuses before anything stops: latest would end before the hole and older
-  data would replace newer. Close it with `make backup-now type=diff` and start from that backup:
-  drop an older `backup=<label>`, which would still stop at the hole.
-- After recovery, replay must reach the newest segment the repository holds. If it ended before,
 Without `target` the same failure means that the backup it started from misses its WAL. A backup
 taken while the archive heartbeat was red with `has not been able to archive` is one: the repository
 holds WAL of another history under its segment names. Start from an older one, which
 `make backup-info` lists: `make backup-restore backup=<label> CONFIRM=1`. What was written after
 archiving stopped never reached the repository, so no restore brings it back.
 
+Without `target`, two checks guard against a restore that stops short:
+
+- An open gap marker refuses before anything stops: latest would end before the hole and older
+  data would replace newer. Close it with `make backup-now type=diff` and start from that backup:
+  drop an older `backup=<label>`, which would still stop at the hole.
+- After recovery, replay must reach the newest segment the repository holds. If it ended before,
   the command fails with `a hole in the WAL`, and the server stays up on the data before the hole.
   A segment under a delete marker can come back (*A stolen bucket key*): then restore with
   the `timeline=N` the message names, because a plain rerun follows the branch this run created
@@ -450,8 +451,9 @@ While the server that opened the lost timeline still runs, nothing needs to be r
 `pgbackrest check` and a backup do not see this one: they look for a segment by its name and find the
 old one. So the archive check and every backup also ask PostgreSQL whether archiving works. While it
 fails they ask again for up to 5 minutes, which covers the end of an outage, then fail and name no
-restore command. Start no restore from such a backup: it may need WAL of the other history. It leaves
-the gap marker, so once archiving works again the hourly check takes another backup.
+restore command. A deploy asks too, and stops before its migrations. Start no restore from such a
+backup: it may need WAL of the other history. It leaves the gap marker, so once archiving works again
+the hourly check takes another backup.
 
 ## Restore after a bad migration
 
