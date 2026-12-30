@@ -16,7 +16,6 @@ CACHE_STATUS_HEADER = "X-Cache-Status"
 CACHE_CONTROL_HEADER = "Cache-Control"
 ETAG_HEADER = "ETag"
 IF_NONE_MATCH_HEADER = "If-None-Match"
-VARY_HEADER = "Vary"
 
 _serializer = JsonSerializer()
 
@@ -189,18 +188,20 @@ def cached_route(
             # A proxy, or a browser that switched accounts, must not replay this body
             # to another credential.
             response.headers.add_vary_header("Authorization")
-            headers = {
-                CACHE_CONTROL_HEADER: f"{scope.value}, {freshness}",
-                ETAG_HEADER: etag,
-                CACHE_STATUS_HEADER: "HIT" if found.is_hit else "MISS",
-                VARY_HEADER: response.headers[VARY_HEADER],
-            }
-            response.headers.update(headers)
+            response.headers.update(
+                {
+                    CACHE_CONTROL_HEADER: f"{scope.value}, {freshness}",
+                    ETAG_HEADER: etag,
+                    CACHE_STATUS_HEADER: "HIT" if found.is_hit else "MISS",
+                }
+            )
 
             if _matches_if_none_match(request.headers.get(IF_NONE_MATCH_HEADER), etag):
-                return Response(
-                    status_code=status.HTTP_304_NOT_MODIFIED, headers=headers
-                )
+                # FastAPI adds the headers of `response`, a dependency's Set-Cookie
+                # among them, only to a body it serializes itself.
+                not_modified = Response(status_code=status.HTTP_304_NOT_MODIFIED)
+                not_modified.headers.raw.extend(response.headers.raw)
+                return not_modified
 
             return value
 

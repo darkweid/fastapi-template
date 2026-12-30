@@ -211,6 +211,35 @@ async def test_etag_is_stable_across_hits_and_304_matches_last_200() -> None:
     assert third.headers["X-Cache-Status"] == second.headers["X-Cache-Status"] == "HIT"
 
 
+async def test_a_304_keeps_what_a_dependency_wrote_onto_the_response() -> None:
+    """FastAPI adds those headers to a body it serializes, never to a response the
+    endpoint returns itself."""
+
+    async def refresh_cookies(response: Response) -> None:
+        response.set_cookie("first", "1")
+        response.set_cookie("second", "2")
+
+    app = FastAPI(dependencies=[Depends(refresh_cookies)])
+
+    @app.get("/users/{user_id}", response_model=Summary)
+    @cached_route(key_builder=route_key, ttl=60, scope=CacheScope.PUBLIC)
+    async def read_user(user_id: str, request: Request, response: Response) -> Summary:
+        return Summary(name=user_id)
+
+    async with await _client(app) as client:
+        full = await client.get("/users/1")
+        unchanged = await client.get(
+            "/users/1", headers={"If-None-Match": full.headers["ETag"]}
+        )
+
+    assert unchanged.status_code == 304
+    assert len(full.headers.get_list("Set-Cookie")) == 2
+    assert unchanged.headers.get_list("Set-Cookie") == full.headers.get_list(
+        "Set-Cookie"
+    )
+    assert unchanged.headers.get_list("ETag") == [full.headers["ETag"]]
+
+
 @pytest.mark.parametrize("scope", list(CacheScope))
 async def test_a_browser_revalidates_every_time_and_varies_on_authorization(
     scope: CacheScope,
