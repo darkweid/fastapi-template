@@ -1,7 +1,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -9,6 +9,7 @@ from botocore.awsrequest import AWSPreparedRequest
 from botocore.retries.standard import ExponentialBackoff
 import pytest
 
+from src.core.errors.exceptions import InfrastructureException
 from src.core.storage.s3.adapter import S3Adapter
 
 CUSTOM_ENDPOINT = "https://s3.example.com"
@@ -122,3 +123,22 @@ async def test_the_attempts_setting_counts_the_first_request(
             await s3.head_object("a")
 
     assert calls == ["HEAD", "HEAD"]
+
+
+async def test_an_upload_link_signs_the_length_and_the_type() -> None:
+    async with s3_adapter() as s3:
+        link = await s3.generate_presigned_put_url(
+            "a.png", content_type="image/png", content_length=5
+        )
+
+    signed = parse_qs(urlsplit(link).query)["X-Amz-SignedHeaders"]
+    assert signed == ["content-length;content-type;host"]
+
+
+async def test_no_upload_link_is_given_when_the_length_stays_unsigned() -> None:
+    """Signature v2 drops the length without an error."""
+    async with s3_adapter(signature_version="s3") as s3:
+        with pytest.raises(InfrastructureException):
+            await s3.generate_presigned_put_url(
+                "content-length", content_type="image/png", content_length=5
+            )

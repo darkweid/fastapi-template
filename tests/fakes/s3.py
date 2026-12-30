@@ -13,7 +13,10 @@ from src.core.storage.s3.adapter import MAX_LIST_PAGE_SIZE
 from src.core.storage.s3.interface import (
     DEFAULT_MULTIPART_PART_SIZE_BYTES,
     StoredObject,
+    validate_presign,
 )
+
+DEFAULT_PRESIGN_SECONDS = 60
 
 
 class InMemoryS3Client:
@@ -135,19 +138,22 @@ class InMemoryS3Client:
         download_name: str | None = None,
     ) -> str:
         name = bucket or self._default_bucket
-        ttl = expires_in or 0
+        ttl = DEFAULT_PRESIGN_SECONDS if expires_in is None else expires_in
+        validate_presign(key, ttl)
         return f"https://s3.local/{name}/{key}?op=get&expires_in={ttl}"
 
     async def generate_presigned_put_url(
         self,
         key: str,
         *,
+        content_type: str,
+        content_length: int,
         expires_in: int | None = None,
         bucket: str | None = None,
-        content_type: str | None = None,
     ) -> str:
         name = bucket or self._default_bucket
-        ttl = expires_in or 0
+        ttl = DEFAULT_PRESIGN_SECONDS if expires_in is None else expires_in
+        validate_presign(key, ttl, content_length)
         return f"https://s3.local/{name}/{key}?op=put&expires_in={ttl}"
 
     async def object_exists(self, key: str, *, bucket: str | None = None) -> bool:

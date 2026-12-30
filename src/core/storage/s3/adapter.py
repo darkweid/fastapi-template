@@ -22,6 +22,7 @@ from src.core.storage.s3.interface import (
     DEFAULT_MULTIPART_PART_SIZE_BYTES,
     S3ClientProtocol,
     StoredObject,
+    validate_presign,
 )
 
 MIN_MULTIPART_PART_SIZE_BYTES = 5 * 1024 * 1024
@@ -518,7 +519,6 @@ class S3Adapter(S3ClientProtocol):
             bucket=bucket,
             expires_in=expires_in,
             method="get_object",
-            content_type=None,
             extra_params=extra_params,
         )
 
@@ -526,17 +526,31 @@ class S3Adapter(S3ClientProtocol):
         self,
         key: str,
         *,
+        content_type: str,
+        content_length: int,
         expires_in: int | None = None,
         bucket: str | None = None,
-        content_type: str | None = None,
     ) -> str:
-        return await self._generate_presigned_url(
+        """Signed PUT link for one body of exactly this type and length in bytes.
+
+        S3 refuses any other `Content-Type` or `Content-Length`, so checking the
+        two values before signing limits what the client can store.
+        """
+        url = await self._generate_presigned_url(
             key=key,
             bucket=bucket,
             expires_in=expires_in,
             method="put_object",
-            content_type=content_type,
+            content_length=content_length,
+            extra_params={
+                "ContentType": content_type,
+                "ContentLength": content_length,
+            },
         )
+        # Signature v2 leaves the length out without an error.
+        if "SignedHeaders=content-length" not in url:
+            raise InfrastructureException("The S3 signature does not cover the length.")
+        return url
 
     async def _generate_presigned_url(
         self,
@@ -545,20 +559,15 @@ class S3Adapter(S3ClientProtocol):
         bucket: str | None,
         expires_in: int | None,
         method: str,
-        content_type: str | None,
-        extra_params: dict[str, str] | None = None,
+        extra_params: dict[str, Any] | None = None,
+        content_length: int = 0,
     ) -> str:
         client = self._ensure_client()
-        if "://" in key or key.startswith("http"):
-            raise InstanceProcessingException(
-                "S3 object key must not be a URL or contain a scheme."
-            )
-        params = {"Bucket": self._get_bucket(bucket), "Key": key}
-        if content_type:
-            params["ContentType"] = content_type
+        ttl = self._default_presign_ttl if expires_in is None else expires_in
+        validate_presign(key, ttl, content_length)
+        params: dict[str, Any] = {"Bucket": self._get_bucket(bucket), "Key": key}
         if extra_params:
             params.update(extra_params)
-        ttl = expires_in or self._default_presign_ttl
 
         url_or_coro = client.generate_presigned_url(
             ClientMethod=method,

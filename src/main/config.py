@@ -31,7 +31,8 @@ class S3Config(BaseSettings):
     S3_ACCESS_KEY_ID: str | None = None
     S3_SECRET_ACCESS_KEY: str | None = None
     S3_REGION_NAME: str | None = None
-    S3_PRE_SIGNED_URL_SECONDS: int = Field(300, gt=0)
+    # At most 7 days, the longest lifetime S3 signs.
+    S3_PRE_SIGNED_URL_SECONDS: int = Field(300, gt=0, le=604800)
     S3_ENDPOINT_URL: str | None = None
     S3_ADDRESSING_STYLE: str | None = None
     S3_SIGNATURE_VERSION: str = "s3v4"

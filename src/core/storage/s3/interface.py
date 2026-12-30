@@ -5,8 +5,12 @@ from typing import Protocol
 
 from starlette.datastructures import UploadFile
 
+from src.core.errors.exceptions import InstanceProcessingException
+
 # Held in memory one at a time, per upload in flight.
 DEFAULT_MULTIPART_PART_SIZE_BYTES = 8 * 1024 * 1024
+# Signature v4 allows no longer lifetime.
+MAX_PRESIGN_SECONDS = 7 * 24 * 60 * 60
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,6 +22,17 @@ class StoredObject:
     size: int
     etag: str
     last_modified: datetime
+
+
+def validate_presign(key: str, expires_in: int, content_length: int = 0) -> None:
+    """The checks every `S3ClientProtocol` runs before signing a link, so a test
+    fake refuses what the real adapter refuses."""
+    if "://" in key:
+        raise InstanceProcessingException("S3 object key must not be a URL.")
+    if not 1 <= expires_in <= MAX_PRESIGN_SECONDS:
+        raise ValueError(f"expires_in must be within 1..{MAX_PRESIGN_SECONDS}.")
+    if content_length < 0:
+        raise ValueError("content_length cannot be negative.")
 
 
 class S3ClientProtocol(Protocol):
@@ -74,9 +89,10 @@ class S3ClientProtocol(Protocol):
         self,
         key: str,
         *,
+        content_type: str,
+        content_length: int,
         expires_in: int | None = None,
         bucket: str | None = None,
-        content_type: str | None = None,
     ) -> str: ...
     async def object_exists(self, key: str, *, bucket: str | None = None) -> bool: ...
     async def close(self) -> None: ...

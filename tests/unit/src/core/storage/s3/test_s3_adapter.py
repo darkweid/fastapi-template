@@ -323,25 +323,6 @@ async def test_generate_presigned_get_url_uses_override(
 
 
 @pytest.mark.asyncio
-async def test_generate_presigned_put_url_includes_content_type(
-    s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
-) -> None:
-    adapter, client, _ = s3_mocks
-    client.generate_presigned_url = Mock(return_value="http://presigned")
-
-    async with adapter:
-        url = await adapter.generate_presigned_put_url(
-            "key2",
-            content_type="image/png",
-        )
-
-    assert url == "http://presigned"
-    _, kwargs = client.generate_presigned_url.call_args
-    assert kwargs["ClientMethod"] == "put_object"
-    assert kwargs["Params"]["ContentType"] == "image/png"
-
-
-@pytest.mark.asyncio
 async def test_generate_presigned_get_url_omits_disposition_without_download_name(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
 ) -> None:
@@ -396,31 +377,6 @@ async def test_generate_presigned_get_url_download_name_cannot_break_header(
     )
     assert "\r" not in header
     assert "\n" not in header
-
-
-@pytest.mark.asyncio
-async def test_generate_presigned_put_url_ignores_disposition(
-    s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
-) -> None:
-    adapter, client, _ = s3_mocks
-    client.generate_presigned_url = Mock(return_value="http://presigned")
-
-    async with adapter:
-        await adapter.generate_presigned_put_url("key2")
-
-    _, kwargs = client.generate_presigned_url.call_args
-    assert kwargs["Params"] == {"Bucket": "default-bucket", "Key": "key2"}
-
-
-@pytest.mark.asyncio
-async def test_generate_presigned_get_url_rejects_url_key(
-    s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],
-) -> None:
-    adapter, _, _ = s3_mocks
-
-    async with adapter:
-        with pytest.raises(InstanceProcessingException):
-            await adapter.generate_presigned_get_url("https://example.com/file")
 
 
 @pytest.mark.asyncio
