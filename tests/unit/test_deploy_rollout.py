@@ -8,7 +8,7 @@ import re
 
 import pytest
 
-from tests.helpers.deploy_box import PROJECT_ROOT, DeployBox
+from tests.helpers.deploy_box import PROJECT_ROOT, REGISTRY, DeployBox
 
 DEPLOY_SCRIPT = (PROJECT_ROOT / "infra/deploy/deploy.sh").read_text(encoding="utf-8")
 LAST_GOOD = re.findall(r"^LOCAL_IMAGE=(.+)$", DEPLOY_SCRIPT, re.M)[0] + ":last-good"
@@ -254,6 +254,20 @@ def test_a_retired_version_does_not_come_back_after_an_interruption(
     assert running.state["violations"] == []
 
 
+def test_a_one_off_container_is_left_alone(running: DeployBox) -> None:
+    """`compose run app ...` belongs to the service, so compose lists it: a script
+    someone runs by hand was stopped as a leftover of an interrupted deploy."""
+    [app] = [c for c in running.state["containers"] if c["service"] == "app"]
+    one_off = {**app, "id": "manual", "name": "shop-app-run-1", "one_off": True}
+    running.set(containers=[*running.state["containers"], one_off])
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 0, result.stdout
+    assert "manual" in running.ids("app")
+    assert running.versions() == _all_on("v2")
+
+
 @pytest.mark.parametrize(
     ("profile", "refusal"),
     [
@@ -290,6 +304,30 @@ def test_every_compose_call_sizes_the_box_by_its_profile(running: DeployBox) -> 
     assert running.position("build --pull postgres") < running.position(
         "up -d --wait postgres redis"
     )
+
+
+def test_a_success_prunes_old_versions_of_this_application_only(
+    running: DeployBox,
+) -> None:
+    """The box may serve other projects, whose images are theirs to keep."""
+    old = f"{REGISTRY}:sha-v0"
+    foreign = "ghcr.io/acme/other:sha-v0"
+    tags = {**running.state["tags"], old: "v0", foreign: "other"}
+    running.set(tags=tags, old=[old, foreign, f"{REGISTRY}:sha-v2"])
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 0, result.stdout
+    left = running.state["tags"]
+    assert old not in left
+    assert {foreign, f"{REGISTRY}:sha-v2", LAST_GOOD} <= left.keys()
+    assert running.state["violations"] == []
+
+
+def test_a_failed_prune_does_not_fail_a_deploy_that_worked(running: DeployBox) -> None:
+    running.plan("fail", "image prune")
+
+    assert running.deploy("v2").returncode == 0
 
 
 def test_a_failed_deploy_says_what_runs_and_where_the_database_is(

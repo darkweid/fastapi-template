@@ -137,9 +137,16 @@ container_names() {
   done
 }
 
-# The containers of a service.
+# The containers of a service. `ps -a` also lists the one-off ones an operator started
+# with `compose run`, which are not part of the stack.
 service_ids() {
-  "${COMPOSE[@]}" ps -a -q "$1"
+  local ids id
+  ids="$("${COMPOSE[@]}" ps -a -q "$1")" || return 1
+  for id in $ids; do
+    if [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.oneoff"}}' "$id")" = "False" ]; then
+      echo "$id"
+    fi
+  done
 }
 
 # The app containers that are running and passing their own healthcheck - the
@@ -377,6 +384,23 @@ report_state() {
   fi
 }
 
+# Every BUILD=0 deploy leaves a tagged sha- image behind, so the disk grows until a
+# pull fails. Only this application's images: the box may hold those of others.
+prune_images() {
+  local ref project
+  for ref in $(docker image ls --filter "reference=${APP_IMAGE%:*}" --filter "until=168h" --format '{{.Repository}}:{{.Tag}}'); do
+    case "$ref" in
+      "$APP_IMAGE" | "$LAST_GOOD_IMAGE" | *:"<none>") ;;
+      # Refused while a container still uses it.
+      *) docker image rm "$ref" || true ;;
+    esac
+  done
+  # What a rebuild on the box left without a tag.
+  project="$(sed -n 's/^name: //p' infra/docker-compose.yml)"
+  docker image prune -f --filter "until=168h" --filter "label=com.docker.compose.project=${project}" || return 1
+  docker builder prune -f --filter "until=168h"
+}
+
 test -f .env || {
   echo "[deploy] .env is missing on the box - copy .env.example and fill it in"
   exit 1
@@ -517,12 +541,9 @@ if ! "${COMPOSE[@]}" up -d --no-deps --wait worker scheduler; then
 fi
 docker tag "$APP_IMAGE" "$LAST_GOOD_IMAGE"
 
-# Every BUILD=0 deploy leaves a tagged sha- image behind, and plain
-# `image prune` only touches dangling ones, so the disk grows until a pull
-# fails. A week keeps enough recent tags to roll back to.
-echo "[deploy] pruning images and build cache unused for a week"
-docker image prune -af --filter "until=168h"
-docker builder prune -f --filter "until=168h"
+echo "[deploy] pruning this application's images and build cache unused for a week"
+# The deploy has worked by now: a failure here is no more than a warning.
+prune_images || echo "[deploy] WARNING: pruning failed; old images stay on the disk"
 
 echo "[deploy] done"
 "${COMPOSE[@]}" ps

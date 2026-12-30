@@ -310,7 +310,8 @@ def image(args: list[str]) -> None:
         for tag in args:
             del state["tags"][tag]
     elif command == "prune":
-        pass
+        if not any(a.startswith("label=com.docker.compose.project=") for a in args):
+            violation("pruned the images of other projects")
     else:
         raise NotImplementedError
 
