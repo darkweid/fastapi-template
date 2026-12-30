@@ -94,11 +94,11 @@ docker volume rm template-postgres-data template-redis-data template-nginx-upstr
 When it creates `.env`, the command lists the values the deploy gate
 (`scripts/ops/check_env.py`) would still refuse in it: the `-not-real`
 placeholders it cannot generate (`EMAIL_PASSWORD`, `SENTRY_DSN`, the `S3_*` keys once
-`S3_ENABLED` is on), a `PUBLIC_BASE_URL` pointing at localhost and an empty
-`RESOURCE_PROFILE`. A `.env` that
-already existed is left alone and not listed; the command prints the
-`PROJECT_NAME` and `TRUST_PROXY_HOSTS` lines it needs instead. Then it lists
-what is left by hand:
+`S3_ENABLED` is on), the example `EMAIL_USER` and `EMAIL_FROM_NAME`, a
+`PUBLIC_BASE_URL` or a CORS origin pointing at localhost and an empty
+`RESOURCE_PROFILE`. A `.env` that already existed is left alone and not listed;
+the command prints the `PROJECT_NAME` and `TRUST_PROXY_HOSTS` lines it needs
+instead. Then it lists what is left by hand:
 
 - If a stack of this checkout ever ran: the cleanup above.
 - README badges and links point at `darkweid/fastapi-template` — swap the
