@@ -15,6 +15,7 @@ from scripts.ops.backup_info import (
     history_times,
     parse_target,
     restore_problem,
+    restore_size,
 )
 from scripts.ops.check_env import TRUTHY_VALUES
 
@@ -1052,6 +1053,14 @@ def test_a_backup_of_the_previous_major_is_not_restored() -> None:
     assert restore_problem(stanza, None, now, "backup-1") is None
 
 
+def test_the_size_is_that_of_the_backup_restored() -> None:
+    [stanza] = json.loads(_repository(False, False))
+    stanza["backup"][0]["info"]["size"] = 7
+    assert restore_size(stanza, None, "") == 1024**3
+    assert restore_size(stanza, _day(1.5), "") == 7
+    assert restore_size(stanza, None, "backup-1") == 7
+
+
 def test_a_restore_refuses_an_open_gap(tmp_path: Path) -> None:
     """Latest would stop before the hole and older data would replace newer."""
     restore = _restore(tmp_path, fail_on="never-matches")
@@ -1299,6 +1308,7 @@ case "$1 $2" in
       *repo-ls*) echo '{"00000002.history":{"time":4102444800}}' ;;
       *repo-get*) printf '1\\t0/1\\tbefore 2026-10-30 12:00:00+00\\n' ;;
       *--output=json*) echo "$DRILL_INFO" ;;
+      *" df "*) printf 'Filesystem 1024-blocks Used Available\\nx 1 1 %s\\n' "$FREE_KIB" ;;
     esac
     ;;
 esac
@@ -1318,6 +1328,7 @@ def _drill(
     live: str = "",
     gap_open: int = 1,
     info: str = DRILL_INFO,
+    free_gib: int = 100,
 ) -> subprocess.CompletedProcess:
     """The real outer script, with docker answering for the sidecar and the drill."""
     stub = tmp_path / "docker"
@@ -1344,6 +1355,7 @@ def _drill(
             "DRILL_STATUS": str(drill_status),
             "GAP_OPEN": str(gap_open),
             "DRILL_INFO": info,
+            "FREE_KIB": str(free_gib * 1024**2),
         },
         capture_output=True,
         text=True,
@@ -1477,6 +1489,17 @@ def test_a_drill_on_a_named_timeline_skips_the_fork_check(tmp_path: Path) -> Non
 
 def _drill_container(tmp_path: Path) -> list[str]:
     return [call for call in _lines(tmp_path / "drill.runs") if "--name" in call]
+
+
+# 1 GiB of data, a quarter more and 4 GiB.
+@pytest.mark.parametrize("free_gib, runs", [(5, False), (6, True)])
+def test_the_drill_leaves_the_live_server_its_disk(
+    tmp_path: Path, free_gib: int, runs: bool
+) -> None:
+    result = _drill(tmp_path, free_gib=free_gib)
+    assert (result.returncode == 0) is runs
+    assert ("not enough free disk" in result.stderr) is not runs
+    assert bool(_drill_container(tmp_path)) is runs
 
 
 def test_the_drill_refuses_a_damaged_backup(tmp_path: Path) -> None:

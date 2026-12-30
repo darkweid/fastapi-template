@@ -8,6 +8,7 @@ check-restore <target> <backup>  exits 1 with the reason unless a restore can su
                         and PostgreSQL find these out only after the services stop.
                         Either argument may be empty; a backup given by its label is
                         taken as it is.
+restore-size <target> <backup>  prints the bytes the data of that backup takes.
 archive-id              prints the id of the newest archive, for reading its .history files.
 newest-wal              prints the newest segment the repository holds, if any.
 newest-history <listing>  prints the newest .history in a JSON repo-ls listing; no stdin.
@@ -57,6 +58,11 @@ def starting_backup(
         elif moment is None or backup["timestamp"]["stop"] < moment:
             return backup
     return None
+
+
+def restore_size(stanza: dict[str, Any], target: str | None, label: str) -> int:
+    backup = starting_backup(stanza, target, label)
+    return int(backup["info"]["size"]) if backup else 0
 
 
 def restore_problem(
@@ -202,6 +208,9 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
+    if command == "restore-size" and len(sys.argv) == 4:
+        print(restore_size(stanza, sys.argv[2], sys.argv[3]))
+        return 0
     if command == "check-restore" and len(sys.argv) == 4:
         problem = restore_problem(
             stanza, sys.argv[2], datetime.now(timezone.utc), sys.argv[3]
@@ -220,7 +229,7 @@ def main() -> int:
         return 0
     print(
         "usage: backup_info.py check-restore <target> <backup>"
-        " | archive-id | newest-wal"
+        " | restore-size <target> <backup> | archive-id | newest-wal"
         " | newest-history <listing> | check-fork <target> <listing>",
         file=sys.stderr,
     )

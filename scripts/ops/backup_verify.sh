@@ -159,6 +159,16 @@ docker volume create "$VOLUME" >/dev/null
 # A fresh volume belongs to root; the restore runs as postgres.
 docker run --rm -u root -v "$VOLUME:/restore" --entrypoint chown "$POSTGRES_IMAGE" postgres:postgres /restore
 
+# The volume shares its disk with the live server. A quarter more than the data for what
+# replay adds, and 4 GiB for the WAL files of both servers.
+size="$(python3 scripts/ops/backup_info.py restore-size "$TARGET" "$BACKUP" <<< "$info")"
+needed_kib=$((size * 5 / 4 / 1024 + 4 * 1024 * 1024))
+free_kib="$(docker run --rm -v "$VOLUME:/restore" --entrypoint df "$POSTGRES_IMAGE" -Pk /restore | awk 'NR == 2 {print $4}')"
+if [ "$free_kib" -lt "$needed_kib" ]; then
+  echo "[verify] FAIL: not enough free disk: the drill needs $((needed_kib / 1024)) MiB, $((free_kib / 1024)) MiB are free. Free some, or run the drill on another box" >&2
+  exit 1
+fi
+
 # Detached, with the script waiting through the `wait` builtin: a signal
 # interrupts that at once and the EXIT trap removes the container. Attached,
 # `docker run` would forward Ctrl-C to bash running as PID 1, which ignores it,
