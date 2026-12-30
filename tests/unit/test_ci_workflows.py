@@ -34,6 +34,14 @@ def _steps() -> list[tuple[str, dict[str, Any]]]:
     return found
 
 
+def test_the_deploy_has_time_left_after_it_waited_for_another_one() -> None:
+    """Cut off in the middle, it leaves the box between two versions."""
+    [script] = [s["run"] for s in CD["deploy"]["steps"] if s.get("id") == "deploy"]
+    [wait] = re.findall(r"flock -w (\d+)", script)
+
+    assert CD["deploy"]["timeout-minutes"] * 60 >= int(wait) + 30 * 60
+
+
 def test_no_script_interpolates_text_a_caller_controls() -> None:
     """`${{ }}` is pasted into the script before the shell parses it, so a tag
     named `v1$(...)` would run with the job's token. An environment variable is
