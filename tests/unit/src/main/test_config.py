@@ -206,7 +206,16 @@ def test_an_origin_no_browser_sends_fails_startup(
 
 @pytest.mark.parametrize(
     "entry",
-    ["nginx", "10.0.0.256", "'10.0.0.1'", "::ffff:10.0.0.1", "::ffff:10.0.0.0/104", ""],
+    [
+        "nginx",
+        "10.0.0.256",
+        "'10.0.0.1'",
+        "::ffff:10.0.0.1",
+        "::ffff:10.0.0.0/104",
+        "::ffff:0:0/96",
+        "10.0.0.5:80",
+        "",
+    ],
 )
 def test_a_proxy_entry_that_matches_nothing_fails_startup(entry: str) -> None:
     """Every client then shares the proxy's own address, and one rate limit."""

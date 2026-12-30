@@ -552,7 +552,8 @@ class AppConfig(Section):
         if unmatchable := unmatchable_trusted_hosts(self.TRUST_PROXY_HOSTS):
             raise ValueError(
                 f"TRUST_PROXY_HOSTS entries number {unmatchable} match no proxy: "
-                "list IP addresses or CIDR ranges, IPv4 ones in IPv4 form."
+                "list IP addresses or CIDR ranges without a port, and an "
+                "IPv4 one as 10.0.0.5, not ::ffff:10.0.0.5."
             )
         return self
 

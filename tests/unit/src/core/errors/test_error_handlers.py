@@ -2,12 +2,13 @@ from collections.abc import Iterator
 import json
 import logging
 
-from fastapi import HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ValidationError
 import pytest
 from redis.exceptions import RedisError
 import sentry_sdk
+from starlette.types import Message
 
 import src.core.auth.errors  # noqa: F401 - register domain subclasses for the walk; every new domain errors module must be imported here the same way
 from src.core.auth.errors import RefreshTokenReuseError
@@ -18,6 +19,7 @@ from src.core.errors.handlers import (
     handle_request_validation_exception,
     handle_validation_error,
 )
+from src.main.presentation import include_exceptions_handlers
 import src.user.auth.errors  # noqa: F401 - register domain subclasses for the walk; every new domain errors module must be imported here the same way
 
 
@@ -229,6 +231,32 @@ def test_the_logged_path_is_read_from_the_scope() -> None:
     ]
 
     assert lines == ["[Error] GET /x%0Ay | boom", "[Error] WEBSOCKET /ws | boom"]
+
+
+async def test_an_unknown_path_with_a_mangled_query_is_still_a_404(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    app = FastAPI()
+    include_exceptions_handlers(app)
+    # An HTTP client refuses to send such a query.
+    scope = {
+        **make_request().scope,
+        "path": "/no\x1b\x0bpe",
+        "query_string": b"\xff",
+    }
+    sent: list[Message] = []
+
+    async def receive() -> Message:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    with caplog.at_level(logging.DEBUG):
+        await app(scope, receive, send)
+
+    assert sent[0]["status"] == 404
+    assert "GET /no%1B%0Bpe | Not Found" in caplog.text
 
 
 async def test_generic_handler_reports_no_text_of_a_driver_error(
