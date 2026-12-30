@@ -396,7 +396,9 @@ class AppConfig(BaseSettings):
     CORS_ALLOWED_METHODS: Annotated[list[str], NoDecode] = Field(["*"])
     CORS_ALLOWED_HEADERS: Annotated[list[str], NoDecode] = Field(["*"])
     # A browser reads "*" as a literal name on a request with credentials.
-    CORS_EXPOSE_HEADERS: Annotated[list[str], NoDecode] = Field(["*", "Retry-After"])
+    CORS_EXPOSE_HEADERS: Annotated[list[str], NoDecode] = Field(
+        ["*", "Retry-After", "X-Request-ID"]
+    )
 
     TRUST_PROXY_HEADERS: bool
     # Loopback plus the address range compose hands out on app-network

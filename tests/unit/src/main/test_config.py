@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 from pydantic import ValidationError
 import pytest
 from redis.connection import parse_url
@@ -42,6 +45,20 @@ def _base_app_config_data() -> dict[str, object]:
         "PROJECT_NAME": "app",
         "PUBLIC_BASE_URL": "https://app.example.com",
     }
+
+
+def test_a_browser_can_read_the_headers_a_client_acts_on() -> None:
+    """With credentials `*` is a literal name, so each header is listed: without its
+    request id a front end cannot say which request failed."""
+    example = Path(__file__).parents[4] / ".env.example"
+    [exposed] = [
+        json.loads(line.partition("=")[2])
+        for line in example.read_text().splitlines()
+        if line.startswith("CORS_EXPOSE_HEADERS=")
+    ]
+
+    assert {"Retry-After", "X-Request-ID"} <= set(exposed)
+    assert AppConfig.model_fields["CORS_EXPOSE_HEADERS"].default == exposed
 
 
 def test_parse_cors_list_json_string() -> None:

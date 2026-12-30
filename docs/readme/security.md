@@ -227,6 +227,7 @@ Nginx additionally sets `server_tokens off` (hides version) and `client_max_body
 `src/core/request_context.py`, `src/core/middleware.py`, `loggers/__init__.py`
 
 - An inbound `X-Request-ID` is only echoed back when it matches `^[A-Za-z0-9-]{1,64}$`; anything else (empty, overlong, containing CR/LF or other characters) is replaced with a freshly generated id, so a client cannot inject arbitrary content into log lines or the response header via this header.
+- `CORS_EXPOSE_HEADERS` names `X-Request-ID`, so a front end on another origin can show the id of a request that failed.
 - Behind Nginx the id is always the one Nginx generated (`proxy_set_header X-Request-ID $request_id;` in `infra/nginx/proxy.inc`), which already satisfies the pattern; the application-level validation is the fallback for direct access (dev, tests).
 - The id is held in a `ContextVar` for the lifetime of the request, its stream and background tasks included, and stamped onto every log record by `RequestIDFilter`, so correlating one request's log lines never depends on trusting message text.
 
