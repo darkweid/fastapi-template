@@ -1172,6 +1172,11 @@ def test_a_backup_this_server_cannot_start_from_stops_nothing(
     assert not restore.has(" stop ")
 
 
+def test_a_restore_follows_the_timeline_of_an_old_box(tmp_path: Path) -> None:
+    restore = _restore(tmp_path, info=OLD_BOX_NEWEST, RESTORE_TIMELINE="9")
+    assert restore.returncode == 0, restore.stderr
+
+
 def test_a_restore_without_a_named_backup_leaves_the_choice_to_pgbackrest(
     tmp_path: Path,
 ) -> None:
