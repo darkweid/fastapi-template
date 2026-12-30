@@ -1,6 +1,3 @@
-# See https://pre-commit.com for more information
-# See https://pre-commit.com/hooks.html for more hooks
-# Use `pre-commit autoupdate` to update dependencies.
 default_language_version:
   python: python3.14
 repos:
@@ -10,10 +7,7 @@ repos:
       - id: pyupgrade
         args: [ "--py314-plus" ]
         exclude: ^(scripts/ops/(init_project|backup_info|check_env|docs_only_change)|tests/unit/src/core/cache/_string_annotated_endpoint)\.py$
-      # These run on the host under whatever python3 is there: init_project.py
-      # before the virtualenv exists (macOS still ships 3.9), the rest from
-      # make, the deploy and restore scripts (Ubuntu 24.04 ships 3.12) and a
-      # CI action on the runner's own python3.
+      # The host's own python3 runs these: 3.9 on macOS, 3.12 on Ubuntu 24.04.
       - id: pyupgrade
         name: pyupgrade (host scripts, 3.9)
         args: [ "--py39-plus" ]
@@ -44,9 +38,8 @@ repos:
     hooks:
       - id: migration-heads
         name: single alembic head
-        # Alembic answers this too, but only with the project installed and an
-        # .env in place. A second head is born when two branches that each
-        # added a migration meet, which is long before CI sees the result.
+        # Alembic needs the project installed and an .env to answer this. A second head appears
+        # when two branches that each added a migration meet.
         entry: python scripts/ops/check_migration_heads.py
         language: python
         pass_filenames: false
@@ -74,9 +67,8 @@ repos:
     rev: v2.4.0
     hooks:
       - id: autoflake
-        # Import removal stays with ruff (F401), which honors noqa and __all__;
-        # autoflake's --remove-all-unused-imports would silently strip re-exports
-        # like the models/__init__.py imports Alembic autogenerate discovers.
+        # Not --remove-all-unused-imports: it would strip the imports of models/__init__.py that
+        # Alembic autogenerate relies on. ruff (F401) honors noqa and __all__.
         args: [ --remove-unused-variables ]
 
   - repo: https://github.com/pre-commit/mirrors-mypy
@@ -108,7 +100,7 @@ repos:
           - types-requests==2.33.0.20261030
           - types-ujson==5.10.0.20250822
 
-  # The only Bandit run: CI has no job of its own, its lint job runs this hook.
+  # The only Bandit run: CI has no job of its own for it.
   - repo: https://github.com/PyCQA/bandit
     rev: 1.9.4
     hooks:
@@ -116,17 +108,11 @@ repos:
         args: [ -q ]
         files: ^(src|scripts|migrations)/
 
-  # deploy.sh is the single deploy path and the DOCKER-USER rules
-  # (infra/ansible/roles/firewall/files) run as root; nothing else in this
-  # pipeline reads a shell script.
   - repo: https://github.com/shellcheck-py/shellcheck-py
     rev: v0.11.0.1-1
     hooks:
       - id: shellcheck
 
-  # All the pipeline logic lives in the reusable workflows, and a typo in an
-  # expression or a `needs` entry does not fail there - it silently stops
-  # doing what it was supposed to do.
   - repo: https://github.com/rhysd/actionlint
     rev: v1.7.12
     hooks:
