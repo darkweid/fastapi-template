@@ -14,7 +14,7 @@ from scripts.ops.check_env import (
     parse_raw_env,
     parse_value,
 )
-from src.main.config import JWTConfig
+from src.main.config import AppConfig, JWTConfig
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -29,6 +29,16 @@ EXAMPLE = {
     "EMAIL_USER": "user@gmail.com",
     "RESOURCE_PROFILE": "",
     "JWT_ISSUER": "fastapi-template",
+}
+
+
+APP_SETTINGS = {
+    "VERSION": "1.0.0",
+    "DEBUG": "false",
+    "LOG_LEVEL": "INFO",
+    "TRUST_PROXY_HEADERS": "true",
+    "PROJECT_NAME": "project",
+    "PUBLIC_BASE_URL": "https://app.example.com",
 }
 
 
@@ -272,13 +282,73 @@ def test_a_localhost_cors_origin_is_reported(value: str) -> None:
         "[]",
         '["https://localhost.example.com"]',
         "http://localhost.evil.com",
-        "http://localhost@evil.com",
+        "https://a.example.com:8443;https://b.example.com",
+        r'["https:\/\/app.example.com"]',
+        "capacitor://app",
     ],
 )
 def test_other_cors_origins_are_allowed(value: str) -> None:
     actual = _deployable_env() | {"CORS_ALLOWED_ORIGINS": value}
 
     assert collect_problems(EXAMPLE, actual) == []
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("CORS_ALLOWED_ORIGINS", "https://ok.example.com,https://app.example.com/"),
+        ("CORS_ALLOWED_ORIGINS", "https://App.example.com"),
+        ("CORS_ALLOWED_ORIGINS", "https://app.example.com:443"),
+        ("CORS_ALLOWED_ORIGINS", "https://app.example.com:99999"),
+        ("CORS_ALLOWED_ORIGINS", "http://localhost@evil.com"),
+        ("CORS_ALLOWED_ORIGINS", "app.example.com"),
+        ("CORS_ALLOWED_ORIGINS", "['https://app.example.com']"),
+        ("CORS_ALLOWED_ORIGINS", '["https://app.example.com", 1]'),
+        ("CORS_ALLOWED_ORIGINS", '["https://app.example.com", ""]'),
+        ("CORS_ALLOWED_ORIGINS", "*"),
+        ("CORS_ALLOWED_ORIGINS", "https://app.example.com,null"),
+        ("TRUST_PROXY_HOSTS", "*"),
+        ("TRUST_PROXY_HOSTS", "127.0.0.1,0.0.0.0/0"),
+        ("TRUST_PROXY_HOSTS", "10.0.0.0/7"),
+        ("TRUST_PROXY_HOSTS", "2001::/31"),
+        ("TRUST_PROXY_HOSTS", "nginx"),
+        ("TRUST_PROXY_HOSTS", "10.0.0.5:80"),
+        ("TRUST_PROXY_HOSTS", "::ffff:10.0.0.1"),
+        ("TRUST_PROXY_HOSTS", '["127.0.0.1", ""]'),
+        ("TRUST_PROXY_HOSTS", "['127.0.0.1']"),
+    ],
+)
+def test_a_list_the_app_refuses_at_startup_is_reported(key: str, value: str) -> None:
+    """A deploy reaches the app's own check only after it has migrated the database."""
+    [problem] = collect_problems(EXAMPLE, _deployable_env() | {key: value})
+
+    assert problem.startswith(key)
+    with pytest.raises(ValidationError, match=key):
+        AppConfig(**{**APP_SETTINGS, key: value})
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("CORS_ALLOWED_ORIGINS", ""),
+        ("CORS_ALLOWED_ORIGINS", "https://a.example.com:8443;https://b.example.com"),
+        ("CORS_ALLOWED_ORIGINS", ' ["https://a.example.com", " https://b.example"] '),
+        ("TRUST_PROXY_HOSTS", ""),
+        ("TRUST_PROXY_HOSTS", '["127.0.0.1","::1","10.1.0.128/25"]'),
+        ("TRUST_PROXY_HOSTS", "10.0.0.0/8, 2001:db8::/32"),
+        ("TRUST_PROXY_HOSTS", "10.0.0.7/24"),
+    ],
+)
+def test_a_list_the_app_accepts_passes(key: str, value: str) -> None:
+    assert collect_problems(EXAMPLE, _deployable_env() | {key: value}) == []
+    AppConfig(**{**APP_SETTINGS, key: value})
+
+
+def test_a_wildcard_origin_passes_without_credentials() -> None:
+    settings = {"CORS_ALLOWED_ORIGINS": "*", "CORS_ALLOWED_CREDENTIALS": "false"}
+
+    assert collect_problems(EXAMPLE, _deployable_env() | settings) == []
+    AppConfig(**{**APP_SETTINGS, **settings})
 
 
 @pytest.mark.parametrize(

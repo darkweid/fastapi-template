@@ -209,7 +209,7 @@ and the example `EMAIL_USER` and `EMAIL_FROM_NAME`.
   `src/core/email_service/templates/base.html`.
 - `CORS_ALLOWED_ORIGINS` — JSON list of origins as a browser sends them:
   `https://app.example.com`, in lowercase, no path, no trailing slash, no default
-  port. Startup refuses any other spelling, which would allow nobody. A
+  port. Startup and `check_env.py` refuse any other spelling, which would allow nobody. A
   localhost origin is refused in a deploy.
 - `COOKIE_DOMAIN`, `COOKIE_SAMESITE`, `COOKIE_SECURE` — see the README
   *Auth Cookie & CSRF Configuration* section for the cross-origin SPA case.

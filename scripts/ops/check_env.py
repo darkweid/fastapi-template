@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ipaddress import IPv4Network, IPv6Network, ip_network
+import json
 from pathlib import Path
 import re
 import sys
@@ -43,6 +45,15 @@ CORS_ORIGINS_KEY = "CORS_ALLOWED_ORIGINS"
 CORS_ORIGIN_HOST = re.compile(
     r"""://(?:[^\s,;/\[\]"'\\@]*@)?(\[[^\]]*\]|[^\s,;:/\[\]"'\\]+)"""
 )
+
+# The app's own rules for the two lists (src/main/config.py, src/core/proxy_headers.py).
+CORS_CREDENTIALS_KEY = "CORS_ALLOWED_CREDENTIALS"
+ORIGIN_PATTERN = re.compile(
+    r"([a-z][a-z0-9+.-]*)://(?:[a-z0-9_.-]+|\[[0-9a-f:.]+\])(?::([1-9][0-9]{0,4}))?"
+)
+DEFAULT_PORTS = {"http": 80, "https": 443}
+PROXY_HOSTS_KEY = "TRUST_PROXY_HOSTS"
+IPV4_MAPPED = IPv6Network("::ffff:0:0/96")
 
 # May not be blank on a deployed box. RESOURCE_PROFILE picks
 # infra/resources/<profile>/; deploy.sh also refuses a name with no profile behind it.
@@ -255,6 +266,79 @@ def is_local_hostname(hostname: str) -> bool:
     )
 
 
+def parse_app_list(value: str) -> list[str] | None:
+    """The items the app reads from a list setting; None for what it refuses."""
+    if value.strip().startswith("["):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return None
+        if not isinstance(parsed, list) or not all(
+            isinstance(item, str) for item in parsed
+        ):
+            return None
+        return [item.strip() for item in parsed]
+    separator = "," if "," in value else ";"
+    return [item.strip() for item in value.split(separator) if item.strip()]
+
+
+def is_origin(value: str) -> bool:
+    match = ORIGIN_PATTERN.fullmatch(value)
+    if match is None:
+        return False
+    port = int(match[2] or 0)
+    return port <= 65535 and port != DEFAULT_PORTS.get(match[1])
+
+
+def is_trustable_proxy(value: str) -> bool:
+    try:
+        network = ip_network(value, strict=False)
+    except ValueError:
+        return False
+    if isinstance(network, IPv4Network):
+        return network.prefixlen >= 8
+    return network.prefixlen >= 32 and not network.subnet_of(IPV4_MAPPED)
+
+
+def find_list_problem(key: str, value: str, credentials: bool) -> str | None:
+    """
+    Why the app would refuse this origin or proxy list at startup, which a deploy
+    reaches only after it has migrated the database.
+    """
+    items = parse_app_list(value)
+    if items is None:
+        return (
+            f'{key} starts with "[" and is not a JSON list of strings: write '
+            '["a","b"] with double quotes, or a,b'
+        )
+    if key == PROXY_HOSTS_KEY:
+        refused = [n for n, item in enumerate(items, 1) if not is_trustable_proxy(item)]
+        if not refused:
+            return None
+        return (
+            f"{key} entries number {refused} are no proxy: list IP addresses or CIDR "
+            "ranges without a port, no wider than /8 (IPv4) or /32 (IPv6)"
+        )
+    any_site = {"*", "null"}
+    refused = [
+        n
+        for n, item in enumerate(items, 1)
+        if item not in any_site and not is_origin(item)
+    ]
+    if refused:
+        return (
+            f"{key} entries number {refused} are not origins as a browser sends them: "
+            "scheme://host or scheme://host:port in lowercase, without a path, a "
+            "trailing slash, a wildcard or the default port"
+        )
+    if credentials and any_site & set(items):
+        return (
+            f"{key} allows every site: list the front-end origins, or set "
+            f"{CORS_CREDENTIALS_KEY}=false"
+        )
+    return None
+
+
 def parse_queue_max(value: str) -> int | None:
     """Bytes in a pgBackRest size, or None when check_env does not accept it."""
     match = BACKUP_QUEUE_MAX_PATTERN.match(value)
@@ -450,6 +534,15 @@ def collect_problems(example: dict[str, str], actual: dict[str, str]) -> list[st
             problems.append(
                 f"{key} names localhost: list the deployed front-end's origins only"
             )
+
+        elif key in (CORS_ORIGINS_KEY, PROXY_HOSTS_KEY):
+            list_problem = find_list_problem(
+                key,
+                value,
+                credentials=as_bool(actual.get(CORS_CREDENTIALS_KEY, "")) is not False,
+            )
+            if list_problem is not None:
+                problems.append(list_problem)
 
         if key in PUBLIC_URL_KEYS and points_at_localhost(value):
             problems.append(
