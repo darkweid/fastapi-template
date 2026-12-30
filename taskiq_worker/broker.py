@@ -1,5 +1,6 @@
 from taskiq import InMemoryBroker
 from taskiq.abc.broker import AsyncBroker
+from taskiq.serializers import JSONSerializer
 from taskiq_redis import ListRedisScheduleSource, RedisStreamBroker
 
 from src.main.config import config
@@ -21,6 +22,10 @@ RETRY_DELAY_SECONDS = 60
 # because the receiver's running claim is sized against it.
 STREAM_IDLE_TIMEOUT_SECONDS = 600
 
+# --max-async-tasks of the worker command. A larger read leaves the rest waiting in
+# the process that made it, out of reach of an idle one until the reclaim above.
+STREAM_READ_COUNT = 20
+
 
 class RetryScheduleSource(ListRedisScheduleSource):
     # taskiq_redis opens a connection pool per source and never disconnects
@@ -31,7 +36,8 @@ class RetryScheduleSource(ListRedisScheduleSource):
 
 
 def create_retry_schedule_source() -> RetryScheduleSource:
-    return RetryScheduleSource(config.redis.tasks_dsn)
+    # taskiq_redis defaults to pickle, which runs code of whoever can write to Redis.
+    return RetryScheduleSource(config.redis.tasks_dsn, serializer=JSONSerializer())
 
 
 # Shared by RetryMiddleware (writes one-shot retry schedules) and the
@@ -54,6 +60,11 @@ def create_production_broker() -> AsyncBroker:
         maxlen=STREAM_MAXLEN,
         approximate=True,
         idle_timeout=STREAM_IDLE_TIMEOUT_SECONDS * 1000,
+        xread_count=STREAM_READ_COUNT,
+        # Where a group that does not exist yet starts. The default is the newest
+        # message, which skips all that was sent before the first worker started or
+        # after Redis lost its data.
+        consumer_id="0",
     )
     # Retries are scheduled onto retry_schedule_source at now + delay; without
     # a schedule source RedisStreamBroker ignores the `delay` label and every
