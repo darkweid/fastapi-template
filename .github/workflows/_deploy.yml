@@ -156,11 +156,11 @@ jobs:
             if [ -z "$INPUT_TAG" ]; then
               sha="$GITHUB_SHA"
             else
-              if ! printf '%s' "$INPUT_TAG" | grep -qE '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'; then
+              if [[ ! "$INPUT_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
                 echo "::error::image_tag '$INPUT_TAG' has an invalid shape."
                 exit 1
               fi
-              if ! printf '%s' "$INPUT_TAG" | grep -qE '^sha-[0-9a-f]{12}$'; then
+              if [[ ! "$INPUT_TAG" =~ ^sha-[0-9a-f]{12}$ ]]; then
                 echo "::error::image_tag must be blank or match sha-<12 lowercase hex chars> - CI never produces any other shape. Got '$INPUT_TAG'."
                 exit 1
               fi
