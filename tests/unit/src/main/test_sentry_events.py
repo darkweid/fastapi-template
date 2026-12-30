@@ -73,6 +73,23 @@ for path in ("/ready/", "/infrastructure", "/unexpected"):
 print(json.dumps(answers))
 """
 
+FAILED_START = """
+import asyncio
+import uvicorn
+from unittest.mock import AsyncMock
+from redis.exceptions import ConnectionError
+config = uvicorn.Config("__main__:app", host="127.0.0.1", port=0)
+import src.main.lifespan as steps
+from src.main.web import app
+
+steps.verify_redis_client = AsyncMock(side_effect=ConnectionError("secret@example.com"))
+try:
+    uvicorn.Server(config).run()
+except SystemExit:
+    pass
+print(json.dumps(events))
+"""
+
 AIOHTTP_REQUEST = """
 import asyncio
 import aiohttp
@@ -345,6 +362,13 @@ def test_the_application_reports_a_fault_once_and_a_probe_never() -> None:
         "/infrastructure": [500, ["InfrastructureException"], [True]],
         "/unexpected": [500, ["RuntimeError"], [True]],
     }
+
+
+def test_a_failed_start_is_one_event_without_the_text_of_the_driver() -> None:
+    [event] = run(FAILED_START)
+
+    assert event["exception"]["values"][-1]["value"].startswith("ConnectionError")
+    assert "secret@example.com" not in json.dumps(event)
 
 
 def test_a_third_party_call_leaves_no_token_in_an_event() -> None:

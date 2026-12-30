@@ -244,6 +244,67 @@ def test_a_response_keeps_its_own_headers_and_an_empty_one_stays_empty() -> None
     assert response.headers["X-Content-Type-Options"] == "nosniff"
 
 
+def _failed_start(message: str) -> Message:
+    return {"type": "lifespan.startup.failed", "message": message}
+
+
+async def _start(error: Exception | None) -> list[Message]:
+    """What the server is sent by an application that reports a failed start."""
+    sent: list[Message] = []
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            if error is not None:
+                raise error
+        except Exception:
+            await send(_failed_start("raw text"))
+            raise
+        await send(_failed_start("raw text"))
+
+    async def receive() -> Message:
+        return {"type": "lifespan.startup"}
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    try:
+        await middleware.LifespanErrorMiddleware(app)(
+            {"type": "lifespan"}, receive, send
+        )
+    except Exception as raised:
+        assert raised is error
+    return sent
+
+
+async def test_a_failed_start_is_logged_here_and_not_by_the_server(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with capture_logger(caplog, middleware.logger):
+        sent = await _start(RuntimeError("boom"))
+
+    [record] = caplog.records
+    assert record.getMessage() == "The application failed to start"
+    assert "RuntimeError: boom" in caplog.text
+    assert sent == [_failed_start("")]
+
+
+async def test_a_failed_start_this_log_does_not_print_is_left_to_the_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(middleware.logger, "disabled", True)
+
+    [plain] = await _start(RuntimeError("boom"))
+    [scrubbed] = await _start(DBAPIError("SELECT 1", None, ValueError("row value")))
+
+    assert "RuntimeError: boom" in plain["message"]
+    assert "DBAPIError driver=ValueError" in scrubbed["message"]
+    assert "row value" not in scrubbed["message"]
+
+
+async def test_a_failure_sent_without_an_error_keeps_its_text() -> None:
+    assert await _start(None) == [_failed_start("raw text")]
+
+
 async def test_the_lifespan_passes_untouched() -> None:
     seen: list[tuple[Scope, Receive, Send]] = []
 

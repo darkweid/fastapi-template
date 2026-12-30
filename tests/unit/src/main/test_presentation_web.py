@@ -8,6 +8,7 @@ from src.core.errors.exceptions import CoreException
 from src.core.middleware import (
     DOCS_CONTENT_SECURITY_POLICY,
     DatabaseErrorMiddleware,
+    LifespanErrorMiddleware,
     RequestIdMiddleware,
     RequestTimingMiddleware,
     SecurityHeadersMiddleware,
@@ -49,6 +50,7 @@ def test_get_application_orders_the_middlewares() -> None:
 
     assert [middleware.cls for middleware in app.user_middleware] == [
         CORSMiddleware,
+        LifespanErrorMiddleware,
         RequestIdMiddleware,
         SecurityHeadersMiddleware,
         RequestTimingMiddleware,

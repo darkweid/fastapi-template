@@ -1,6 +1,9 @@
 from dataclasses import dataclass
+import logging
 import re
+import sys
 import time
+import traceback
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -56,6 +59,11 @@ DOCS_PATHS = frozenset({"/openapi.json", "/redoc"})
 # A handshake refused with a response is an HTTP answer under names of its own.
 _RESPONSE_STARTS = frozenset({"http.response.start", "websocket.http.response.start"})
 _FIRST_MESSAGES = _RESPONSE_STARTS | {"websocket.accept", "websocket.close"}
+
+_LIFESPAN_FAILURES = {
+    "lifespan.startup.failed": "The application failed to start",
+    "lifespan.shutdown.failed": "The application failed to stop",
+}
 
 
 def _is_docs_route(path: str) -> bool:
@@ -284,6 +292,39 @@ class RequestIdMiddleware:
         request_id_var.reset(token)
 
 
+class LifespanErrorMiddleware:
+    """
+    Log a failed start or stop with its traceback, whichever step raised.
+
+    The router hands the server the traceback as text, and the server logs it as
+    a message: one escaped line that no filter recognizes an error in. The text is
+    dropped only when it has been logged here. The error still goes on to Sentry.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "lifespan":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_logged(message: Message) -> None:
+            # Sent from the router's `except` block, before it raises again.
+            error = sys.exception()
+            if error is not None and message["type"] in _LIFESPAN_FAILURES:
+                failure = reportable(error)
+                text = ""
+                if logger.isEnabledFor(logging.ERROR):
+                    logger.error(_LIFESPAN_FAILURES[message["type"]], exc_info=failure)
+                else:
+                    text = "".join(traceback.format_exception(failure))
+                message = {**message, "message": text}
+            await send(message)
+
+        await self.app(scope, receive, send_logged)
+
+
 def register_middlewares(app: FastAPI) -> None:
     """
     Add the middlewares innermost first.
@@ -297,6 +338,7 @@ def register_middlewares(app: FastAPI) -> None:
     app.add_middleware(RequestTimingMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(RequestIdMiddleware)
+    app.add_middleware(LifespanErrorMiddleware)
 
 
 def handle_postgresql_error(
