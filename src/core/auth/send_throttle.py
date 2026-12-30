@@ -1,4 +1,6 @@
+import asyncio
 from collections.abc import Awaitable
+from contextlib import suppress
 from typing import NamedTuple, cast
 from uuid import uuid4
 
@@ -37,12 +39,17 @@ async def claim_send_slot(
     decode, must never reset the count.
     """
     slot = ThrottleSlot(key, uuid4().hex)
-    claimed = await _count(
-        slot,
-        redis_client,
-        interval_seconds=SEND_INTERVAL_SECONDS,
-        busy_interval_seconds=max(link_ttl_seconds, SEND_INTERVAL_SECONDS),
-    )
+    try:
+        claimed = await _count(
+            slot,
+            redis_client,
+            interval_seconds=SEND_INTERVAL_SECONDS,
+            busy_interval_seconds=max(link_ttl_seconds, SEND_INTERVAL_SECONDS),
+        )
+    except BaseException:
+        # Redis may have counted it, and only this call knows the owner.
+        await release_send_slot(slot, redis_client)
+        raise
     return slot if claimed else None
 
 
@@ -77,5 +84,14 @@ async def _count(
 
 
 async def release_send_slot(slot: ThrottleSlot, redis_client: Redis) -> None:
-    """Uncount a send that failed. Newer claims of the address stay."""
-    await redis_client.zrem(slot.key, slot.owner)
+    """Uncount a send that failed. Newer claims of the address stay.
+
+    Never raises for Redis, and runs on when the caller is cancelled: a lost
+    release keeps the address waiting for a mail nobody sends.
+    """
+    await asyncio.shield(_release(slot, redis_client))
+
+
+async def _release(slot: ThrottleSlot, redis_client: Redis) -> None:
+    with suppress(Exception):
+        await redis_client.zrem(slot.key, slot.owner)

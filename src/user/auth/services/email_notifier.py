@@ -1,5 +1,4 @@
 import asyncio
-from contextlib import suppress
 from datetime import datetime
 from typing import Annotated, Any
 
@@ -67,18 +66,9 @@ class EmailNotifier:
         return slot
 
     async def release_throttle(self, slot: ThrottleSlot) -> None:
-        """Best-effort throttle release for flows that failed after setting it.
-
-        The claim outlives a rolled-back transaction (Redis is not part of it),
-        so a failed flow must take it back or the user waits out the interval
-        without any email queued. A cancelled request must not cancel the release
-        too, so it runs on in a task of its own.
-        """
-        await asyncio.shield(self._release(slot))
-
-    async def _release(self, slot: ThrottleSlot) -> None:
-        with suppress(Exception):
-            await release_send_slot(slot, self.redis_client)
+        """For a flow that failed after `send`: the claim outlives its rolled-back
+        transaction, and the user would wait out the interval with no email queued."""
+        await release_send_slot(slot, self.redis_client)
 
     async def send(
         self,
@@ -114,12 +104,13 @@ class EmailNotifier:
             # open: release the throttle so the user can retry immediately.
             if slot:
                 await self.release_throttle(slot)
-            logger.error(
-                "Failed to enqueue %s email for %s",
-                self.log_label,
-                mask_email(user.email),
-                exc_info=scrub(error),
-            )
+            if not isinstance(error, asyncio.CancelledError):
+                logger.error(
+                    "Failed to enqueue %s email for %s",
+                    self.log_label,
+                    mask_email(user.email),
+                    exc_info=scrub(error),
+                )
             raise
         return slot
 

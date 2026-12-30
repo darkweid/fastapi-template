@@ -160,8 +160,7 @@ async def _deliver_tokenized_email(
                     purpose, email, jti, redis_client
                 )
         if slot:
-            with suppress(Exception):
-                await release_send_slot(slot, redis_client)
+            await release_send_slot(slot, redis_client)
         failure = delivery_failure(error)
         logger.error(
             "Failed to process %s email task for %s",

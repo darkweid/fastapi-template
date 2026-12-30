@@ -280,6 +280,26 @@ async def test_a_failed_queueing_logs_no_row(
     assert "user@example.com" not in caplog.text
 
 
+async def test_a_cancelled_request_is_not_logged_as_a_failure(
+    fake_redis: InMemoryRedis,
+    fake_uow: FakeUnitOfWork,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    dispatcher = AsyncMock()
+    dispatcher.enqueue_transactional.side_effect = asyncio.CancelledError
+    notifier = build_notifier(
+        dispatcher, fake_redis, send_verification_email_task, "throttled", "log"
+    )
+
+    with (
+        capture_logger(caplog, email_notifier_logger),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await notifier.send(uow=fake_uow, user=build_user(), throttle_key="slot")
+
+    assert caplog.records == []
+
+
 async def test_a_request_cancelled_while_queueing_releases_the_slot(
     fake_redis: InMemoryRedis,
     fake_uow: FakeUnitOfWork,
