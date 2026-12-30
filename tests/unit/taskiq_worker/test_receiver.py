@@ -309,6 +309,18 @@ async def test_a_lapsed_claim_is_taken_back(monkeypatch: pytest.MonkeyPatch) -> 
     assert await client.exists(claim_key) == 0
 
 
+async def test_garbage_is_acked_once() -> None:
+    """Left unacked it comes back at every reclaim; parsed a second time by the
+    unknown-task path it could be acked or counted twice."""
+    ack = AsyncMock()
+    client = InMemoryRedis()
+    receiver = make_receiver(client)  # type: ignore[arg-type]
+
+    await receiver.callback(AckableMessage(data=b"\xff not a message", ack=ack))
+
+    ack.assert_awaited_once_with()
+
+
 async def test_a_late_renewal_does_not_extend_a_successor_claim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

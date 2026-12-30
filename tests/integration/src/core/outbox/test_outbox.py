@@ -17,6 +17,7 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from taskiq import InMemoryBroker
+import uuid6
 
 from src.core.database.transactions import set_local_statement_timeout
 from src.core.database.uow.application import ApplicationUnitOfWork
@@ -240,7 +241,11 @@ MakeMessages = Callable[..., Awaitable[list[UUID]]]
 async def make_messages(
     integration_engine: AsyncEngine, committed_message_ids: list[UUID]
 ) -> MakeMessages:
-    """Commit `count` rows of one status, each `age` old on the database clock."""
+    """Commit `count` rows of one status, each `age` old on the database clock.
+
+    The rows of a call share their timestamps and are inserted with descending ids,
+    so an ORDER BY that forgets the id does not get it from the insertion order.
+    """
 
     async def make(
         count: int, status: OutboxMessageStatus, age: timedelta
@@ -248,6 +253,7 @@ async def make_messages(
         stamp = func.now() - age
         messages = [
             OutboxMessage(
+                id=message_id,
                 task_name=TASK_NAME,
                 status=status,
                 created_at=stamp,
@@ -256,7 +262,9 @@ async def make_messages(
                     stamp if status is OutboxMessageStatus.PUBLISHED else None
                 ),
             )
-            for _ in range(count)
+            for message_id in sorted(
+                (uuid6.uuid7() for _ in range(count)), reverse=True
+            )
         ]
         async with AsyncSession(integration_engine) as session, session.begin():
             session.add_all(messages)
