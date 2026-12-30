@@ -146,9 +146,12 @@ deploy.
 A manual `make backup-now` does not ping the heartbeat, and a failure there pages nobody;
 only the scheduled runs report. It makes one attempt, without the scheduled run's retries.
 
-Do not deploy from 22:00 UTC until the backup has finished: after a failure it retries for up
-to an hour, and the last attempt may run past it. A deploy that recreates the sidecar kills
-the backup running at that moment, and the heartbeat goes red.
+A deploy may run beside a backup or an expire. They hold the lock `stanza-create` needs, so the
+deploy tries for 10 seconds, skips it, and `pgbackrest check`, which takes no lock, covers the
+stanza. Only a deploy that recreates PostgreSQL or the sidecar (a changed `.env.backup`, postgres
+image, configuration or resource profile) kills the backup running at that moment, and the
+heartbeat goes red. Hold such a deploy from 22:00 UTC until the backup has finished: after a failure
+it retries for up to an hour, and the last attempt may run past it.
 
 ## Alerts
 
@@ -228,7 +231,9 @@ backup that is fine, so `expire-auto=n` keeps expire out of it. A failed expire 
 `run-expire` starts at 00:00 UTC and tries again a minute after each failure, for up to 6 hours.
 From 20:00 UTC it starts no new attempt, so the backup at 22:00 finds the lock free; a run stopped
 by either limit is picked up by the next night. While it runs it holds the backup lock, so
-`make backup-now` and the gap's differential step aside (rc=50). To free the lock now, stop it:
+`make backup-now` and the gap's differential step aside (rc=50), and a deploy cannot create the
+stanza of a new `PGBACKREST_REPO1_PATH`: it stops with `stanza-create could not run`. To free the lock now,
+stop the expire:
 `docker compose --env-file .env -f infra/docker-compose.yml --profile backup restart backup`.
 That is safe, the next run goes on from where it stopped.
 
@@ -520,7 +525,9 @@ done, restore with the `backup=<label>` the refusal names.
 
 `deploy.sh` fails on a box whose volume holds a cluster other than the one in the bucket's
 stanza: a fresh empty volume against an existing bucket is exactly that, and it is the reason
-to restore first. Do not delete the stanza to get past it.
+to restore first. Do not delete the stanza to get past it. When the database already holds
+migrations the message says not to restore over it: that is a move to a new major version without
+its `stanza-upgrade`, or the bucket path of another project.
 
 ## A new major version of PostgreSQL
 
