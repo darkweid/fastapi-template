@@ -1,4 +1,3 @@
-from functools import partial
 from typing import Annotated
 
 from fastapi import Depends
@@ -20,7 +19,7 @@ from src.core.utils.security import hash_password, mask_email
 from src.event_log.actor import Actor
 from src.user.auth.realm import RESET_PASSWORD_PURPOSE, USER_AUTH_REALM
 from src.user.auth.schemas import ResetPasswordModel
-from src.user.cache_keys import user_cache_keys
+from src.user.cache_invalidation import invalidate_cached_user
 from src.user.events import UserEmailVerified, UserPasswordReset
 from src.user.policies import account_blocked, verification_pending
 
@@ -116,14 +115,8 @@ class ResetPasswordConfirmUseCase:
                 return SuccessResponse(success=False)
 
             # Before the first change in Redis: a refused invalidation then changes
-            # nothing there. The second one retires what a reader stored until the
-            # commit.
-            await self.cache.invalidate(user_cache_keys.namespace(locked_user.id))
-            uow.add_after_commit_hook(
-                partial(
-                    self.cache.invalidate, user_cache_keys.namespace(locked_user.id)
-                )
-            )
+            # nothing there.
+            await invalidate_cached_user(uow, self.cache, locked_user.id)
             if not await self._spend_link(normalized_email, jti):
                 logger.info(
                     "[ResetPasswordConfirm] Token was spent or superseded meanwhile."

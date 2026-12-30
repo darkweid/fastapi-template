@@ -1,4 +1,3 @@
-from functools import partial
 from typing import Annotated
 from uuid import UUID
 
@@ -29,7 +28,7 @@ from src.core.utils.security import (
 from src.event_log.actor import Actor
 from src.user.auth.realm import RESET_PASSWORD_PURPOSE, USER_AUTH_REALM
 from src.user.auth.schemas import UserNewPassword
-from src.user.cache_keys import user_cache_keys
+from src.user.cache_invalidation import invalidate_cached_user
 from src.user.events import UserPasswordChanged
 
 logger = get_logger(__name__)
@@ -116,14 +115,8 @@ class UpdateUserPasswordUseCase:
                 raise InstanceNotFoundException("User not found.")
             await uow.flush()
             # Before the first change in Redis: a refused invalidation then changes
-            # nothing there. The second one retires what a reader stored until the
-            # commit.
-            await self.cache.invalidate(user_cache_keys.namespace(updated_user.id))
-            uow.add_after_commit_hook(
-                partial(
-                    self.cache.invalidate, user_cache_keys.namespace(updated_user.id)
-                )
-            )
+            # nothing there.
+            await invalidate_cached_user(uow, self.cache, updated_user.id)
             await invalidate_all_sessions(
                 str(updated_user.id), self.redis_client, keys=USER_AUTH_REALM.keys
             )

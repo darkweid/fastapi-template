@@ -8,7 +8,6 @@ values meant to be edited afterwards through the application itself.
 
 import asyncio
 from contextlib import AsyncExitStack
-from functools import partial
 import os
 import sys
 
@@ -43,7 +42,7 @@ from src.user.auth.realm import (
     VERIFICATION_PURPOSE,
 )
 from src.user.auth.schemas import CreateUserModel
-from src.user.cache_keys import user_cache_keys
+from src.user.cache_invalidation import invalidate_cached_user
 from src.user.enums import UserRole
 from src.user.events import UserPasswordReset, UserRoleGranted
 
@@ -129,11 +128,8 @@ async def ensure_admin(
             )
             await uow.flush()
             # Before the first change in Redis: a refused invalidation then changes
-            # nothing there. The second one retires what a reader stored until the
-            # commit.
-            namespace = user_cache_keys.namespace(existing_user.id)
-            await cache.invalidate(namespace)
-            uow.add_after_commit_hook(partial(cache.invalidate, namespace))
+            # nothing there.
+            await invalidate_cached_user(uow, cache, existing_user.id)
             await invalidate_all_sessions(
                 str(existing_user.id), redis_client, keys=USER_AUTH_REALM.keys
             )
