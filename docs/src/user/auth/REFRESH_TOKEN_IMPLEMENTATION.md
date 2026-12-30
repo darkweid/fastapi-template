@@ -50,8 +50,8 @@ turns every refresh into an unconditional 403. Widening the CSRF cookie's path c
 nothing: it holds an HMAC that is useless without the httponly refresh cookie.
 
 Both cookies share the `max_age`, `domain`, `secure` and `samesite` policy from
-`CookieConfig` (`src/main/config.py`; see the four `COOKIE_*`/`CSRF_SECRET_KEY`
-settings in `README.md`). `logout` calls `TokenCookieResponder.clear`, which expires
+`CookieConfig` (`src/main/config.py`;
+[the settings](../../../readme/bootstrap.md#auth-cookies)). `logout` calls `TokenCookieResponder.clear`, which expires
 both cookies at their respective paths; this is a no-op for a client that never
 received them (`body` transport).
 
@@ -65,7 +65,7 @@ token must be the newest access token of a live session: its `jti` must equal th
 session's `user:latest-access:<user_id>:<session_id>` key, which rotation rewrites and
 every wipe deletes. A signature outlives its session, and an old token must not be able
 to order a wipe of the sessions its subject opened since. A request whose token is missing, forged or names
-an ended session still gets its cookies expired; it simply revokes nothing
+an ended session still gets its cookies expired; it revokes nothing
 server-side. The same goes for an access token that is no longer the session's newest
 one: the session stays alive, so a client refreshes before a plain logout. The
 exception is `terminate_all_sessions`: such a request answers 401 and keeps the cookies,

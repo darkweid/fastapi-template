@@ -55,6 +55,40 @@ shares one rate limit.
 - **Backup (optional):** the `backup` compose service, profile `backup`, switched on by `BACKUP_ENABLED=true` (`deploy.sh` adds the profile). It runs the postgres image under supercronic with `infra/backup/crontab` (full backup Sundays, differential the other days, 22:00 UTC; an archive check at minute 17 of every hour; expire at 00:00 UTC), sharing the `postgres-data` volume and the `postgres-socket` volume (the unix socket pgBackRest connects through) with the server. Repository keys live in `.env.backup`, loaded into postgres and the sidecar only. The server archives WAL with `archive_command` `pgbackrest-archive-push`; the volume `postgres-data` also holds pgBackRest's spool, log and state under `/var/lib/postgresql/pgbackrest`. Operations: [backups.md](backups.md).
 - **Redis:** Cache backend with password; also the taskiq broker (Streams), the retry schedule source for delayed retries, and storage for `IdempotencyReceiver` dedup markers — no task result backend.
 
+## Database Session Limits
+Every connection of the API pool starts with server-side limits, so a request that waits
+inside an open transaction, or a query gone wrong, cannot hold its locks and its
+connection indefinitely. Values are seconds; `0` turns a limit off.
+
+- `DB_STATEMENT_TIMEOUT_SECONDS` (30): the longest a single statement may run. A
+  transaction that needs longer raises its own cap with `set_local_statement_timeout`
+  (`src/core/database/transactions.py`).
+- `DB_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS` (60): the server ends a session whose
+  transaction sits idle this long, which releases its locks.
+- `DB_TASKS_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS` (300): the same limit for the worker's
+  pool. That pool has no statement limit: its batch jobs cap themselves.
+
+A server that stops answering cannot enforce a limit, so the application also closes the
+connection itself (`src/core/database/bounded_connection.py`): 5 seconds after the
+statement limit in the API pool, and in both pools after 5 seconds without an answer to
+the check a pooled connection gets before use. `set_local_statement_timeout` moves the
+first bound too; a plain `SET LOCAL statement_timeout` above the default does not. Opening
+a connection takes at most 10 seconds.
+
+A batch (one statement executed with a list of rows, `executemany`) is limited twice: the
+server counts each row's execution, the application the whole batch. A bulk write in the
+API pool that may take longer than 35 seconds calls `set_local_statement_timeout` with the
+time of the whole batch first, or its healthy connection is closed.
+
+Without a statement limit, as in the worker's pool, only TCP keepalive notices a
+connection that dies in the middle of a statement: after about 90 seconds of waiting for
+the answer, or, when the statement itself never arrived, after the kernel's retransmission
+limit (`net.ipv4.tcp_retries2`, about 15 minutes on Linux). A slow statement on a live
+server is not cut.
+
+Migrations run with none of these, only with a
+[5-second limit on waiting for a lock](#a-migration-that-hit-a-lock-timeout).
+
 ## Resource profiles
 Boxes differ in size, so the sizing is not in the base files. `infra/docker-compose.yml`, `infra/postgres/postgresql.conf` and `infra/redis.conf` carry the local default (what a stack with an empty `RESOURCE_PROFILE` runs, `make run-dev` always); a deploy replaces them with the profile its `.env` names in `RESOURCE_PROFILE`:
 
@@ -71,7 +105,7 @@ infra/resources/<profile>/
                        # parallel workers
 ```
 
-Two ship: `stage` (a 4 CPU / 8 GB box: today's base values, `max_connections` raised to 150) and `production` (8 CPU / 16 GB, `max_connections` 180). `infra/deploy/deploy.sh` runs `check_env.py` first, which refuses an empty `RESOURCE_PROFILE`; it then reads the value (`check_env.py --get RESOURCE_PROFILE`), refuses a name outside `[a-z0-9][a-z0-9_-]*` or a profile missing either file, and adds `-f infra/resources/<profile>/compose.yml` to every compose call it makes. The overlay passes the profile name to the postgres build as `RESOURCE_PROFILE`, and `infra/postgres/Dockerfile` copies `postgres/*.conf` of that profile into `/etc/postgresql/conf.d`, which `postgresql.conf` includes last, so the profile wins. The sizing is baked into the image, not mounted: the deploy rebuilds postgres every time, and the build mounts only the selected profile's `postgres/` directory, so that directory alone joins the build cache key. A changed sizing file of the box's own profile gives a new image and `up` recreates the server on it; an edit to another profile or to any `compose.yml` rebuilds from cache and leaves the server running.
+Two ship: `stage` (a 4 CPU / 8 GB box: the base values, `max_connections` raised to 150) and `production` (8 CPU / 16 GB, `max_connections` 180). `infra/deploy/deploy.sh` runs `check_env.py` first, which refuses an empty `RESOURCE_PROFILE`; it then reads the value (`check_env.py --get RESOURCE_PROFILE`), refuses a name outside `[a-z0-9][a-z0-9_-]*` or a profile missing either file, and adds `-f infra/resources/<profile>/compose.yml` to every compose call it makes. The overlay passes the profile name to the postgres build as `RESOURCE_PROFILE`, and `infra/postgres/Dockerfile` copies `postgres/*.conf` of that profile into `/etc/postgresql/conf.d`, which `postgresql.conf` includes last, so the profile wins. The sizing is baked into the image, not mounted: the deploy rebuilds postgres every time, and the build mounts only the selected profile's `postgres/` directory, so that directory alone joins the build cache key. A changed sizing file of the box's own profile gives a new image and `up` recreates the server on it; an edit to another profile or to any `compose.yml` rebuilds from cache and leaves the server running.
 
 The Makefile does the same for every target built on its plain compose command (`make run`, `make build`, `make down`, ...): when `.env` carries a non-empty `RESOURCE_PROFILE` it appends that overlay, so an operator using `make` on a box keeps the box's sizing. `make run-dev` never takes one.
 
@@ -84,7 +118,7 @@ Adding a profile for a new box size:
 
 A plain `docker compose` on a box that creates or recreates containers (`up`, `run`, `build`) must carry the overlay, `-f infra/docker-compose.yml -f infra/resources/<profile>/compose.yml`, or it puts the stack back on the local default limits and builds postgres without the profile; `exec`, `logs` and `ps` are unaffected. Prefer `make deploy-prod` / `make deploy-image`, or the `make` targets above.
 
-Rollout: `RESOURCE_PROFILE` is a key of `.env.example`, so every deployed box's `.env` carries it (and names an existing profile) before the change that introduces profiles is merged; the deploy gate refuses a box without it. The first deploy with a profile whose values differ from what the box ran recreates postgres (a new image), redis (a new command) and nginx (new limits) - a database restart the app rides out, and the connections nginx holds dropped once.
+The first deploy with a profile whose values differ from what the box ran recreates postgres (a new image), redis (a new command) and nginx (new limits): a database restart the app rides out, and the connections nginx holds dropped once.
 
 ## Redis, not Valkey
 The template runs Redis 8 from the official image, unmodified. Redis 8 is
@@ -123,8 +157,11 @@ The cache layer (`src/core/cache/`) runs on `app.state.redis_client`, the
 application client created in `src/main/lifespan.py` and shared with auth token
 storage and the health probe, unless `CACHE_REDIS_URL` is set: then the API
 lifespan and the worker each open a client on that instance and ping it at
-startup, so a wrong URL fails either process, and only the cache uses it. With
-`CACHE_ENABLED=false` neither opens one.
+startup, so a wrong URL fails either process, and only the cache uses it. The password in
+that URL is percent-encoded. The instance may run `maxmemory-policy allkeys-lru`, and
+`/health/` does not probe it: an outage there reaches Sentry
+([security.md](security.md#cache-architecture)). With `CACHE_ENABLED=false` neither opens
+one.
 
 The rate limiter runs on the application client: `lifespan` hands it to
 `FastAPILimiter.init`. The pools that open connections, per container:
@@ -169,15 +206,11 @@ client of its own.
   profile, `infra/redis.conf` locally). When the cache outgrows its share, move
   it to a separate instance with an eviction policy (see `CACHE_REDIS_URL` above)
   rather than turning eviction on here.
-- Version counters are safe to evict. A read that finds any counter of its key
-  missing is a miss, `invalidate()`/`invalidate_tags()` delete counters, and the
-  reservation made on a miss starts the missing ones with a new generation from
-  the Redis server clock (`TIME`, microseconds), so a recreated counter never
-  addresses a value stored under an earlier generation. A value is stored only
-  while every counter still holds its reserved generation. The one way a
-  generation repeats is that clock moving backwards - a manual clock change, or a
-  failover onto a replica whose clock lags - and the exposure is bounded by the
-  value ttl.
+- Version counters are safe to evict: a missing one is a miss, and its next generation
+  comes from the Redis server clock (`TIME`, microseconds;
+  [how invalidation works](security.md#cache-architecture)). The one way a generation
+  repeats is that clock moving backwards - a manual clock change, or a failover onto a
+  replica whose clock lags - and the exposure is bounded by the value ttl.
 - A counter a reservation starts expires after five minutes
   (`RESERVATION_TTL_SECONDS`) unless a value is stored under it, so requests that
   store nothing, such as a scan over missing ids, do not fill a Redis that evicts
@@ -189,42 +222,6 @@ client of its own.
   cache) before this layer would work unmodified. Tags widen this: a read of a
   tagged entry resolves the namespace counter, every tag counter, and the value
   key in one script, so all of them must hash to the same slot.
-
-## Prerequisites
-- Python 3.14 (for local scripts/hooks)
-- Docker
-- Docker Compose
-
-## Quick Start
-```bash
-cp .env.example .env   # main env
-make run-dev          # dev images + autoreload, exposes 8000 via nginx
-# or:
-make run              # prod-like build
-make migrate          # required on first run - the stack never migrates itself
-```
-
-Open:
-- App via Nginx: http://localhost:8000
-- Docs: http://localhost:8000/docs
-- Direct app (bypass Nginx): http://localhost:8001/docs — **dev only** (`make
-  run-dev`); the base/prod stack does not publish the app port.
-
-## Common Commands
-```bash
-make                  # list every target with its description
-make run-dev          # build+up with override (reload)
-make run              # build+up prod-like
-make logs             # tail all services
-make logs s=app       # tail one service
-make migrate          # alembic upgrade head
-make migration m="add users table"  # create alembic revision
-make test             # pytest
-make test-cov         # pytest + coverage
-make lint             # pre-commit hooks
-make down             # stop stack
-make clean            # remove stack + volumes/images/orphans
-```
 
 ## Logs on a Server
 `app`, `worker` and `scheduler` log to the host journal (`logging: journald` in
@@ -277,15 +274,16 @@ disk. `/etc/rsyslog.d/10-docker-containers.conf` keeps these lines out of
 ## Database & Redis Operations
 - `make backup` — dumps the database to `backups/<UTC timestamp>.dump` with `pg_dump -Fc` (custom format, restorable with `pg_restore`). `backups/` is git-ignored; copy dumps off the server before it is rebuilt or recycled.
 - `make restore f=backups/<file>.dump` — restores from a dump with `pg_restore --clean --if-exists`, which drops conflicting existing objects before recreating them. Run it against a stopped or otherwise quiesced app to avoid restoring under live writes.
-- `make backup-info`, `make backup-now type=full|diff`, `make backup-verify`, `make backup-restore CONFIRM=1`, `make backup-bucket` — continuous backup and point-in-time recovery with pgBackRest; the runbook is [backups.md](backups.md). The logical dump above stays for copying one database around.
+- Continuous backup and point-in-time recovery with pgBackRest: [backups.md](backups.md). The logical dump above stays for copying one database around.
 - `make psql` — opens an interactive `psql` shell inside the Postgres container, authenticated with the compose-provided `POSTGRES_USER`/`POSTGRES_DB`.
 - `make redis-cli` — opens an interactive `redis-cli` shell inside the Redis container, authenticated with `REDIS_PASSWORD`.
-- `make create-admin` — bootstraps the first admin account, or promotes an existing account to admin, via `scripts/app/create_admin.py`; see the *Bootstrap the first admin* section in [README.md](../../README.md) for the environment variables it reads.
+- `make create-admin` — creates or promotes the first admin: [bootstrap.md](bootstrap.md#3-create-the-first-admin).
 
 ## Dependencies (pip-tools)
 - Source files: `infra/requirements/*.in` list direct dependencies (no pins by default).
 - Lockfiles: `infra/requirements/*.txt` are generated by `pip-compile`.
-- Update lockfiles: `make req-compile`
+- Update lockfiles: `make req-compile` (resolves only what changed in the `.in` files)
+- Bump every pin to its newest allowed release: `make req-upgrade`
 - Sync environment: `make req-sync-dev` / `make req-sync-prod`
 - Add pins/ranges in `.in` only when needed (e.g. `fastapi>=0.110,<1`), then recompile.
 - `make req-compile` runs inside `python:3.14-slim-trixie` with `linux/amd64` by default to match the production resolver context more closely.
@@ -332,20 +330,17 @@ index that has to be dropped before the next try.
 - A changed `infra/redis.conf` recreates Redis: compose does not look into a mounted file, so the deploy compares the file in the running container with the checkout. The file is tried first, in a throwaway container with the service's own command and an empty volume; one Redis does not start on fails the deploy with the running Redis untouched. The trial starts on an empty volume, so it cannot see a failure that depends on the data (a damaged AOF tail, a `maxmemory` below the data). It runs only when `redis.conf` differs, so a bad Redis command in a compose overlay or a new Redis image is not tried (CI starts Redis with the shipped profiles). Redis is away for a few seconds and reads its data back from the append-only file. Containers started by hand with `docker compose run` are left alone.
 - After a success the deploy removes this application's `sha-` images and untagged builds older than a week, and no image of another project on the server.
 - nginx is brought up to date before the app rolls, since the roll relies on it reading `app_upstream.inc`: it is recreated only when its service in `infra/docker-compose.yml` or in the resource profile's overlay changes (image, mounts, environment, limits), and that drops the connections it holds for a moment. A change to a file under `infra/nginx/` needs no recreation: the directory is mounted as `/etc/nginx/conf.d`, so the reload during the roll serves what the checkout holds. Never mount those files one by one - `git checkout` replaces a changed file with a new inode, a single-file bind mount keeps the old one, and the reload would serve the previous configuration while the `nginx -t` pre-check, in a fresh container, passed the new one.
-- CD (prod) (`.github/workflows/prod_deploy.yml`, calling `_deploy.yml`) normally triggers automatically once CI (prod) succeeds on `main`. It also accepts a manual `workflow_dispatch` run (Actions tab → *CD (prod)* → *Run workflow*, or `gh workflow run prod_deploy.yml`) — the same `PROD_DEPLOY_ENABLED` gate and `deploy-production` concurrency group apply, so a manual run still queues behind an in-flight automatic one. Its optional `image_tag` input deploys a specific already-built image tag; left blank, it computes `sha-<12>` from the dispatched commit (`main` HEAD unless another ref is picked in the UI). `stage_deploy.yml` is the same reusable workflow bound to the `stage` branch and the `staging` environment; its ref selector also defaults to `main`, so a blank `image_tag` on a stage dispatch deploys `main` HEAD unless `stage` is picked.
 - Two modes. `BUILD=1` (the default, `make deploy-prod`) builds the image on the server — the bootstrap path, before any registry exists. `BUILD=0` with `APP_IMAGE=ghcr.io/<owner>/<repo>:sha-<12>` (`make deploy-image APP_IMAGE=…`) pulls the image CI already built; this is what CD uses, so the production server never compiles.
-- `APP_IMAGE` is the only knob: unset, every service falls back to the locally built `template-app-image:latest`, so `make run` and `make run-dev` behave exactly as before.
+- `APP_IMAGE` is the only knob: unset, every service falls back to the locally built `template-app-image:latest`, which is what `make run` runs.
 - The server pulls the private package with the deploy job's own workflow token (`packages: read`), logged in for the length of the deploy and logged out after it; no registry credential is stored on the server or in the environment. A manual `make deploy-image` on the server needs a `docker login ghcr.io` of its own first. Postgres is always built on the server — CD ships application code, never the database image.
 - `infra/docker-compose.yml` is production-oriented and does not mount host source code into `app`, `worker`, or `scheduler`.
-- It publishes Nginx publicly and Postgres/Redis on `127.0.0.1` only; the app stays internal to `app-network`. Any further host port follows the same rule: bind it to `127.0.0.1` (or restrict it via a `DOCKER-USER` firewall rule) — never the short `host:container` syntax, which binds `0.0.0.0` and bypasses UFW. See `docs/readme/security.md`.
+- Any further host port is bound to `127.0.0.1` (or restricted by a `DOCKER-USER` firewall rule). The short `host:container` syntax binds `0.0.0.0` and [bypasses UFW](security.md#host-port-exposure-docker--ufw).
 - Source bind mounts remain only in `infra/docker-compose.override.yml` for local development.
-- `infra/nginx/security_headers.inc` sets baseline security headers at the reverse-proxy layer, included by every server and every JSON error page, while the FastAPI app keeps the same headers as a fallback for direct app access and tests; `proxy.inc` hides the app's copies so a proxied response carries each once. The proxy body itself lives in `infra/nginx/proxy.inc`, shared with the TLS server so the two cannot drift apart. Dev serves the same `app.conf`, only on a different published port.
-- The app server answers only for the names in its `server_name` (`localhost 127.0.0.1` out of the box). Every other Host lands on a `default_server` that closes the connection without an answer (444), and under TLS an unknown SNI name is refused during the handshake (`ssl_reject_handshake`). **Add the API's hostname to `server_name` before the first deploy**, and the host's IP address if anything calls it by IP - until then every request is dropped.
-- The app does not redirect a path to its slash-twin (`redirect_slashes=False` in `src/main/web.py`): Starlette built that redirect from the Host header and lost the proxy's port, so a forged Host made it an open redirect. A route is served exactly as declared; `/live` answers 404 where `/live/` exists.
-- TLS terminates at Nginx: replace the content of `infra/nginx/app.conf` with `infra/nginx/tls.conf.example`, put the certificate under `infra/nginx/certs/` (git-ignored) and set the real hostname. It redirects plain http to https and leaves the ACME challenge path reachable.
-- `Strict-Transport-Security` comes from the application, not from Nginx — one header, one source. It is only appropriate once clients actually reach the site over HTTPS end to end.
-- `infra/ansible` provisions the host: users, key-only SSH, Docker, UFW plus a fail-closed `DOCKER-USER` chain installed as a systemd unit, the application checkout. See `infra/ansible/README.md`.
-- `client_max_body_size 20m` is the current default, kept in sync with `S3_MAX_UPLOAD_SIZE_BYTES`. Change both together if the project needs larger uploads. It is the limit for uploads only: the application refuses any other body over 1 MiB (`src/core/body_limit.py`). Nginx answers some errors itself - 400 (a malformed request line such as `/%00`, oversized headers), 405 (a method outside GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS, TRACE included), 413, 414, 421, 429 (its flood limits, see [security.md](security.md#nginx-hardening)), 502 and 504 - so `error_pages.inc` rewrites those into the same `{"code", "message"}` JSON the app returns. Every server includes it, the default ones too: a request line nginx cannot parse is refused before the Host is read, by the default server.
-- Probes: `/live/` has no dependencies and is what the `app` container healthcheck polls. Plain Compose never restarts a container on a failed healthcheck — what an `unhealthy` app used to cost was `depends_on: service_healthy`, which kept nginx from starting, plus a misleading `docker ps`; under an orchestrator or an autoheal sidecar it costs the container. `/ready/` returns 503 while Postgres is unreachable or the connection pool cannot hand out a connection within two seconds — the gate to put in front of a load balancer. `/health/` is the detailed report for monitoring and always answers 200, with `"status": "degraded"` and a per-dependency breakdown, precisely so the body survives the outage it describes. `/live/` is public; nginx serves `/ready/` and `/health/` only to loopback and private networks (`infra/nginx/proxy.inc`) and answers everyone else the JSON 404 of a missing route, since each call costs a Postgres query and a Redis ping and logs a warning per call during an outage. The `app-network` gateways are denied even though they are private: Docker forwards published-port connections it proxies from there. None of them reports to Sentry: they run on a timer, and a single outage would file one event per poll.
+- Dev serves the same `infra/nginx/app.conf` as a server, on another published port. What nginx refuses, answers itself and sends as headers: [security.md](security.md#nginx-hardening).
+- `server_name` is `localhost 127.0.0.1` out of the box: add the API's hostname [before the first deploy](bootstrap.md#6-first-deploy), and the host's IP address if anything calls it by IP.
+- The app does not redirect a path to its slash-twin (`redirect_slashes=False` in `src/main/web.py`): Starlette builds that redirect from the Host header and loses the proxy's port, so a forged Host would make it an open redirect. A route is served exactly as declared; `/live` answers 404 where `/live/` exists.
+- TLS terminates at Nginx: [the setup](bootstrap.md#6-first-deploy). `tls.conf.example` redirects plain http to https and leaves the ACME challenge path reachable.
+- `client_max_body_size 20m` is the limit for uploads, kept in sync with `S3_MAX_UPLOAD_SIZE_BYTES`: change both together. Every other body stops at [1 MiB](security.md#request-body-limits).
+- Probes: `/live/` has no dependencies and is what the `app` container healthcheck polls. Plain Compose never restarts a container on a failed healthcheck; an orchestrator or an autoheal sidecar does. `/ready/` returns 503 while Postgres is unreachable or the connection pool cannot hand out a connection within two seconds — the gate to put in front of a load balancer. `/health/` is the detailed report for monitoring and always answers 200, with `"status": "degraded"` and a per-dependency breakdown, precisely so the body survives the outage it describes. `/live/` is public; nginx serves `/ready/` and `/health/` only to loopback and private networks (`infra/nginx/proxy.inc`; on a server, `docker compose -f infra/docker-compose.yml exec app wget -qO- http://127.0.0.1:8001/ready/`) and answers everyone else the JSON 404 of a missing route, since each call costs a Postgres query and a Redis ping and logs a warning per call during an outage. The `app-network` gateways are denied even though they are private: Docker forwards published-port connections it proxies from there. None of them reports to Sentry: they run on a timer, and a single outage would file one event per poll.
 - Liveness independence covers a running process, not a restarting one: `verify_redis_client` (`src/core/redis/lifecycle.py`) pings Redis at startup and raises, so a container restarted during a Redis outage never reaches `/live/` at all.
 - `worker` has no HTTP surface. taskiq restarts a crashed process for ever, so the container stays up even when no process survives its start; its healthcheck (`python -m taskiq_worker.worker_heartbeat`) therefore asserts a heartbeat of every one of the `WORKER_PROCESSES` processes. A process touches a file in `/dev/shm` every 5 seconds from its event loop, first after 15 seconds of listening, and a heartbeat older than 30 seconds is stale. So a crash loop, one process that keeps dying and a blocked event loop all turn the container `unhealthy`, about two minutes after the start or the block, and a deploy rolls back. The file, unlike a Redis key, does not depend on Redis: a listening process that loses Redis keeps running, tries again every second and stays `healthy` however long the outage lasts, so `healthy` means the processes are alive, not that tasks are being taken - look at the `redis` healthcheck and the `[worker] Redis is degraded` Sentry report for that. A process that starts while Redis is away exits and is restarted until it answers, which does turn the container `unhealthy`. `WORKER_PROCESSES` below 1 is `unhealthy` too. A process that survives longer than 15 seconds before each crash still looks alive. The `scheduler` check (`python -m taskiq_worker.heartbeat`) asserts the heartbeat its schedule loop writes to Redis once a minute.
