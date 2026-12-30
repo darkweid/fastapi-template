@@ -7,7 +7,7 @@ from redis.asyncio.connection import (
     SSLConnection,
     UnixDomainSocketConnection,
 )
-from redis.exceptions import ConnectionError, TimeoutError
+import redis.exceptions as redis_exc
 
 from src.core.redis.pool import WaitingConnectionPool
 from src.main.config import config
@@ -28,7 +28,7 @@ class _ReconnectOnFailedHealthCheck(AbstractConnection):
     async def check_health(self) -> None:
         try:
             await super().check_health()  # type: ignore[no-untyped-call]
-        except (ConnectionError, TimeoutError):
+        except (redis_exc.ConnectionError, redis_exc.TimeoutError):
             # One fresh connect, which raises if Redis is really down. Without
             # its own health check: the PING deadline has not moved, so it would
             # land back here.

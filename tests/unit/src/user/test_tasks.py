@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
-from redis.exceptions import ConnectionError as RedisConnectionError
+import redis.exceptions as redis_exc
 from sqlalchemy.exc import DBAPIError
 
 from src.core.auth.challenges import ActiveChallengeRegistry
@@ -194,7 +194,7 @@ async def test_a_redis_outage_ends_the_cleanup_and_is_reported_once(
     users = FakeUsersRepository(_ids(1), _ids(1))
     run = CleanupRun(monkeypatch, users, fake_redis, cache)
     monkeypatch.setattr(
-        fake_redis, "delete", AsyncMock(side_effect=RedisConnectionError("down"))
+        fake_redis, "delete", AsyncMock(side_effect=redis_exc.ConnectionError("down"))
     )
 
     assert await run() == "Deleted 0 unverified users."

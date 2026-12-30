@@ -6,6 +6,7 @@ runs, and an exception raised in `pre_execute` leaves the message unacked for ev
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import uuid4
 
@@ -17,6 +18,7 @@ from taskiq.receiver import Receiver
 from taskiq.result import TaskiqResult
 
 from loggers import get_logger
+from src.core.redis.delete_if_value import delete_if_value
 from src.core.request_context import request_id_var
 from taskiq_worker.dependencies import get_marker_redis_singleton
 from taskiq_worker.worker_heartbeat import keep_heartbeat
@@ -37,23 +39,9 @@ CLAIM_RENEW_INTERVAL_SECONDS = 20
 MAX_UNKNOWN_TASK_DELIVERIES = 12
 UNKNOWN_TASK_COUNTER_TTL_SECONDS = 86400
 
-RELEASE_CLAIM_SCRIPT = """
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-    return redis.call('DEL', KEYS[1])
-end
-return 0
-"""
-
-# A claim that is gone is taken again: it lapsed in a Redis outage, or the run
-# never got it because Redis was away at its start.
-RENEW_CLAIM_SCRIPT = """
-local owner = redis.call('GET', KEYS[1])
-if not owner or owner == ARGV[1] then
-    redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
-    return 1
-end
-return 0
-"""
+RENEW_CLAIM_SCRIPT = (
+    Path(__file__).with_name("renew_claim.lua").read_text(encoding="utf-8")
+)
 
 
 def build_idempotency_marker_key(task_id: str) -> str:
@@ -279,14 +267,11 @@ class IdempotencyReceiver(Receiver):
             logger.warning("Failed to set idempotency marker for task %s", task_id)
 
     async def _release_claim(self, task_id: str, token: str) -> None:
-        # Compare and delete in one step: a run that outlived its claim must not
-        # delete the claim a reclaimed delivery took after it expired.
+        # A run that outlived its claim must not delete the claim a reclaimed
+        # delivery took after it expired.
         try:
-            await cast(
-                Awaitable[int],
-                self._marker_client.eval(
-                    RELEASE_CLAIM_SCRIPT, 1, build_running_claim_key(task_id), token
-                ),
+            await delete_if_value(
+                build_running_claim_key(task_id), token, self._marker_client
             )
         except Exception:
             # The claim still expires on its own; a retry arriving before that

@@ -7,10 +7,6 @@ ROTATE_REFRESH_TOKEN_SCRIPT = (
     Path(__file__).with_name("rotate_refresh_token.lua").read_text(encoding="utf-8")
 )
 
-CONSUME_CHALLENGE_SCRIPT = (
-    Path(__file__).with_name("consume_challenge.lua").read_text(encoding="utf-8")
-)
-
 TAKE_LOGIN_SLOT_SCRIPT = (
     Path(__file__).with_name("take_login_slot.lua").read_text(encoding="utf-8")
 )

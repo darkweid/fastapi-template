@@ -6,7 +6,7 @@ from contextlib import suppress
 from unittest.mock import AsyncMock
 
 import pytest
-from redis.exceptions import ConnectionError as RedisConnectionError
+import redis.exceptions as redis_exc
 
 from scripts.app.create_admin import ensure_admin
 from src.core.auth.send_throttle import BUSY_AFTER_SENDS, SEND_INTERVAL_SECONDS
@@ -189,12 +189,12 @@ async def test_no_count_outlives_its_link_when_redis_fails(
 
     async def fail_once_the_link_is_gone(*keys: str) -> int:
         if not await mailbox.redis.exists(link):
-            raise RedisConnectionError("down")
+            raise redis_exc.ConnectionError("down")
         return await delete(*keys)
 
     monkeypatch.setattr(mailbox.redis, "delete", fail_once_the_link_is_gone)
 
-    with suppress(RedisConnectionError):
+    with suppress(redis_exc.ConnectionError):
         if flow == "reset":
             await mailbox.confirm(token)
         elif flow == "verification":

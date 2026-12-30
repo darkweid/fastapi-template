@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 import json
 from typing import Any
 from unittest.mock import AsyncMock
@@ -129,7 +129,7 @@ async def test_a_replay_inside_the_grace_window_gets_the_same_pair(
     """A mobile client whose refresh response was lost retries with the token it
     still holds; a 401 there signs it out for a network blip, and a new pair
     would leave the first one live beside it."""
-    rotated_at = datetime.fromtimestamp(FROZEN_NOW, tz=timezone.utc)
+    rotated_at = datetime.fromtimestamp(FROZEN_NOW, tz=UTC)
     monkeypatch.setattr(tokens, "get_utc_now", ProvideValue(rotated_at))
     payload, rotated = await _rotate_once(fake_redis, monkeypatch, grace=30)
     # The replay is signed from the marker, never from the clock of the retry.

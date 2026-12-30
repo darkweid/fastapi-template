@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -35,7 +35,7 @@ def test_dumps_pydantic_model_and_loads_typed() -> None:
     serializer = JsonSerializer()
     model = SampleModel(
         id=uuid4(),
-        created_at=datetime(2030, 1, 1, tzinfo=timezone.utc),
+        created_at=datetime(2030, 1, 1, tzinfo=UTC),
         amount=Decimal("10.50"),
     )
 

@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 from aiosmtplib import SMTPRecipientRefused, SMTPRecipientsRefused
 import pytest
-from redis.exceptions import ConnectionError as RedisConnectionError
+import redis.exceptions as redis_exc
 from sqlalchemy.exc import OperationalError
 
 from src.core.auth.send_throttle import claim_send_slot
@@ -362,7 +362,7 @@ async def test_a_challenge_stored_with_a_lost_reply_is_taken_back(
 
     async def lose_reply(*args: Any, **kwargs: Any) -> bool:
         await store(*args, **kwargs)
-        raise RedisConnectionError("reply lost")
+        raise redis_exc.ConnectionError("reply lost")
 
     with monkeypatch.context() as lossy:
         lossy.setattr(fake_redis, "set", lose_reply)
@@ -394,7 +394,7 @@ async def test_a_failed_store_takes_back_no_challenge_but_its_own(
     key = USER_AUTH_REALM.keys.one_time(VERIFICATION_PURPOSE, EMAIL)
     await fake_redis.set(key, "newer-jti", ex=600)
     monkeypatch.setattr(
-        fake_redis, "set", AsyncMock(side_effect=RedisConnectionError("down"))
+        fake_redis, "set", AsyncMock(side_effect=redis_exc.ConnectionError("down"))
     )
 
     with pytest.raises(ScrubbedError, match="^ConnectionError$"):

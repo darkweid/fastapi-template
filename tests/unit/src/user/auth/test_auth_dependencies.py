@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 import json
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -209,7 +209,7 @@ async def test_get_logout_identity_ignores_a_token_for_another_product(
 @pytest.mark.asyncio
 async def test_verify_jti_expired_token(fake_redis: InMemoryRedis) -> None:
     payload = build_access_payload("user-1")
-    payload["exp"] = int((datetime.now(timezone.utc) - timedelta(hours=1)).timestamp())
+    payload["exp"] = int((datetime.now(UTC) - timedelta(hours=1)).timestamp())
     token = encode_token(payload, config.jwt.JWT_USER_SECRET_KEY)
 
     with pytest.raises(TokenExpiredError, match="Token expired") as exc_info:

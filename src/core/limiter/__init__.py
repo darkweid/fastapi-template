@@ -1,5 +1,6 @@
 from ipaddress import ip_network
 from math import ceil
+from pathlib import Path
 
 from fastapi import Request, Response
 import redis.asyncio as aredis
@@ -7,7 +8,6 @@ import redis.asyncio as aredis
 from loggers import get_logger
 from src.core.errors.describe import describe_error
 from src.core.errors.exceptions import TooManyRequestsException
-from src.core.limiter.script import lua_script
 from src.core.request_ip import get_client_ip
 
 logger = get_logger(__name__)
@@ -44,7 +44,9 @@ class FastAPILimiter:
     redis: aredis.Redis | None = None
     prefix: str = "limiter"
     lua_sha: str | None = None
-    lua_script: str = lua_script
+    lua_script: str = (
+        Path(__file__).with_name("fixed_window.lua").read_text(encoding="utf-8")
+    )
 
     @classmethod
     async def init(cls, redis_client: aredis.Redis, prefix: str | None = None) -> None:

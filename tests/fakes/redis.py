@@ -10,7 +10,6 @@ import redis.exceptions as redis_exc
 
 from src.core.auth.redis_scripts import (
     CLAIM_SEND_SLOT_SCRIPT,
-    CONSUME_CHALLENGE_SCRIPT,
     GIVE_BACK_LOGIN_SLOT_SCRIPT,
     ROTATE_REFRESH_TOKEN_SCRIPT,
     TAKE_LOGIN_SLOT_SCRIPT,
@@ -22,7 +21,8 @@ from src.core.cache.redis_scripts import (
     CACHE_RESERVE_SCRIPT,
     CACHE_SET_SCRIPT,
 )
-from taskiq_worker.receiver import RELEASE_CLAIM_SCRIPT, RENEW_CLAIM_SCRIPT
+from src.core.redis.delete_if_value import DELETE_IF_VALUE_SCRIPT
+from taskiq_worker.receiver import RENEW_CLAIM_SCRIPT
 
 
 def _normalize_key(key: str | bytes) -> str:
@@ -381,8 +381,8 @@ class InMemoryRedis:
         normalized = script.strip()
         if normalized == ROTATE_REFRESH_TOKEN_SCRIPT.strip():
             return self._eval_rotate_refresh_token(numkeys, *keys_and_args)
-        if normalized == CONSUME_CHALLENGE_SCRIPT.strip():
-            return self._eval_consume_challenge(numkeys, *keys_and_args)
+        if normalized == DELETE_IF_VALUE_SCRIPT.strip():
+            return self._eval_delete_if_value(numkeys, *keys_and_args)
         if normalized == TAKE_LOGIN_SLOT_SCRIPT.strip():
             return self._eval_take_login_slot(*keys_and_args)
         if normalized == GIVE_BACK_LOGIN_SLOT_SCRIPT.strip():
@@ -393,11 +393,6 @@ class InMemoryRedis:
             return 0
         if normalized == CLAIM_SEND_SLOT_SCRIPT.strip():
             return self._eval_claim_send_slot(*keys_and_args)
-        if normalized == RELEASE_CLAIM_SCRIPT.strip():
-            key = _normalize_key(keys_and_args[0])
-            if self._read(key) != _normalize_value(keys_and_args[1]):
-                return 0
-            return self._drop(key)
         if normalized == RENEW_CLAIM_SCRIPT.strip():
             key = _normalize_key(keys_and_args[0])
             token = _normalize_value(keys_and_args[1])
@@ -537,16 +532,13 @@ class InMemoryRedis:
         self._expire(key, int(day))
         return 1
 
-    def _eval_consume_challenge(self, numkeys: int, *keys_and_args: Any) -> str:
+    def _eval_delete_if_value(self, numkeys: int, *keys_and_args: Any) -> str:
         if numkeys not in (1, 2):
-            raise ValueError("CONSUME_CHALLENGE_SCRIPT expects 1 or 2 keys.")
+            raise ValueError("DELETE_IF_VALUE_SCRIPT expects 1 or 2 keys.")
 
         keys = [_normalize_key(key) for key in keys_and_args[:numkeys]]
-        challenge_key = keys[0]
-        presented_value = _normalize_value(keys_and_args[numkeys])
-
-        self._purge_expired(challenge_key)
-        if self._store.get(challenge_key) != presented_value:
+        self._purge_expired(keys[0])
+        if self._store.get(keys[0]) != _normalize_value(keys_and_args[numkeys]):
             return "INVALID"
 
         for key in keys:

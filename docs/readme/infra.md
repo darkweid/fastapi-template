@@ -215,7 +215,7 @@ client of its own.
   (`RESERVATION_TTL_SECONDS`) unless a value is stored under it, so requests that
   store nothing, such as a scan over missing ids, do not fill a Redis that evicts
   nothing. A value that takes longer than that to compute may not be stored.
-- The cache's Lua scripts (`src/core/cache/scripts/*.lua`) address multiple keys
+- The cache's Lua scripts (`src/core/cache/*.lua`) address multiple keys
   per invocation without hash tags, so as written they run correctly against a
   single Redis instance but not against a sharded Redis Cluster — a cluster
   deployment needs hash-tagged keys (or a separate non-clustered instance for the

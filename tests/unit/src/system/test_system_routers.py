@@ -1,6 +1,5 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
-from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI
 import httpx2
@@ -155,7 +154,7 @@ async def test_check_health_keeps_answering_when_postgres_is_down(
 
 @pytest.mark.asyncio
 async def test_get_utc_time(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
-    fixed_now = datetime(2024, 1, 1, 12, 30, 45, 123456, tzinfo=ZoneInfo("UTC"))
+    fixed_now = datetime(2024, 1, 1, 12, 30, 45, 123456, tzinfo=UTC)
     monkeypatch.setattr(routers, "get_utc_now", ProvideValue(fixed_now))
 
     transport = httpx2.ASGITransport(app=app)

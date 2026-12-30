@@ -3,7 +3,7 @@ import time
 from typing import ClassVar
 
 from fastapi import Request, Response
-import redis.exceptions as redisExc
+import redis.exceptions as redis_exc
 
 from loggers import get_logger
 from src.core.errors.describe import describe_error
@@ -72,13 +72,13 @@ class RateLimiter:
         arguments = (1, key, str(self.times), str(self.milliseconds))
         try:
             return int(await redis.evalsha(sha, *arguments))
-        except redisExc.NoScriptError:
+        except redis_exc.NoScriptError:
             sha = await redis.script_load(FastAPILimiter.lua_script)
             FastAPILimiter.lua_sha = sha
             return int(await redis.evalsha(sha, *arguments))
 
     def _check_limit_with_fallback(
-        self, key: str, redis_error: redisExc.RedisError
+        self, key: str, redis_error: redis_exc.RedisError
     ) -> int:
         logger.error(
             "[RateLimiter] %s: %s. Using in-memory fallback limiter.",
@@ -96,7 +96,7 @@ class RateLimiter:
     async def _check_limit(self, key: str) -> int:
         try:
             result = await self._eval_redis_limit(key)
-        except redisExc.RedisError as exc:
+        except redis_exc.RedisError as exc:
             return self._check_limit_with_fallback(key, exc)
         # Only an admitted call writes (INCR/SET); an out-of-memory Redis still
         # answers the reads of a refused one, which would close the incident too

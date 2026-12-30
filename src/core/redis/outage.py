@@ -1,4 +1,4 @@
-from redis import exceptions as redis_exc
+import redis.exceptions as redis_exc
 
 UNREACHABLE_ERRORS = (redis_exc.ConnectionError, redis_exc.TimeoutError)
 OUTAGE_ERRORS = (

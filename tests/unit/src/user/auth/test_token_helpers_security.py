@@ -1,10 +1,10 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
 import jwt
 import pytest
-from redis.exceptions import ConnectionError as RedisConnectionError
+import redis.exceptions as redis_exc
 
 from src.core.auth.credentials import verify_jti
 import src.core.auth.one_time_tokens as one_time_tokens
@@ -77,7 +77,7 @@ def _patch_config(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_create_access_token_stores_jti(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fixed_now = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    fixed_now = datetime(2024, 1, 1, tzinfo=UTC)
     monkeypatch.setattr(tokens, "get_utc_now", ProvideValue(fixed_now))
 
     token = await tokens.create_access_token(
@@ -100,7 +100,7 @@ async def test_create_access_token_stores_jti(
 async def test_create_refresh_token_stores_jti(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fixed_now = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    fixed_now = datetime(2024, 1, 1, tzinfo=UTC)
     monkeypatch.setattr(tokens, "get_utc_now", ProvideValue(fixed_now))
 
     token = await tokens.create_refresh_token(
@@ -122,7 +122,7 @@ async def test_create_refresh_token_stores_jti(
 async def test_issue_one_time_token_stores_active_jti_for_verification(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fixed_now = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    fixed_now = datetime(2024, 1, 1, tzinfo=UTC)
     monkeypatch.setattr(tokens, "get_utc_now", ProvideValue(fixed_now))
 
     # The core neither lowercases nor validates: normalization is the
@@ -214,7 +214,7 @@ async def test_issue_one_time_token_invalidates_previous_jti_for_verification(
 async def test_issue_one_time_token_stores_active_jti_for_reset_password(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fixed_now = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    fixed_now = datetime(2024, 1, 1, tzinfo=UTC)
     monkeypatch.setattr(tokens, "get_utc_now", ProvideValue(fixed_now))
 
     token, _ = await one_time_tokens.issue_one_time_token(
@@ -488,9 +488,11 @@ async def test_a_session_whose_invalidation_failed_is_still_there_to_end(
     await fake_redis.zadd(AUTH_KEYS.sessions("1"), {"s1": FROZEN_NOW + 60})
     fake_redis.fail_next_commands()
     # Fails a ZREM sent on its own after the DEL, outside the transaction.
-    monkeypatch.setattr(fake_redis, "zrem", AsyncMock(side_effect=RedisConnectionError))
+    monkeypatch.setattr(
+        fake_redis, "zrem", AsyncMock(side_effect=redis_exc.ConnectionError)
+    )
 
-    with pytest.raises(RedisConnectionError):
+    with pytest.raises(redis_exc.ConnectionError):
         await token_helpers.invalidate_session("1", "s1", fake_redis, keys=AUTH_KEYS)
 
     assert await fake_redis.exists(refresh_jti_key("1", "s1")) == 1
@@ -503,7 +505,7 @@ async def test_refresh_rotation_invalidates_previous_access_token_for_same_sessi
     fake_redis: InMemoryRedis,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fixed_now = datetime.now(timezone.utc)
+    fixed_now = datetime.now(UTC)
     monkeypatch.setattr(tokens, "get_utc_now", ProvideValue(fixed_now))
 
     access_token_before_refresh = await tokens.create_access_token(

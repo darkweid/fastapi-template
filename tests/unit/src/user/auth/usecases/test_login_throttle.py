@@ -2,7 +2,7 @@ import asyncio
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from redis.exceptions import ConnectionError as RedisConnectionError
+import redis.exceptions as redis_exc
 
 from src.core.errors.exceptions import (
     InstanceProcessingException,
@@ -286,7 +286,7 @@ async def test_a_slot_that_cannot_be_returned_hides_no_error(
         login_usecase, "verify_password", AsyncMock(side_effect=MemoryError("hasher"))
     )
     use_case = LoginUserUseCase(uow, fake_redis)
-    give_back = AsyncMock(side_effect=RedisConnectionError("down"))
+    give_back = AsyncMock(side_effect=redis_exc.ConnectionError("down"))
     monkeypatch.setattr(use_case.throttle, "give_back", give_back)
 
     with pytest.raises(MemoryError, match="hasher"):

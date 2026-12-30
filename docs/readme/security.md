@@ -70,7 +70,7 @@ All authentication flows log emails in masked form: `ab***@cd***`. Used across t
 
 ## Rate Limiting
 
-`src/core/limiter/depends.py`, `src/core/limiter/script.py`
+`src/core/limiter/depends.py`, `src/core/limiter/fixed_window.lua`
 
 Redis-backed **fixed window** counter via Lua script:
 - Configurable per-endpoint limits (requests, time window); the counter and its

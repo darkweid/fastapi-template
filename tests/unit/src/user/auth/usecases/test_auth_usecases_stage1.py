@@ -1,10 +1,10 @@
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import jwt
 import pytest
-from redis.exceptions import ConnectionError as RedisConnectionError
+import redis.exceptions as redis_exc
 
 from src.core.auth.send_throttle import ThrottleSlot
 from src.core.errors.exceptions import InstanceProcessingException
@@ -415,8 +415,8 @@ async def test_reset_password_confirm_invalid_mode(
     payload = {
         "email": "user@example.com",
         "mode": "other",
-        "iat": int(datetime.now(timezone.utc).timestamp()),
-        "exp": int((datetime.now(timezone.utc) + timedelta(hours=1)).timestamp()),
+        "iat": int(datetime.now(UTC).timestamp()),
+        "exp": int((datetime.now(UTC) + timedelta(hours=1)).timestamp()),
         "iss": config.jwt.JWT_ISSUER,
         "aud": config.jwt.JWT_AUDIENCE,
         "sub": "user@example.com",
@@ -600,7 +600,7 @@ async def test_register_sends_unthrottled_while_redis_is_down(
     users_repo = FakeUsersRepository()
     uow = build_uow(fake_session, users_repo)
     notifier = FakeEmailNotifier()
-    notifier.send.side_effect = [RedisConnectionError("down"), None]
+    notifier.send.side_effect = [redis_exc.ConnectionError("down"), None]
 
     await RegisterUseCase(uow=uow, notifier=notifier).execute(data=registration())
 

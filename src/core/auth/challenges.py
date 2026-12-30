@@ -1,30 +1,10 @@
-from collections.abc import Awaitable
-from typing import cast
-
 from redis.asyncio import Redis
 
 from src.core.auth.realm import AuthRealm
-from src.core.auth.redis_scripts import CONSUME_CHALLENGE_SCRIPT
 from src.core.errors.exceptions import UnauthorizedException
+from src.core.redis.delete_if_value import delete_if_value
 
 INVALID_CHALLENGE_MESSAGE = "Invalid or expired token."
-
-
-async def delete_if_value(
-    key: str, value: str, redis_client: Redis, *, also_delete: str | None = None
-) -> bool:
-    """Delete the key, and `also_delete` with it, only while it holds `value`."""
-    keys = [key] if also_delete is None else [key, also_delete]
-    verdict = await cast(
-        Awaitable[str],
-        redis_client.eval(
-            CONSUME_CHALLENGE_SCRIPT,
-            len(keys),
-            *keys,
-            value,
-        ),
-    )
-    return verdict == "OK"
 
 
 class ActiveChallengeRegistry:

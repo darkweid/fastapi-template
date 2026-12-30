@@ -1,6 +1,6 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 from typing import Any, NamedTuple, Protocol, TypeVar
 
 T = TypeVar("T")
@@ -40,7 +40,7 @@ class CacheLookup(NamedTuple):
     reservation: CacheReservation | None = None
 
 
-class CacheScope(str, Enum):
+class CacheScope(StrEnum):
     PUBLIC = "public"
     PRIVATE = "private"
 

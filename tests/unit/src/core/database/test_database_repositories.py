@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 import enum
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -126,7 +126,7 @@ class RepositorySession:
         self.info: dict[str, Any] = {}
 
 
-FIXED_NOW = datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+FIXED_NOW = datetime(2024, 1, 1, 12, 0, 0, tzinfo=UTC)
 
 
 def fixed_utc_now() -> datetime:

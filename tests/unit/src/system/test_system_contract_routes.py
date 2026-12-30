@@ -1,5 +1,4 @@
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import UTC, datetime
 
 import pytest
 
@@ -9,7 +8,7 @@ from src.system import routers
 from tests.helpers.overrides import DependencyOverrides
 from tests.helpers.providers import ProvideAsyncValue, ProvideValue
 
-FIXED_TIME = datetime(2024, 1, 1, 12, 0, 0, tzinfo=ZoneInfo("UTC"))
+FIXED_TIME = datetime(2024, 1, 1, 12, 0, 0, tzinfo=UTC)
 
 
 def fixed_utc_now() -> datetime:
