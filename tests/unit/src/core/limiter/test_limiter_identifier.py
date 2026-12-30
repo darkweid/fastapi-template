@@ -31,7 +31,6 @@ def limiter_state() -> Iterator[None]:
     RateLimiter._degradation_reporter = prev_reporter
 
 
-@pytest.mark.asyncio
 async def test_default_identifier_ignores_forwarded_for_header() -> None:
     plain = build_request(path="/test")
     forged = build_request(
@@ -42,14 +41,12 @@ async def test_default_identifier_ignores_forwarded_for_header() -> None:
     assert await default_identifier(plain) == await default_identifier(forged)
 
 
-@pytest.mark.asyncio
 async def test_default_identifier_uses_peer_address() -> None:
     request = build_request(path="/test")
 
     assert await default_identifier(request) == "127.0.0.1"
 
 
-@pytest.mark.asyncio
 async def test_unique_forwarded_for_per_request_shares_one_limit_window(
     limiter_state: None,
     fake_redis: InMemoryRedis,
@@ -76,7 +73,6 @@ async def other_endpoint() -> None:
     return None
 
 
-@pytest.mark.asyncio
 async def test_path_ids_share_one_limit_window(
     limiter_state: None,
     fake_redis: InMemoryRedis,
@@ -95,7 +91,6 @@ async def test_path_ids_share_one_limit_window(
     assert len(set(fake_redis.evalsha_keys)) == 1
 
 
-@pytest.mark.asyncio
 async def test_different_endpoints_keep_separate_limit_windows(
     limiter_state: None,
     fake_redis: InMemoryRedis,
@@ -113,7 +108,6 @@ async def test_different_endpoints_keep_separate_limit_windows(
     assert len(set(fake_redis.evalsha_keys)) == 2
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("host", "expected"),
     [

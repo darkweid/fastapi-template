@@ -45,7 +45,6 @@ def override_tasks_redis_client(fake_redis: InMemoryRedis) -> Generator[None]:
     del broker.dependency_overrides[get_tasks_redis_client]
 
 
-@pytest.mark.asyncio
 async def test_kiq_resolves_redis_client_through_broker_dependency_injection(
     fake_redis: InMemoryRedis,
     override_tasks_redis_client: None,
@@ -64,7 +63,6 @@ async def test_kiq_resolves_redis_client_through_broker_dependency_injection(
     assert mock_mailer.sent_template_emails[0]["recipients"] == ["user@example.com"]
 
 
-@pytest.mark.asyncio
 async def test_get_tasks_redis_client_reuses_same_client_across_calls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -81,7 +79,6 @@ async def test_get_tasks_redis_client_reuses_same_client_across_calls(
     fake_client.aclose.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_close_tasks_redis_client_closes_and_clears_singleton(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -97,7 +94,6 @@ async def test_close_tasks_redis_client_closes_and_clears_singleton(
     assert tasks_dependencies._tasks_redis.client is None
 
 
-@pytest.mark.asyncio
 async def test_close_tasks_redis_client_is_a_noop_without_a_client() -> None:
     await close_tasks_redis_client()
 

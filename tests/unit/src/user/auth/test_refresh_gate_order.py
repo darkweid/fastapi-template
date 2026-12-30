@@ -62,7 +62,6 @@ def _limiter_keys(fake_redis: InMemoryRedis) -> list[str]:
     return [key for key in fake_redis.evalsha_keys if key.startswith(prefix)]
 
 
-@pytest.mark.asyncio
 async def test_csrf_failure_does_not_consume_the_session_rate_limit(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -102,7 +101,6 @@ async def test_csrf_failure_does_not_consume_the_session_rate_limit(
     ), f"The session-scoped limiter ran before the CSRF gate: {keys}"
 
 
-@pytest.mark.asyncio
 async def test_valid_csrf_consumes_the_rate_limit_of_its_session_alone(
     async_client,
     dependency_overrides: DependencyOverrides,

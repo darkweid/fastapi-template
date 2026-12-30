@@ -56,7 +56,6 @@ def journal(monkeypatch: pytest.MonkeyPatch) -> Journal:
     return journal
 
 
-@pytest.mark.asyncio
 async def test_send_verification_email_creates_token_and_sends_email(
     fake_redis: InMemoryRedis,
     monkeypatch: pytest.MonkeyPatch,
@@ -88,7 +87,6 @@ async def test_send_verification_email_creates_token_and_sends_email(
     )
 
 
-@pytest.mark.asyncio
 async def test_send_verification_email_cleans_up_token_and_throttle_on_failure(
     fake_redis: InMemoryRedis,
     monkeypatch: pytest.MonkeyPatch,
@@ -122,7 +120,6 @@ async def test_send_verification_email_cleans_up_token_and_throttle_on_failure(
     assert await fake_redis.exists("throttle:key") == 0
 
 
-@pytest.mark.asyncio
 async def test_send_reset_password_email_creates_token_and_sends_email(
     fake_redis: InMemoryRedis,
     monkeypatch: pytest.MonkeyPatch,
@@ -154,7 +151,6 @@ async def test_send_reset_password_email_creates_token_and_sends_email(
     )
 
 
-@pytest.mark.asyncio
 async def test_send_reset_password_email_cleans_up_token_and_throttle_on_failure(
     fake_redis: InMemoryRedis,
     monkeypatch: pytest.MonkeyPatch,
@@ -188,7 +184,6 @@ async def test_send_reset_password_email_cleans_up_token_and_throttle_on_failure
     assert await fake_redis.exists("throttle:key") == 0
 
 
-@pytest.mark.asyncio
 async def test_send_verification_email_releases_throttle_when_token_creation_fails(
     fake_redis: InMemoryRedis,
     monkeypatch: pytest.MonkeyPatch,

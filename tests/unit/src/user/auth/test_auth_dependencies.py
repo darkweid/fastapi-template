@@ -73,7 +73,6 @@ def encode_token(payload: dict[str, object], secret: str) -> str:
     return jwt.encode(payload, secret, config.jwt.ALGORITHM)
 
 
-@pytest.mark.asyncio
 async def test_verify_jti_accepts_bearer_prefix(fake_redis: InMemoryRedis) -> None:
     payload = build_access_payload("user-1")
     token = encode_token(payload, config.jwt.JWT_USER_SECRET_KEY)
@@ -88,7 +87,6 @@ async def test_verify_jti_accepts_bearer_prefix(fake_redis: InMemoryRedis) -> No
     assert result["sub"] == "user-1"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "claims",
     [
@@ -130,7 +128,6 @@ async def test_verify_jti_refuses_a_token_not_issued_for_this_product(
         await verify_jti(token, fake_redis, realm=USER_AUTH_REALM)
 
 
-@pytest.mark.asyncio
 async def test_verify_jti_accepts_a_token_naming_several_audiences(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -151,7 +148,6 @@ async def test_verify_jti_accepts_a_token_naming_several_audiences(
     assert result["sub"] == "user-1"
 
 
-@pytest.mark.asyncio
 async def test_verify_jti_accepts_a_token_issued_a_moment_ahead_of_this_clock(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -169,7 +165,6 @@ async def test_verify_jti_accepts_a_token_issued_a_moment_ahead_of_this_clock(
     assert result["sub"] == "user-1"
 
 
-@pytest.mark.asyncio
 async def test_get_logout_identity_ignores_a_token_without_an_expiry(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -188,7 +183,6 @@ async def test_get_logout_identity_ignores_a_token_without_an_expiry(
     )
 
 
-@pytest.mark.asyncio
 async def test_get_logout_identity_ignores_a_token_for_another_product(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -206,7 +200,6 @@ async def test_get_logout_identity_ignores_a_token_for_another_product(
     )
 
 
-@pytest.mark.asyncio
 async def test_verify_jti_expired_token(fake_redis: InMemoryRedis) -> None:
     payload = build_access_payload("user-1")
     payload["exp"] = int((datetime.now(UTC) - timedelta(hours=1)).timestamp())
@@ -218,7 +211,6 @@ async def test_verify_jti_expired_token(fake_redis: InMemoryRedis) -> None:
     assert exc_info.value.error_code is ErrorCode.TOKEN_EXPIRED
 
 
-@pytest.mark.asyncio
 async def test_verify_jti_invalid_signature(fake_redis: InMemoryRedis) -> None:
     payload = build_access_payload("user-1")
     token = encode_token(payload, "wrong_secret_key_for_tests_more_than_32")
@@ -227,7 +219,6 @@ async def test_verify_jti_invalid_signature(fake_redis: InMemoryRedis) -> None:
         await verify_jti(token, fake_redis, realm=USER_AUTH_REALM)
 
 
-@pytest.mark.asyncio
 async def test_verify_jti_invalid_structure(fake_redis: InMemoryRedis) -> None:
     payload = build_access_payload("user-1")
     payload.pop("jti")
@@ -267,7 +258,6 @@ async def _rotated_refresh_token(
     return payload, encode_token(payload, config.jwt.JWT_USER_SECRET_KEY)
 
 
-@pytest.mark.asyncio
 async def test_verify_jti_refresh_reuse_ends_the_session(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -285,7 +275,6 @@ async def test_verify_jti_refresh_reuse_ends_the_session(
     )
 
 
-@pytest.mark.asyncio
 async def test_verify_jti_lets_a_replay_of_an_unused_pair_through(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -305,7 +294,6 @@ async def test_verify_jti_lets_a_replay_of_an_unused_pair_through(
     invalidate_mock.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("now", "live_refresh_jti"),
     [
@@ -337,7 +325,6 @@ async def test_verify_jti_rotated_out_token_is_reuse(
     )
 
 
-@pytest.mark.asyncio
 async def test_verify_jti_survives_a_rotation_between_its_reads(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -362,7 +349,6 @@ async def test_verify_jti_survives_a_rotation_between_its_reads(
     assert await verify_jti(pair.refresh_token, fake_redis, USER_AUTH_REALM) == payload
 
 
-@pytest.mark.asyncio
 async def test_verify_jti_active_token_mismatch(fake_redis: InMemoryRedis) -> None:
     payload = build_access_payload("user-1")
     token = encode_token(payload, config.jwt.JWT_USER_SECRET_KEY)
@@ -376,7 +362,6 @@ async def test_verify_jti_active_token_mismatch(fake_redis: InMemoryRedis) -> No
         await verify_jti(token, fake_redis, realm=USER_AUTH_REALM)
 
 
-@pytest.mark.asyncio
 async def test_authenticate_access_token_success(
     fake_redis: InMemoryRedis,
     fake_session: FakeAsyncSession,
@@ -406,7 +391,6 @@ async def test_authenticate_access_token_success(
     get_single_mock.assert_awaited_once_with(fake_session, id=str(user.id))
 
 
-@pytest.mark.asyncio
 async def test_authenticate_access_token_wrong_mode(
     fake_redis: InMemoryRedis, fake_session: FakeAsyncSession
 ) -> None:
@@ -427,7 +411,6 @@ async def test_authenticate_access_token_wrong_mode(
         )
 
 
-@pytest.mark.asyncio
 async def test_get_current_user_returns_user_when_admitted() -> None:
     user = build_user()
     authenticated = AuthenticatedUser(principal=user, session_id="sid")
@@ -438,7 +421,6 @@ async def test_get_current_user_returns_user_when_admitted() -> None:
     assert result.id == user.id
 
 
-@pytest.mark.asyncio
 async def test_get_current_user_blocks_inactive_user() -> None:
     blocked = build_user(is_active=False)
     authenticated = AuthenticatedUser(principal=blocked, session_id="sid")
@@ -447,7 +429,6 @@ async def test_get_current_user_blocks_inactive_user() -> None:
         await get_current_user(authenticated)
 
 
-@pytest.mark.asyncio
 async def test_get_current_user_blocks_unverified_user() -> None:
     unverified = build_user(is_verified=False)
     authenticated = AuthenticatedUser(principal=unverified, session_id="sid")
@@ -456,7 +437,6 @@ async def test_get_current_user_blocks_unverified_user() -> None:
         await get_current_user(authenticated)
 
 
-@pytest.mark.asyncio
 async def test_get_current_user_with_session_returns_when_admitted() -> None:
     user = build_user()
     authenticated = AuthenticatedUser(principal=user, session_id="sid")
@@ -466,7 +446,6 @@ async def test_get_current_user_with_session_returns_when_admitted() -> None:
     assert result is authenticated
 
 
-@pytest.mark.asyncio
 async def test_get_current_user_with_session_blocks_inactive_user() -> None:
     blocked = build_user(is_active=False)
     authenticated = AuthenticatedUser(principal=blocked, session_id="sid")
@@ -475,7 +454,6 @@ async def test_get_current_user_with_session_blocks_inactive_user() -> None:
         await get_current_user_with_session(authenticated)
 
 
-@pytest.mark.asyncio
 async def test_get_authenticated_user_bypasses_the_gate_for_a_blocked_user() -> None:
     blocked = build_user(is_active=False)
     authenticated = AuthenticatedUser(principal=blocked, session_id="sid")
@@ -485,7 +463,6 @@ async def test_get_authenticated_user_bypasses_the_gate_for_a_blocked_user() -> 
     assert result is blocked
 
 
-@pytest.mark.asyncio
 async def test_get_authenticated_user_bypasses_the_gate_for_an_unverified_user() -> (
     None
 ):
@@ -497,7 +474,6 @@ async def test_get_authenticated_user_bypasses_the_gate_for_an_unverified_user()
     assert result is unverified
 
 
-@pytest.mark.asyncio
 async def test_get_access_by_refresh_token_success(
     fake_redis: InMemoryRedis,
     fake_session: FakeAsyncSession,
@@ -530,7 +506,6 @@ async def test_get_access_by_refresh_token_success(
     )
 
 
-@pytest.mark.asyncio
 async def test_get_session_id_from_refresh_token_missing_header(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -540,7 +515,6 @@ async def test_get_session_id_from_refresh_token_missing_header(
         await get_session_id_from_refresh_token(request)
 
 
-@pytest.mark.asyncio
 async def test_get_session_id_from_refresh_token_success(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -560,7 +534,6 @@ async def test_get_session_id_from_refresh_token_success(
     assert result == payload["session_id"]
 
 
-@pytest.mark.asyncio
 async def test_get_session_id_from_refresh_token_rejects_an_access_token(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -785,7 +758,6 @@ async def test_the_user_realm_records_reuse_from_its_limiter(
     uow.commit.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_get_user_id_from_access_token_missing_header(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -795,7 +767,6 @@ async def test_get_user_id_from_access_token_missing_header(
         await get_user_id_from_access_token(request)
 
 
-@pytest.mark.asyncio
 async def test_get_user_id_from_access_token_rejects_a_refresh_token(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -817,7 +788,6 @@ async def test_get_user_id_from_access_token_rejects_a_refresh_token(
         await get_user_id_from_access_token(request)
 
 
-@pytest.mark.asyncio
 async def test_get_user_id_from_access_token_success(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -914,7 +884,6 @@ def _csrf_request(
     return StarletteRequest(scope)
 
 
-@pytest.mark.asyncio
 async def test_verify_csrf_rejects_cookie_credentials_with_missing_csrf_token() -> None:
     request = _csrf_request(cookie="refresh-token-value")
     credentials = RefreshCredentials(token="refresh-token-value", from_cookie=True)
@@ -923,7 +892,6 @@ async def test_verify_csrf_rejects_cookie_credentials_with_missing_csrf_token() 
         await verify_csrf(request, credentials, _refresh_responder())
 
 
-@pytest.mark.asyncio
 async def test_verify_csrf_rejects_cookie_credentials_with_wrong_csrf_token() -> None:
     request = _csrf_request(
         cookie="refresh-token-value", csrf_header="not-the-right-signature"
@@ -934,7 +902,6 @@ async def test_verify_csrf_rejects_cookie_credentials_with_wrong_csrf_token() ->
         await verify_csrf(request, credentials, _refresh_responder())
 
 
-@pytest.mark.asyncio
 async def test_verify_csrf_accepts_cookie_credentials_with_valid_csrf_token() -> None:
     valid_signature = build_csrf_token("refresh-token-value", CSRF_SECRET)
     request = _csrf_request(cookie="refresh-token-value", csrf_header=valid_signature)
@@ -943,7 +910,6 @@ async def test_verify_csrf_accepts_cookie_credentials_with_valid_csrf_token() ->
     await verify_csrf(request, credentials, _refresh_responder())
 
 
-@pytest.mark.asyncio
 async def test_verify_csrf_skips_the_check_for_header_borne_credentials() -> None:
     request = _csrf_request()
     credentials = RefreshCredentials(token="refresh-token-value", from_cookie=False)
@@ -954,7 +920,6 @@ async def test_verify_csrf_skips_the_check_for_header_borne_credentials() -> Non
     responder.verify_csrf.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_verify_csrf_ignores_a_declared_body_transport_for_a_cookie_borne_token() -> (
     None
 ):
@@ -977,7 +942,6 @@ async def _live_logout_session(fake_redis: InMemoryRedis) -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_get_logout_identity_accepts_an_expired_access_token(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -1001,7 +965,6 @@ async def test_get_logout_identity_accepts_an_expired_access_token(
     )
 
 
-@pytest.mark.asyncio
 async def test_get_logout_identity_reads_a_bearer_prefixed_token(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -1020,7 +983,6 @@ async def test_get_logout_identity_reads_a_bearer_prefixed_token(
     )
 
 
-@pytest.mark.asyncio
 async def test_get_logout_identity_returns_none_without_a_token(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -1030,7 +992,6 @@ async def test_get_logout_identity_returns_none_without_a_token(
     )
 
 
-@pytest.mark.asyncio
 async def test_get_logout_identity_rejects_a_token_signed_with_another_key(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -1047,7 +1008,6 @@ async def test_get_logout_identity_rejects_a_token_signed_with_another_key(
     )
 
 
-@pytest.mark.asyncio
 async def test_get_logout_identity_rejects_a_refresh_token(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -1061,7 +1021,6 @@ async def test_get_logout_identity_rejects_a_refresh_token(
     )
 
 
-@pytest.mark.asyncio
 async def test_get_logout_identity_ignores_a_token_of_an_ended_session(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -1079,7 +1038,6 @@ async def test_get_logout_identity_ignores_a_token_of_an_ended_session(
     )
 
 
-@pytest.mark.asyncio
 async def test_get_logout_identity_ignores_an_access_token_rotated_out_of_a_live_session(
     fake_redis: InMemoryRedis,
 ) -> None:

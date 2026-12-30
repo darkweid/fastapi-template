@@ -68,7 +68,6 @@ def patched_infra_lifecycle(monkeypatch: pytest.MonkeyPatch) -> Generator[list[s
     yield calls
 
 
-@pytest.mark.asyncio
 async def test_lifespan_initializes_and_shutdowns(
     patched_infra_lifecycle: list[str],
 ) -> None:
@@ -91,7 +90,6 @@ async def test_lifespan_initializes_and_shutdowns(
     assert not hasattr(app.state, "s3_adapter")
 
 
-@pytest.mark.asyncio
 async def test_lifespan_skips_s3_adapter_when_disabled(
     patched_infra_lifecycle: list[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -106,7 +104,6 @@ async def test_lifespan_skips_s3_adapter_when_disabled(
     build_s3_adapter.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_lifespan_builds_and_tears_down_s3_adapter_when_enabled(
     patched_infra_lifecycle: list[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -139,7 +136,6 @@ async def test_lifespan_builds_and_tears_down_s3_adapter_when_enabled(
     )
 
 
-@pytest.mark.asyncio
 async def test_every_resource_closes_in_reverse_order_when_the_app_stops_on_an_error(
     patched_infra_lifecycle: list[str],
 ) -> None:
@@ -158,7 +154,6 @@ async def test_every_resource_closes_in_reverse_order_when_the_app_stops_on_an_e
     ]
 
 
-@pytest.mark.asyncio
 async def test_a_failed_broker_startup_still_closes_what_was_opened(
     patched_infra_lifecycle: list[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -187,7 +182,6 @@ async def test_a_failed_broker_startup_still_closes_what_was_opened(
     assert "http_shutdown" not in patched_infra_lifecycle
 
 
-@pytest.mark.asyncio
 async def test_a_failed_redis_ping_closes_the_client(
     patched_infra_lifecycle: list[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -213,7 +207,6 @@ async def test_a_failed_redis_ping_closes_the_client(
     assert not hasattr(app.state, "redis_client")
 
 
-@pytest.mark.asyncio
 async def test_worker_process_leaves_the_broker_alone(
     patched_infra_lifecycle: list[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -229,7 +222,6 @@ async def test_worker_process_leaves_the_broker_alone(
     assert "broker_shutdown" not in patched_infra_lifecycle
 
 
-@pytest.mark.asyncio
 async def test_a_failing_close_does_not_skip_the_rest(
     patched_infra_lifecycle: list[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -254,7 +246,6 @@ async def test_a_failing_close_does_not_skip_the_rest(
     ]
 
 
-@pytest.mark.asyncio
 async def test_a_failed_limiter_startup_closes_the_limiter_and_the_client(
     patched_infra_lifecycle: list[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -281,7 +272,6 @@ async def test_a_failed_limiter_startup_closes_the_limiter_and_the_client(
     ]
 
 
-@pytest.mark.asyncio
 async def test_a_failed_cache_startup_closes_what_was_opened(
     patched_infra_lifecycle: list[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -325,7 +315,6 @@ def cache_clients(
     return started_on
 
 
-@pytest.mark.asyncio
 async def test_lifespan_starts_the_cache_on_the_dedicated_client_when_configured(
     patched_infra_lifecycle: list[str],
     cache_clients: list[object],
@@ -372,7 +361,6 @@ async def test_lifespan_starts_the_cache_on_the_dedicated_client_when_configured
     ]
 
 
-@pytest.mark.asyncio
 async def test_lifespan_keeps_the_cache_on_the_application_client_by_default(
     cache_clients: list[object],
 ) -> None:

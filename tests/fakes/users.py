@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 
 from src.user.models import User
 from tests.factories.user_factory import build_user
+from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 
 
 class FakeUsersRepository:
@@ -57,3 +58,9 @@ class FakeUsersRepository:
             for name, value in data.items():
                 setattr(user, name, value)
         return user
+
+
+def users_uow(
+    session: FakeAsyncSession, users_repo: FakeUsersRepository
+) -> FakeUnitOfWork:
+    return FakeUnitOfWork(session=session, repositories={"users": users_repo})

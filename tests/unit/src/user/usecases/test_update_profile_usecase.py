@@ -20,7 +20,6 @@ def build_uow(
     return FakeUnitOfWork(session=session, repositories={"users": users_repo})
 
 
-@pytest.mark.asyncio
 async def test_profile_update_bumps_cache_namespace(
     fake_session: FakeAsyncSession, cache: InMemoryCache
 ) -> None:
@@ -41,7 +40,6 @@ async def test_profile_update_bumps_cache_namespace(
     uow.commit.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_profile_update_bumps_cache_before_and_after_commit(
     fake_session: FakeAsyncSession, cache: InMemoryCache
 ) -> None:
@@ -80,7 +78,6 @@ async def test_profile_update_bumps_cache_before_and_after_commit(
     assert events == ["invalidate", "commit", "invalidate"]
 
 
-@pytest.mark.asyncio
 async def test_missing_user_raises_not_found(
     fake_session: FakeAsyncSession, cache: InMemoryCache
 ) -> None:
@@ -98,7 +95,6 @@ async def test_missing_user_raises_not_found(
     uow.commit.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_cache_is_cold_when_commit_fails(
     fake_session: FakeAsyncSession, cache: InMemoryCache
 ) -> None:
@@ -121,7 +117,6 @@ async def test_cache_is_cold_when_commit_fails(
     uow.rollback.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_profile_update_logs_the_names_of_changed_fields(
     fake_session: FakeAsyncSession, cache: InMemoryCache
 ) -> None:
@@ -143,7 +138,6 @@ async def test_profile_update_logs_the_names_of_changed_fields(
     assert event.fields == ["first_name"]
 
 
-@pytest.mark.asyncio
 async def test_profile_update_that_changes_nothing_logs_nothing(
     fake_session: FakeAsyncSession, cache: InMemoryCache
 ) -> None:

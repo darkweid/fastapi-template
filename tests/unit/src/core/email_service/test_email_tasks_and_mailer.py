@@ -41,7 +41,6 @@ class FakeS3AdapterContext:
         return None
 
 
-@pytest.mark.asyncio
 async def test_send_email_task_calls_mailer(
     mock_mailer: MockMailer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -58,7 +57,6 @@ async def test_send_email_task_calls_mailer(
     assert payload["subtype"] is MessageType.HTML
 
 
-@pytest.mark.asyncio
 async def test_send_email_with_s3_attachments_task_calls_mailer(
     mock_mailer: MockMailer,
     fake_s3: InMemoryS3Client,
@@ -82,7 +80,6 @@ async def test_send_email_with_s3_attachments_task_calls_mailer(
     assert await fake_s3.object_exists("outbox/2026/report.pdf")
 
 
-@pytest.mark.asyncio
 async def test_send_email_with_s3_attachments_task_cleanup_true_deletes_keys(
     mock_mailer: MockMailer,
     fake_s3: InMemoryS3Client,
@@ -103,7 +100,6 @@ async def test_send_email_with_s3_attachments_task_cleanup_true_deletes_keys(
     assert not await fake_s3.object_exists("outbox/report.pdf")
 
 
-@pytest.mark.asyncio
 async def test_send_email_with_s3_attachments_task_failure_keeps_keys(
     fake_s3: InMemoryS3Client,
     monkeypatch: pytest.MonkeyPatch,
@@ -130,7 +126,6 @@ async def test_send_email_with_s3_attachments_task_failure_keeps_keys(
     assert await fake_s3.object_exists("outbox/report.pdf")
 
 
-@pytest.mark.asyncio
 async def test_send_email_with_s3_attachments_task_cleanup_failure_does_not_resend(
     mock_mailer: MockMailer,
     fake_s3: InMemoryS3Client,
@@ -169,7 +164,6 @@ async def test_send_email_with_s3_attachments_task_cleanup_failure_does_not_rese
     ]
 
 
-@pytest.mark.asyncio
 async def test_send_email_with_s3_attachments_task_raises_when_s3_disabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -185,7 +179,6 @@ def test_get_mailer_builds_smtp_mailer() -> None:
     assert isinstance(tasks.get_mailer(), SmtpMailer)
 
 
-@pytest.mark.asyncio
 async def test_email_tasks_propagate_exceptions(
     mock_mailer: MockMailer, monkeypatch: pytest.MonkeyPatch
 ) -> None:

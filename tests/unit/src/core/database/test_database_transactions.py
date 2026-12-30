@@ -29,7 +29,6 @@ def test_string_to_int64_is_deterministic_and_in_range() -> None:
     assert -(2**63) <= value < 2**63
 
 
-@pytest.mark.asyncio
 async def test_advisory_xact_lock_requires_active_transaction() -> None:
     session = FakeAsyncSession(in_transaction=False)
 
@@ -37,7 +36,6 @@ async def test_advisory_xact_lock_requires_active_transaction() -> None:
         await advisory_xact_lock(session, "key")
 
 
-@pytest.mark.asyncio
 async def test_advisory_xact_lock_executes_when_in_transaction() -> None:
     session = FakeAsyncSession(in_transaction=True)
     session.execute = AsyncMock()
@@ -47,7 +45,6 @@ async def test_advisory_xact_lock_executes_when_in_transaction() -> None:
     session.execute.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_try_advisory_xact_lock_requires_active_transaction() -> None:
     session = FakeAsyncSession(in_transaction=False)
 
@@ -55,7 +52,6 @@ async def test_try_advisory_xact_lock_requires_active_transaction() -> None:
         await try_advisory_xact_lock(session, "key")
 
 
-@pytest.mark.asyncio
 async def test_try_advisory_xact_lock_returns_true_on_acquire() -> None:
     session = FakeAsyncSession(in_transaction=True)
     session.execute = AsyncMock(return_value=FakeScalarResult(1))
@@ -65,7 +61,6 @@ async def test_try_advisory_xact_lock_returns_true_on_acquire() -> None:
     assert result is True
 
 
-@pytest.mark.asyncio
 async def test_try_advisory_xact_lock_returns_false_on_failure() -> None:
     session = FakeAsyncSession(in_transaction=True)
     session.execute = AsyncMock(return_value=FakeScalarResult(0))
@@ -75,7 +70,6 @@ async def test_try_advisory_xact_lock_returns_false_on_failure() -> None:
     assert result is False
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "seconds", [0, -1, float("nan"), float("inf"), True, 2**31, sys.float_info.max]
 )
@@ -91,7 +85,6 @@ async def test_set_local_statement_timeout_rejects_invalid_values(
     session.execute.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_set_local_statement_timeout_requires_active_transaction() -> None:
     session = FakeAsyncSession(in_transaction=False)
 
@@ -99,7 +92,6 @@ async def test_set_local_statement_timeout_requires_active_transaction() -> None
         await set_local_statement_timeout(session, 1)
 
 
-@pytest.mark.asyncio
 async def test_set_local_statement_timeout_rounds_up_to_whole_milliseconds() -> None:
     """A sub-millisecond request must not round down to 0, which disables the limit."""
     session = FakeAsyncSession(in_transaction=True)

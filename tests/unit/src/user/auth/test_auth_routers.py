@@ -23,7 +23,6 @@ from src.user.auth.dependencies import (
 )
 from src.user.auth.realm import USER_AUTH_REALM
 from src.user.auth.routers import router
-from src.user.auth.usecases.login import get_login_user_use_case
 from src.user.auth.usecases.logout import get_logout_use_case
 from src.user.auth.usecases.refresh_access import get_refresh_access_use_case
 from src.user.auth.usecases.register import get_register_use_case
@@ -95,7 +94,6 @@ def disable_rate_limiter(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_register_endpoint(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -120,27 +118,6 @@ async def test_register_endpoint(
     assert response.json()["email"] == user.email
 
 
-@pytest.mark.asyncio
-async def test_login_endpoint(
-    async_client,
-    dependency_overrides: DependencyOverrides,
-) -> None:
-    tokens = TokenModel(access_token="a", refresh_token="r")
-    dependency_overrides.set(get_login_user_use_case, ProvideValue(FakeUseCase(tokens)))
-
-    response = await async_client.post(
-        "/v1/users/auth/login",
-        json={"email": "user@example.com", "password": "StrongPass1!"},
-    )
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["access_token"] == "a"
-    assert body["refresh_token"] is None
-    assert body["csrf_token"]
-
-
-@pytest.mark.asyncio
 async def test_refresh_endpoint(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -168,7 +145,6 @@ async def test_refresh_endpoint(
     assert body["csrf_token"]
 
 
-@pytest.mark.asyncio
 async def test_login_of_blocked_user_masks_the_reason(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -196,7 +172,6 @@ async def test_login_of_blocked_user_masks_the_reason(
     }
 
 
-@pytest.mark.asyncio
 async def test_refresh_of_blocked_user_reports_user_blocked(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -218,7 +193,6 @@ async def test_refresh_of_blocked_user_reports_user_blocked(
     assert response.json() == {"code": "user_blocked", "message": "User is blocked"}
 
 
-@pytest.mark.asyncio
 async def test_refresh_of_unverified_user_reports_user_not_verified(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -241,7 +215,6 @@ async def test_refresh_of_unverified_user_reports_user_not_verified(
     }
 
 
-@pytest.mark.asyncio
 async def test_logout_endpoint(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -265,7 +238,6 @@ async def test_logout_endpoint(
     )
 
 
-@pytest.mark.asyncio
 async def test_logout_endpoint_expires_both_auth_cookies(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -293,7 +265,6 @@ async def test_logout_endpoint_expires_both_auth_cookies(
     assert "Max-Age=0" in csrf_header
 
 
-@pytest.mark.asyncio
 async def test_logout_with_body_transport_writes_no_cookies(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -315,7 +286,6 @@ async def test_logout_with_body_transport_writes_no_cookies(
     assert response.headers.get_list("set-cookie") == []
 
 
-@pytest.mark.asyncio
 async def test_logout_endpoint_can_terminate_all_sessions(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -342,7 +312,6 @@ async def test_logout_endpoint_can_terminate_all_sessions(
     )
 
 
-@pytest.mark.asyncio
 async def test_send_verification_email_endpoint(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -361,7 +330,6 @@ async def test_send_verification_email_endpoint(
     assert response.json() == {"success": True}
 
 
-@pytest.mark.asyncio
 async def test_verify_email_endpoint(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -379,7 +347,6 @@ async def test_verify_email_endpoint(
     assert response.json() == {"success": True}
 
 
-@pytest.mark.asyncio
 async def test_verify_email_rejects_get(async_client) -> None:
     # The token is a credential: a GET puts it in access logs, proxies and the
     # Referer header, so only the POST form exists.
@@ -453,7 +420,6 @@ def test_refresh_route_rate_limits_tolerate_reloads_and_shared_ips() -> None:
     }
 
 
-@pytest.mark.asyncio
 async def test_reset_password_request_endpoint(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -472,7 +438,6 @@ async def test_reset_password_request_endpoint(
     assert response.json() == {"success": True}
 
 
-@pytest.mark.asyncio
 async def test_reset_password_confirm_endpoint(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -511,7 +476,6 @@ def test_reset_password_confirm_route_has_rate_limit() -> None:
     assert rate_limiters[0].milliseconds == 15 * 60_000
 
 
-@pytest.mark.asyncio
 async def test_logout_with_an_expired_access_token_still_clears_the_cookies(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -554,7 +518,6 @@ async def test_logout_with_an_expired_access_token_still_clears_the_cookies(
     assert "Max-Age=0" in csrf_header
 
 
-@pytest.mark.asyncio
 async def test_logout_without_credentials_clears_cookies_and_revokes_nothing(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -572,7 +535,6 @@ async def test_logout_without_credentials_clears_cookies_and_revokes_nothing(
     assert any(h.startswith(f"{REFRESH_COOKIE_NAME}=") for h in set_cookie)
 
 
-@pytest.mark.asyncio
 async def test_logout_everywhere_without_credentials_is_refused(
     async_client_with_fakes,
 ) -> None:
@@ -585,7 +547,6 @@ async def test_logout_everywhere_without_credentials_is_refused(
     assert response.headers.get_list("set-cookie") == []
 
 
-@pytest.mark.asyncio
 async def test_logout_everywhere_with_a_token_of_an_ended_session_wipes_nothing(
     async_client_with_fakes,
     fake_redis: InMemoryRedis,
@@ -615,7 +576,6 @@ async def test_logout_everywhere_with_a_token_of_an_ended_session_wipes_nothing(
     await verify_jti(live.access_token, fake_redis, realm=USER_AUTH_REALM)
 
 
-@pytest.mark.asyncio
 async def test_logout_everywhere_with_an_expired_token_of_a_live_session_wipes_all(
     async_client_with_fakes,
     fake_redis: InMemoryRedis,
@@ -658,7 +618,6 @@ def _jti(token: str) -> str:
     return str(jwt.decode(token, options={"verify_signature": False})["jti"])
 
 
-@pytest.mark.asyncio
 async def test_logout_everywhere_with_a_rotated_out_access_token_wipes_nothing(
     async_client_with_fakes,
     fake_redis: InMemoryRedis,
@@ -692,7 +651,6 @@ async def test_logout_everywhere_with_a_rotated_out_access_token_wipes_nothing(
     await verify_jti(rotated.access_token, fake_redis, realm=USER_AUTH_REALM)
 
 
-@pytest.mark.asyncio
 async def test_logout_with_the_rotated_access_token_ends_the_session(
     async_client_with_fakes,
     fake_redis: InMemoryRedis,
@@ -727,7 +685,6 @@ async def test_logout_with_the_rotated_access_token_ends_the_session(
     )
 
 
-@pytest.mark.asyncio
 async def test_a_refresh_retried_after_a_lost_answer_gets_the_same_pair(
     async_client,
     dependency_overrides: DependencyOverrides,

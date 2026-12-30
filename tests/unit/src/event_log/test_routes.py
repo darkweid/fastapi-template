@@ -1,7 +1,5 @@
 from unittest.mock import AsyncMock
 
-import pytest
-
 from src.core.pagination import PaginatedResponse
 from src.event_log.dependencies import get_event_log_service
 from src.event_log.enums import ActorType
@@ -16,7 +14,6 @@ EMPTY_PAGE: PaginatedResponse = PaginatedResponse(
 )
 
 
-@pytest.mark.asyncio
 async def test_the_log_is_closed_to_a_role_without_view_logs(
     async_client_with_fakes, dependency_overrides: DependencyOverrides
 ) -> None:
@@ -33,7 +30,6 @@ async def test_the_log_is_closed_to_a_role_without_view_logs(
     service.get_paginated_list.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_filters_reach_the_repository_as_exact_matches(
     async_client_with_fakes, dependency_overrides: DependencyOverrides
 ) -> None:
@@ -58,7 +54,6 @@ async def test_filters_reach_the_repository_as_exact_matches(
     assert call.kwargs["query"].order_by is None
 
 
-@pytest.mark.asyncio
 async def test_an_unknown_filter_is_rejected_instead_of_ignored(
     async_client_with_fakes, dependency_overrides: DependencyOverrides
 ) -> None:

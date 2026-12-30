@@ -7,7 +7,6 @@ from src.core.redis import lifecycle
 from src.core.redis.dependencies import get_redis_client
 
 
-@pytest.mark.asyncio
 async def test_get_redis_client_returns_from_state() -> None:
     redis_client = object()
     request = SimpleNamespace(
@@ -19,7 +18,6 @@ async def test_get_redis_client_returns_from_state() -> None:
     assert resolved is redis_client
 
 
-@pytest.mark.asyncio
 async def test_get_redis_client_missing_raises() -> None:
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
 
@@ -27,7 +25,6 @@ async def test_get_redis_client_missing_raises() -> None:
         await get_redis_client(request)  # type: ignore[arg-type]
 
 
-@pytest.mark.asyncio
 async def test_verify_redis_client_accepts_a_successful_ping() -> None:
     client = SimpleNamespace(ping=AsyncMock(return_value=True))
 
@@ -36,7 +33,6 @@ async def test_verify_redis_client_accepts_a_successful_ping() -> None:
     client.ping.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_verify_redis_client_raises_when_ping_fails() -> None:
     """An unreachable Redis must fail startup, not every request after it."""
     client = SimpleNamespace(ping=AsyncMock(return_value=False))

@@ -1,5 +1,3 @@
-import pytest
-
 from src.core.auth.session_issuance import issue_session_pair
 from src.core.auth.usecases.logout import LogoutUseCase
 from src.core.schemas import SuccessResponse
@@ -10,7 +8,6 @@ REALM = build_test_realm("logout")
 SUBJECT_ID = "42"
 
 
-@pytest.mark.asyncio
 async def test_execute_invalidates_only_the_named_session(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -36,7 +33,6 @@ async def test_execute_invalidates_only_the_named_session(
     assert await fake_redis.get(REALM.keys.refresh(SUBJECT_ID, "s2")) is not None
 
 
-@pytest.mark.asyncio
 async def test_execute_can_invalidate_every_session_of_the_subject(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -63,7 +59,6 @@ async def test_execute_can_invalidate_every_session_of_the_subject(
     assert await fake_redis.get(REALM.keys.refresh(SUBJECT_ID, "s2")) is None
 
 
-@pytest.mark.asyncio
 async def test_execute_uses_the_realms_own_key_namespace(
     fake_redis: InMemoryRedis,
 ) -> None:

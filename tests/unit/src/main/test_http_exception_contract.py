@@ -6,10 +6,8 @@ database is touched.
 """
 
 import httpx2
-import pytest
 
 
-@pytest.mark.asyncio
 async def test_unmatched_route_answers_the_error_contract(
     async_client: httpx2.AsyncClient,
 ) -> None:
@@ -19,7 +17,6 @@ async def test_unmatched_route_answers_the_error_contract(
     assert response.json() == {"code": "not_found", "message": "Not Found"}
 
 
-@pytest.mark.asyncio
 async def test_missing_credentials_answers_the_error_contract(
     async_client: httpx2.AsyncClient,
 ) -> None:

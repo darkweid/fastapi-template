@@ -30,7 +30,6 @@ async def _build_old_payload(fake_redis: InMemoryRedis, session_id: str = "s1"):
     return decode_token(tokens.refresh_token, REALM.secret)
 
 
-@pytest.mark.asyncio
 async def test_execute_rotates_the_refresh_token_and_keeps_the_session_id(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -51,7 +50,6 @@ async def test_execute_rotates_the_refresh_token_and_keeps_the_session_id(
     assert new_access_payload["mode"] == "access_token"
 
 
-@pytest.mark.asyncio
 async def test_execute_hands_out_a_live_pair_and_retires_the_old_access_token(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -76,7 +74,6 @@ async def test_execute_hands_out_a_live_pair_and_retires_the_old_access_token(
         await verify_jti(old_tokens.access_token, fake_redis, realm=REALM)
 
 
-@pytest.mark.asyncio
 async def test_execute_runs_the_admission_gate_against_the_principal(
     fake_redis: InMemoryRedis,
 ) -> None:
@@ -94,7 +91,6 @@ async def test_execute_runs_the_admission_gate_against_the_principal(
     admission.assert_called_once_with(principal)
 
 
-@pytest.mark.asyncio
 async def test_execute_propagates_whatever_admission_raises_without_rotating(
     fake_redis: InMemoryRedis,
 ) -> None:

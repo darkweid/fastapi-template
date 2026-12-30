@@ -26,7 +26,6 @@ def disable_rate_limiter(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_forged_host_does_not_reach_the_reset_link(
     app_with_fakes: FastAPI,
     dependency_overrides,

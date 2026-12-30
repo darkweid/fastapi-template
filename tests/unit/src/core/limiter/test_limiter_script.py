@@ -28,7 +28,6 @@ def reset_limiter_state() -> None:
     FastAPILimiter.prefix = prev_prefix
 
 
-@pytest.mark.asyncio
 async def test_fastapi_limiter_init_sets_state() -> None:
     redis = FakeRedis()
 

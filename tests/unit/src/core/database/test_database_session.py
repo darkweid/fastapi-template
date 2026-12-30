@@ -44,7 +44,6 @@ def test_tasks_async_session_uses_tasks_engine() -> None:
     assert db_session.tasks_async_session.kw["bind"] is db_engine.tasks_engine
 
 
-@pytest.mark.asyncio
 async def test_get_session_yields_session_from_factory(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -59,7 +58,6 @@ async def test_get_session_yields_session_from_factory(
     await session_generator.aclose()
 
 
-@pytest.mark.asyncio
 async def test_get_unit_of_work_wraps_the_request_session() -> None:
     session = FakeAsyncSession()
 

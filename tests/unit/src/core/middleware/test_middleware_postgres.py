@@ -63,7 +63,6 @@ class DummyUnknownViolation:
         return "unknown error"
 
 
-@pytest.mark.asyncio
 async def test_not_null_returns_500() -> None:
     err = IntegrityError("msg", None, DummyNotNullViolation())  # type: ignore[arg-type]
 
@@ -76,7 +75,6 @@ async def test_not_null_returns_500() -> None:
     }
 
 
-@pytest.mark.asyncio
 async def test_unique_violation_returns_409() -> None:
     err = IntegrityError("msg", None, DummyUniqueViolation())  # type: ignore[arg-type]
 
@@ -89,7 +87,6 @@ async def test_unique_violation_returns_409() -> None:
     }
 
 
-@pytest.mark.asyncio
 async def test_unique_violation_does_not_leak_the_conflicting_value() -> None:
     err = IntegrityError("msg", None, DummyUniqueViolation())  # type: ignore[arg-type]
 
@@ -100,7 +97,6 @@ async def test_unique_violation_does_not_leak_the_conflicting_value() -> None:
     assert "user@example.com" not in result.body.decode()
 
 
-@pytest.mark.asyncio
 async def test_foreign_key_violation_returns_400() -> None:
     err = IntegrityError("msg", None, DummyForeignKeyViolation())  # type: ignore[arg-type]
 
@@ -114,7 +110,6 @@ async def test_foreign_key_violation_returns_400() -> None:
     assert "user_id" not in result.body.decode()
 
 
-@pytest.mark.asyncio
 async def test_foreign_key_without_detail_returns_400() -> None:
     err = IntegrityError(
         "msg", None, DummyForeignKeyViolationNoDetail()  # type: ignore[arg-type]
@@ -129,7 +124,6 @@ async def test_foreign_key_without_detail_returns_400() -> None:
     }
 
 
-@pytest.mark.asyncio
 async def test_check_violation_returns_500() -> None:
     err = IntegrityError("msg", None, DummyCheckViolation())  # type: ignore[arg-type]
 
@@ -142,7 +136,6 @@ async def test_check_violation_returns_500() -> None:
     }
 
 
-@pytest.mark.asyncio
 async def test_exclusion_violation_returns_500() -> None:
     err = IntegrityError("msg", None, DummyExclusionViolation())  # type: ignore[arg-type]
 
@@ -156,7 +149,6 @@ async def test_exclusion_violation_returns_500() -> None:
     assert "room_id" not in result.body.decode()
 
 
-@pytest.mark.asyncio
 async def test_unknown_violation_returns_500() -> None:
     err = IntegrityError("msg", None, DummyUnknownViolation())  # type: ignore[arg-type]
 

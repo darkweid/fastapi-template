@@ -62,7 +62,6 @@ def transport_app() -> FastAPI:
     return app
 
 
-@pytest.mark.asyncio
 async def test_missing_header_defaults_to_cookie(transport_app: FastAPI) -> None:
     async with AsyncClient(
         transport=ASGITransport(app=transport_app), base_url="http://test"
@@ -72,7 +71,6 @@ async def test_missing_header_defaults_to_cookie(transport_app: FastAPI) -> None
     assert response.json() == {"transport": "cookie"}
 
 
-@pytest.mark.asyncio
 async def test_body_transport_is_selected_by_header(transport_app: FastAPI) -> None:
     async with AsyncClient(
         transport=ASGITransport(app=transport_app), base_url="http://test"
@@ -82,7 +80,6 @@ async def test_body_transport_is_selected_by_header(transport_app: FastAPI) -> N
     assert response.json() == {"transport": "body"}
 
 
-@pytest.mark.asyncio
 async def test_unknown_transport_value_is_rejected(transport_app: FastAPI) -> None:
     async with AsyncClient(
         transport=ASGITransport(app=transport_app), base_url="http://test"
@@ -94,7 +91,6 @@ async def test_unknown_transport_value_is_rejected(transport_app: FastAPI) -> No
     assert response.status_code == 422
 
 
-@pytest.mark.asyncio
 async def test_login_defaults_to_cookie_transport(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -122,7 +118,6 @@ async def test_login_defaults_to_cookie_transport(
     assert "HttpOnly" not in csrf_header
 
 
-@pytest.mark.asyncio
 async def test_login_with_body_transport_returns_both_tokens(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -144,7 +139,6 @@ async def test_login_with_body_transport_returns_both_tokens(
     assert response.headers.get_list("set-cookie") == []
 
 
-@pytest.mark.asyncio
 async def test_refresh_from_cookie_without_csrf_header_is_forbidden(
     async_client,
 ) -> None:
@@ -157,7 +151,6 @@ async def test_refresh_from_cookie_without_csrf_header_is_forbidden(
     assert response.status_code == 403
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("signature", [b"not-the-right-signature", b"\xe9"])
 async def test_refresh_from_cookie_with_wrong_csrf_header_is_forbidden(
     async_client,
@@ -176,7 +169,6 @@ async def test_refresh_from_cookie_with_wrong_csrf_header_is_forbidden(
     assert response.status_code == 403
 
 
-@pytest.mark.asyncio
 async def test_declared_body_transport_does_not_disable_the_csrf_check(
     async_client,
 ) -> None:
@@ -192,7 +184,6 @@ async def test_declared_body_transport_does_not_disable_the_csrf_check(
     assert response.status_code == 403
 
 
-@pytest.mark.asyncio
 async def test_refresh_with_body_transport_returns_both_tokens_and_sets_no_cookie(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -222,7 +213,6 @@ async def test_refresh_with_body_transport_returns_both_tokens_and_sets_no_cooki
     assert response.headers.get_list("set-cookie") == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("with_header_token", [False, True])
 async def test_a_refresh_by_cookie_never_puts_the_refresh_token_in_the_body(
     async_client,
@@ -266,7 +256,6 @@ async def test_a_refresh_by_cookie_never_puts_the_refresh_token_in_the_body(
     assert decode_token(rotated, USER_AUTH_REALM.secret)["session_id"] == session_id
 
 
-@pytest.mark.asyncio
 async def test_login_refresh_via_cookie_and_csrf_header_succeeds(
     async_client,
     dependency_overrides: DependencyOverrides,

@@ -34,7 +34,6 @@ def build_uow(user: User | None, session: FakeAsyncSession) -> FakeUnitOfWork:
     )
 
 
-@pytest.mark.asyncio
 async def test_login_blocked_at_the_failure_limit_before_password_verify(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
@@ -65,7 +64,6 @@ async def test_login_blocked_at_the_failure_limit_before_password_verify(
     uow.commit.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_wrong_password_increments_the_counter_and_arms_the_window(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
@@ -88,7 +86,6 @@ async def test_wrong_password_increments_the_counter_and_arms_the_window(
     assert await fake_redis.ttl(failures_key) == LOGIN_FAILURES_WINDOW_SECONDS
 
 
-@pytest.mark.asyncio
 async def test_throttled_counter_without_ttl_reports_the_full_window(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
@@ -114,7 +111,6 @@ async def test_throttled_counter_without_ttl_reports_the_full_window(
     assert await fake_redis.ttl(failures_key) == LOGIN_FAILURES_WINDOW_SECONDS
 
 
-@pytest.mark.asyncio
 async def test_later_failures_do_not_push_the_window_forward(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
@@ -138,7 +134,6 @@ async def test_later_failures_do_not_push_the_window_forward(
     assert await fake_redis.ttl(failures_key) == 600
 
 
-@pytest.mark.asyncio
 async def test_unknown_email_also_increments_the_counter(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
@@ -161,7 +156,6 @@ async def test_unknown_email_also_increments_the_counter(
     assert await fake_redis.get(failures_key) == "1"
 
 
-@pytest.mark.asyncio
 async def test_successful_login_clears_the_counter(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
@@ -191,7 +185,6 @@ async def test_successful_login_clears_the_counter(
     assert await fake_redis.exists(failures_key) == 0
 
 
-@pytest.mark.asyncio
 async def test_admission_failure_with_correct_password_does_not_count(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,

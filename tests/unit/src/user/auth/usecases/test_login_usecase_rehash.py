@@ -28,7 +28,6 @@ def build_uow(user: User | None, session: FakeAsyncSession) -> FakeUnitOfWork:
     )
 
 
-@pytest.mark.asyncio
 async def test_login_rehashes_password_when_needed(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
@@ -71,7 +70,6 @@ async def test_login_rehashes_password_when_needed(
     uow.commit.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_login_does_not_rehash_when_not_needed(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
@@ -108,7 +106,6 @@ async def test_login_does_not_rehash_when_not_needed(
     assert logged_actor.actor_id == user.id
 
 
-@pytest.mark.asyncio
 async def test_login_returns_unified_error_for_missing_user_and_uses_dummy_hash(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
@@ -142,7 +139,6 @@ async def test_login_returns_unified_error_for_missing_user_and_uses_dummy_hash(
     assert debug_mock.call_args.args[-1] == "unknown_email"
 
 
-@pytest.mark.asyncio
 async def test_login_returns_unified_error_for_wrong_password(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
@@ -176,7 +172,6 @@ async def test_login_returns_unified_error_for_wrong_password(
     assert debug_mock.call_args.args[-1] == "wrong_password"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("user", "expected_violation"),
     [
@@ -220,7 +215,6 @@ async def test_login_returns_unified_error_for_account_state_failures(
     )
 
 
-@pytest.mark.asyncio
 async def test_a_session_that_cannot_be_issued_logs_no_sign_in(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
@@ -251,7 +245,6 @@ async def test_a_session_that_cannot_be_issued_logs_no_sign_in(
     uow.commit.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("locked", ["changed", "gone"])
 async def test_a_password_changed_before_the_lock_refuses_the_sign_in(
     locked: str,
@@ -286,7 +279,6 @@ async def test_a_password_changed_before_the_lock_refuses_the_sign_in(
     assert await fake_redis.get(key) == "1"
 
 
-@pytest.mark.asyncio
 async def test_a_concurrent_rehash_neither_refuses_nor_is_overwritten(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
@@ -307,7 +299,6 @@ async def test_a_concurrent_rehash_neither_refuses_nor_is_overwritten(
     assert uow.published_codes == ["user.signed_in"]
 
 
-@pytest.mark.asyncio
 async def test_an_account_failing_admission_is_never_rehashed(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,

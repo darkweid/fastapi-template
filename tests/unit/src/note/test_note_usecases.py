@@ -36,7 +36,6 @@ def build_uow(
     return FakeUnitOfWork(session=session, repositories={"notes": notes_repo})
 
 
-@pytest.mark.asyncio
 async def test_create_note_sets_owner(fake_session: FakeAsyncSession) -> None:
     owner_id = uuid4()
     created_note = build_note(owner_id=owner_id, title="My note")
@@ -57,7 +56,6 @@ async def test_create_note_sets_owner(fake_session: FakeAsyncSession) -> None:
     assert uow.published_codes == ["note.created"]
 
 
-@pytest.mark.asyncio
 async def test_update_note_raises_not_found_when_missing(
     fake_session: FakeAsyncSession,
 ) -> None:
@@ -77,7 +75,6 @@ async def test_update_note_raises_not_found_when_missing(
     uow.commit.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_update_note_on_foreign_note_without_permission_raises_not_found(
     fake_session: FakeAsyncSession,
 ) -> None:
@@ -99,7 +96,6 @@ async def test_update_note_on_foreign_note_without_permission_raises_not_found(
     notes_repo.update.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_update_note_owner_succeeds(fake_session: FakeAsyncSession) -> None:
     current_user = build_user(role=UserRole.VIEWER)
     note = build_note(owner_id=current_user.id, title="Old title")
@@ -125,7 +121,6 @@ async def test_update_note_owner_succeeds(fake_session: FakeAsyncSession) -> Non
     assert logged_event.fields == ["title"]
 
 
-@pytest.mark.asyncio
 async def test_update_note_on_foreign_note_with_manage_permission_succeeds(
     fake_session: FakeAsyncSession,
 ) -> None:
@@ -147,7 +142,6 @@ async def test_update_note_on_foreign_note_with_manage_permission_succeeds(
     uow.commit.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_delete_note_raises_not_found_when_missing(
     fake_session: FakeAsyncSession,
 ) -> None:
@@ -166,7 +160,6 @@ async def test_delete_note_raises_not_found_when_missing(
     uow.commit.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_delete_note_on_foreign_note_without_permission_raises_not_found(
     fake_session: FakeAsyncSession,
 ) -> None:
@@ -187,7 +180,6 @@ async def test_delete_note_on_foreign_note_without_permission_raises_not_found(
     notes_repo.delete.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_delete_note_owner_succeeds(fake_session: FakeAsyncSession) -> None:
     current_user = build_user(role=UserRole.VIEWER)
     note = build_note(owner_id=current_user.id)
@@ -205,7 +197,6 @@ async def test_delete_note_owner_succeeds(fake_session: FakeAsyncSession) -> Non
     assert uow.published_codes == ["note.deleted"]
 
 
-@pytest.mark.asyncio
 async def test_update_note_with_unchanged_values_logs_nothing(
     fake_session: FakeAsyncSession,
 ) -> None:

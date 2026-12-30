@@ -67,7 +67,6 @@ def test_rate_limiter_refuses_a_limit_that_means_nothing(
         RateLimiter(**arguments)
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_raises_when_not_initialized(
     limiter_state: None,
 ) -> None:
@@ -81,7 +80,6 @@ async def test_rate_limiter_raises_when_not_initialized(
         await limiter(request, response)
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_allows_request_when_under_limit(
     limiter_state: None,
     fake_redis: InMemoryRedis,
@@ -98,7 +96,6 @@ async def test_rate_limiter_allows_request_when_under_limit(
     callback.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_calls_callback_on_limit(
     limiter_state: None,
     fake_redis: InMemoryRedis,
@@ -122,7 +119,6 @@ async def test_rate_limiter_calls_callback_on_limit(
     callback.assert_awaited_once_with(request, response, 1000)
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_key_qualifies_endpoint_by_module(
     limiter_state: None,
     fake_redis: InMemoryRedis,
@@ -143,7 +139,6 @@ async def test_rate_limiter_key_qualifies_endpoint_by_module(
     assert fake_redis.evalsha_keys[-1] == expected_key
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_loads_script_when_missing(
     limiter_state: None,
     fake_redis: InMemoryRedis,
@@ -161,7 +156,6 @@ async def test_rate_limiter_loads_script_when_missing(
     callback.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_uses_in_memory_fallback_on_redis_error(
     limiter_state: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -187,7 +181,6 @@ async def test_rate_limiter_uses_in_memory_fallback_on_redis_error(
     callback.assert_awaited_once_with(request, response, 1000)
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_fallback_window_resets_after_expiry(
     limiter_state: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -213,7 +206,6 @@ async def test_rate_limiter_fallback_window_resets_after_expiry(
     callback.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_reports_sentry_on_fallback_activation_with_cooldown(
     limiter_state: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -254,7 +246,6 @@ async def test_rate_limiter_reports_sentry_on_fallback_activation_with_cooldown(
     assert "[RateLimiter] Redis is degraded" in second_call.args[0]
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_reports_sentry_on_redis_recovery(
     limiter_state: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -316,7 +307,6 @@ async def test_rate_limiter_reports_sentry_on_redis_recovery(
     assert capture_message_mock.call_args_list[1].kwargs["level"] == "info"
 
 
-@pytest.mark.asyncio
 async def test_rate_limiter_does_not_report_recovery_on_a_refused_call(
     limiter_state: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -359,7 +349,6 @@ async def test_rate_limiter_does_not_report_recovery_on_a_refused_call(
     assert "Redis recovered" in capture_message_mock.call_args.args[0]
 
 
-@pytest.mark.asyncio
 async def test_a_limiter_logs_no_key(
     limiter_state: None,
     fake_redis: InMemoryRedis,
@@ -413,7 +402,6 @@ async def test_a_failed_start_keeps_the_text_of_the_redis_error_out(
     assert "s3cr3t" not in caplog.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("redis_down", [False, True], ids=["redis", "fallback"])
 async def test_two_limits_on_one_route_count_apart(
     limiter_state: None, fake_redis: InMemoryRedis, redis_down: bool
@@ -436,7 +424,6 @@ async def test_two_limits_on_one_route_count_apart(
         assert len(set(fake_redis.evalsha_keys)) == 2
 
 
-@pytest.mark.asyncio
 async def test_a_full_pool_is_not_logged_as_a_broken_redis(
     limiter_state: None,
     monkeypatch: pytest.MonkeyPatch,

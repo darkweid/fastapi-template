@@ -1,8 +1,6 @@
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
-import pytest
-
 from src.core.errors.exceptions import InstanceNotFoundException
 from src.core.pagination import (
     PaginatedResponse,
@@ -70,7 +68,6 @@ def note_view_from(note) -> NoteViewModel:
     return NoteViewModel.model_validate(note)
 
 
-@pytest.mark.asyncio
 async def test_create_note_returns_created_note(
     async_client_with_fakes, dependency_overrides: DependencyOverrides
 ) -> None:
@@ -92,7 +89,6 @@ async def test_create_note_returns_created_note(
     assert payload["owner_id"] == str(current_user.id)
 
 
-@pytest.mark.asyncio
 async def test_create_note_rejects_invalid_payload(
     async_client_with_fakes, dependency_overrides: DependencyOverrides
 ) -> None:
@@ -107,7 +103,6 @@ async def test_create_note_rejects_invalid_payload(
     use_case.execute.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_get_own_note_succeeds(
     async_client_with_fakes, dependency_overrides: DependencyOverrides
 ) -> None:
@@ -122,7 +117,6 @@ async def test_get_own_note_succeeds(
     assert response.json()["title"] == "Mine"
 
 
-@pytest.mark.asyncio
 async def test_get_foreign_note_without_permission_returns_404(
     async_client_with_fakes, dependency_overrides: DependencyOverrides
 ) -> None:
@@ -138,7 +132,6 @@ async def test_get_foreign_note_without_permission_returns_404(
     assert response.json() == {"code": "not_found", "message": "Note not found."}
 
 
-@pytest.mark.asyncio
 async def test_get_foreign_note_with_view_permission_succeeds(
     async_client_with_fakes, dependency_overrides: DependencyOverrides
 ) -> None:
@@ -153,7 +146,6 @@ async def test_get_foreign_note_with_view_permission_succeeds(
     assert response.json()["title"] == "Not mine"
 
 
-@pytest.mark.asyncio
 async def test_get_missing_note_returns_404(
     async_client_with_fakes, dependency_overrides: DependencyOverrides
 ) -> None:
@@ -169,7 +161,6 @@ async def test_get_missing_note_returns_404(
     assert response.status_code == 404
 
 
-@pytest.mark.asyncio
 async def test_list_notes_scopes_query_to_the_current_user(
     async_client_with_fakes, dependency_overrides: DependencyOverrides
 ) -> None:
@@ -195,7 +186,6 @@ async def test_list_notes_scopes_query_to_the_current_user(
     assert list_query.conditions.eq == {"owner_id": current_user.id}
 
 
-@pytest.mark.asyncio
 async def test_list_notes_rejects_unsupported_order_by(
     async_client_with_fakes, dependency_overrides: DependencyOverrides
 ) -> None:
@@ -212,7 +202,6 @@ async def test_list_notes_rejects_unsupported_order_by(
     assert response.json()["code"] == "invalid_query"
 
 
-@pytest.mark.asyncio
 async def test_update_note_returns_updated_note(
     async_client_with_fakes, dependency_overrides: DependencyOverrides
 ) -> None:
@@ -232,7 +221,6 @@ async def test_update_note_returns_updated_note(
     assert response.json()["title"] == "Updated"
 
 
-@pytest.mark.asyncio
 async def test_update_foreign_note_returns_404(
     async_client_with_fakes, dependency_overrides: DependencyOverrides
 ) -> None:
@@ -252,7 +240,6 @@ async def test_update_foreign_note_returns_404(
     assert response.status_code == 404
 
 
-@pytest.mark.asyncio
 async def test_delete_note_returns_no_content(
     async_client_with_fakes, dependency_overrides: DependencyOverrides
 ) -> None:
@@ -268,7 +255,6 @@ async def test_delete_note_returns_no_content(
     assert response.content == b""
 
 
-@pytest.mark.asyncio
 async def test_delete_foreign_note_returns_404(
     async_client_with_fakes, dependency_overrides: DependencyOverrides
 ) -> None:
@@ -286,7 +272,6 @@ async def test_delete_foreign_note_returns_404(
     assert response.status_code == 404
 
 
-@pytest.mark.asyncio
 async def test_notes_endpoints_require_authentication(async_client_with_fakes) -> None:
     response = await async_client_with_fakes.get("/v1/notes/")
 

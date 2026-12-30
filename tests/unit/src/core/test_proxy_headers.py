@@ -53,7 +53,6 @@ async def call_middleware(
     return recorder.scope
 
 
-@pytest.mark.asyncio
 async def test_untrusted_peer_keeps_client_and_scheme() -> None:
     scope = await call_middleware(
         client=("203.0.113.7", 40000),
@@ -67,7 +66,6 @@ async def test_untrusted_peer_keeps_client_and_scheme() -> None:
     assert scope["scheme"] == "http"
 
 
-@pytest.mark.asyncio
 async def test_trusted_peer_takes_rightmost_untrusted_hop() -> None:
     scope = await call_middleware(
         client=("10.0.0.5", 40000),
@@ -78,7 +76,6 @@ async def test_trusted_peer_takes_rightmost_untrusted_hop() -> None:
     assert scope["client"] == ("198.51.100.9", 0)
 
 
-@pytest.mark.asyncio
 async def test_spoofed_left_entries_are_ignored() -> None:
     """nginx appends the real peer to the right."""
     scope = await call_middleware(
@@ -89,7 +86,6 @@ async def test_spoofed_left_entries_are_ignored() -> None:
     assert scope["client"] == ("198.51.100.9", 0)
 
 
-@pytest.mark.asyncio
 async def test_chain_of_only_trusted_hops_falls_back_to_leftmost() -> None:
     scope = await call_middleware(
         client=("10.0.0.5", 40000),
@@ -99,7 +95,6 @@ async def test_chain_of_only_trusted_hops_falls_back_to_leftmost() -> None:
     assert scope["client"] == ("192.168.1.10", 0)
 
 
-@pytest.mark.asyncio
 async def test_malformed_hop_keeps_direct_peer() -> None:
     scope = await call_middleware(
         client=("10.0.0.5", 40000),
@@ -109,7 +104,6 @@ async def test_malformed_hop_keeps_direct_peer() -> None:
     assert scope["client"] == ("10.0.0.5", 40000)
 
 
-@pytest.mark.asyncio
 async def test_client_written_garbage_left_of_the_chain_is_not_read() -> None:
     """A client could void the whole chain, and be rate-limited as the proxy, by
     prepending junk."""
@@ -121,7 +115,6 @@ async def test_client_written_garbage_left_of_the_chain_is_not_read() -> None:
     assert scope["client"] == ("203.0.113.7", 0)
 
 
-@pytest.mark.asyncio
 async def test_unparseable_hop_reached_by_the_walk_keeps_direct_peer() -> None:
     scope = await call_middleware(
         client=("10.0.0.5", 40000),
@@ -131,7 +124,6 @@ async def test_unparseable_hop_reached_by_the_walk_keeps_direct_peer() -> None:
     assert scope["client"] == ("10.0.0.5", 40000)
 
 
-@pytest.mark.asyncio
 async def test_unknown_hop_keeps_direct_peer() -> None:
     scope = await call_middleware(
         client=("10.0.0.5", 40000),
@@ -141,7 +133,6 @@ async def test_unknown_hop_keeps_direct_peer() -> None:
     assert scope["client"] == ("10.0.0.5", 40000)
 
 
-@pytest.mark.asyncio
 async def test_trusted_peer_without_forwarded_for_keeps_client() -> None:
     scope = await call_middleware(
         client=("10.0.0.5", 40000),
@@ -152,7 +143,6 @@ async def test_trusted_peer_without_forwarded_for_keeps_client() -> None:
     assert scope["scheme"] == "https"
 
 
-@pytest.mark.asyncio
 async def test_wildcard_entry_trusts_nothing() -> None:
     """AppConfig rejects "*", so only a direct instantiation gets here, and it must not
     trust every hop."""
@@ -165,7 +155,6 @@ async def test_wildcard_entry_trusts_nothing() -> None:
     assert scope["client"] == ("203.0.113.7", 40000)
 
 
-@pytest.mark.asyncio
 async def test_ipv6_hop_is_accepted() -> None:
     scope = await call_middleware(
         client=("10.0.0.5", 40000),
@@ -175,7 +164,6 @@ async def test_ipv6_hop_is_accepted() -> None:
     assert scope["client"] == ("2001:db8::1", 0)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("forwarded_for", "expected"),
     [
@@ -207,7 +195,6 @@ async def test_hop_shapes_collapse_onto_one_address(
     assert scope["client"] == (expected, 0)
 
 
-@pytest.mark.asyncio
 async def test_repeated_forwarded_for_headers_are_read_in_order() -> None:
     """A proxy may append its hop as a second header line."""
     recorder = ScopeRecorder()
@@ -236,7 +223,6 @@ async def test_repeated_forwarded_for_headers_are_read_in_order() -> None:
     assert recorder.scope["client"] == ("198.51.100.9", 0)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "forwarded_proto",
     [
@@ -254,7 +240,6 @@ async def test_unknown_forwarded_scheme_is_ignored(forwarded_proto: str) -> None
     assert scope["scheme"] == "http"
 
 
-@pytest.mark.asyncio
 async def test_forwarded_scheme_is_normalized() -> None:
     scope = await call_middleware(
         client=("10.0.0.5", 40000),
@@ -264,7 +249,6 @@ async def test_forwarded_scheme_is_normalized() -> None:
     assert scope["scheme"] == "https"
 
 
-@pytest.mark.asyncio
 async def test_missing_client_is_left_alone() -> None:
     scope = await call_middleware(
         client=None,
@@ -274,7 +258,6 @@ async def test_missing_client_is_left_alone() -> None:
     assert scope["client"] is None
 
 
-@pytest.mark.asyncio
 async def test_non_http_scope_passes_through() -> None:
     recorder = ScopeRecorder()
     middleware = TrustedProxyHeadersMiddleware(recorder, trusted_hosts=TRUSTED_HOSTS)
@@ -308,7 +291,6 @@ def test_middleware_accepts_ranges_at_the_prefix_floor(entry: str) -> None:
     TrustedProxyHeadersMiddleware(ScopeRecorder(), trusted_hosts=[entry])
 
 
-@pytest.mark.asyncio
 async def test_an_ipv4_mapped_peer_is_matched_as_ipv4() -> None:
     """A server that listens on `::` names its IPv4 proxy `::ffff:10.0.0.5`; not
     recognized, it would become the client of every request behind it."""
@@ -319,7 +301,6 @@ async def test_an_ipv4_mapped_peer_is_matched_as_ipv4() -> None:
     assert scope["client"] == ("198.51.100.9", 0)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("forwarded", "expected"), [("https", "wss"), ("http", "ws")])
 async def test_a_websocket_gets_its_client_and_scheme_from_the_proxy(
     forwarded: str, expected: str

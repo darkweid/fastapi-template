@@ -133,7 +133,6 @@ def fixed_utc_now() -> datetime:
     return FIXED_NOW
 
 
-@pytest.mark.asyncio
 async def test_base_repository_create_staged() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -150,7 +149,6 @@ async def test_base_repository_create_staged() -> None:
     session.refresh.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_base_repository_create_commit_rolls_back_on_integrity_error() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -166,7 +164,6 @@ async def test_base_repository_create_commit_rolls_back_on_integrity_error() -> 
     session.rollback.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_base_repository_exists_strict_single_true() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -177,7 +174,6 @@ async def test_base_repository_exists_strict_single_true() -> None:
     assert exists is True
 
 
-@pytest.mark.asyncio
 async def test_base_repository_exists_strict_single_false() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -188,7 +184,6 @@ async def test_base_repository_exists_strict_single_false() -> None:
     assert exists is True
 
 
-@pytest.mark.asyncio
 async def test_base_repository_get_single_returns_first() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -201,7 +196,6 @@ async def test_base_repository_get_single_returns_first() -> None:
     assert result is first
 
 
-@pytest.mark.asyncio
 async def test_base_repository_get_single_can_overwrite_a_held_instance() -> None:
     """A re-read after a foreign key change must not answer the relationship
     the identity map still holds."""
@@ -215,7 +209,6 @@ async def test_base_repository_get_single_can_overwrite_a_held_instance() -> Non
     assert query.get_execution_options()["populate_existing"] is True
 
 
-@pytest.mark.asyncio
 async def test_base_repository_get_single_applies_for_update_scope() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -229,7 +222,6 @@ async def test_base_repository_get_single_applies_for_update_scope() -> None:
     assert query.get_execution_options()["populate_existing"] is True
 
 
-@pytest.mark.asyncio
 async def test_base_repository_get_list_returns_all() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -241,7 +233,6 @@ async def test_base_repository_get_list_returns_all() -> None:
     assert result == items
 
 
-@pytest.mark.asyncio
 async def test_base_repository_get_list_applies_filter_conditions() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -257,7 +248,6 @@ async def test_base_repository_get_list_applies_filter_conditions() -> None:
     assert "WHERE repository_models.id IN" in compiled
 
 
-@pytest.mark.asyncio
 async def test_base_repository_get_list_empty_in_matches_nothing() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -273,7 +263,6 @@ async def test_base_repository_get_list_empty_in_matches_nothing() -> None:
     assert "WHERE false" in compiled
 
 
-@pytest.mark.asyncio
 async def test_base_repository_get_list_applies_default_created_at_ordering() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -286,7 +275,6 @@ async def test_base_repository_get_list_applies_default_created_at_ordering() ->
     assert str(order_by_clause) == "repository_models.created_at DESC"
 
 
-@pytest.mark.asyncio
 async def test_soft_delete_repository_can_read_rows_in_any_state() -> None:
     """History readers must resolve actors even after an account is deleted."""
     repo = RepositorySoftDeleteRepository()
@@ -300,7 +288,6 @@ async def test_soft_delete_repository_can_read_rows_in_any_state() -> None:
     assert "WHERE" not in compiled
 
 
-@pytest.mark.asyncio
 async def test_soft_delete_repository_combines_any_state_with_conditions() -> None:
     repo = RepositorySoftDeleteRepository()
     session = RepositorySession()
@@ -318,7 +305,6 @@ async def test_soft_delete_repository_combines_any_state_with_conditions() -> No
     assert "is_deleted =" not in compiled
 
 
-@pytest.mark.asyncio
 async def test_base_repository_get_list_applies_for_update_scope() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -334,7 +320,6 @@ async def test_base_repository_get_list_applies_for_update_scope() -> None:
     assert query.get_execution_options()["populate_existing"] is True
 
 
-@pytest.mark.asyncio
 async def test_base_repository_get_list_applies_where_clauses() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -348,7 +333,6 @@ async def test_base_repository_get_list_applies_where_clauses() -> None:
     assert "repository_models.name = " in compiled
 
 
-@pytest.mark.asyncio
 async def test_base_repository_get_paginated_list_validates_input() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -360,7 +344,6 @@ async def test_base_repository_get_paginated_list_validates_input() -> None:
         await repo.get_paginated_list(session=session, page=1, size=0)
 
 
-@pytest.mark.asyncio
 async def test_base_repository_get_paginated_list_returns_items_and_total() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -376,7 +359,6 @@ async def test_base_repository_get_paginated_list_returns_items_and_total() -> N
     assert total == 5
 
 
-@pytest.mark.asyncio
 async def test_base_repository_get_paginated_list_applies_default_created_at_ordering() -> (
     None
 ):
@@ -404,7 +386,6 @@ class SearchableRepository(BaseRepository[RepositoryModel]):
     default_order_by = "created_at"
 
 
-@pytest.mark.asyncio
 async def test_base_repository_get_paginated_list_applies_search_to_items_and_count() -> (
     None
 ):
@@ -428,7 +409,6 @@ async def test_base_repository_get_paginated_list_applies_search_to_items_and_co
     assert "ILIKE" in count_sql
 
 
-@pytest.mark.asyncio
 async def test_base_repository_get_paginated_list_keeps_exact_filters_with_query() -> (
     None
 ):
@@ -458,7 +438,6 @@ async def test_base_repository_get_paginated_list_keeps_exact_filters_with_query
     assert "id >=" in count_sql
 
 
-@pytest.mark.asyncio
 async def test_base_repository_get_paginated_list_applies_date_range_to_items_and_count() -> (
     None
 ):
@@ -488,7 +467,6 @@ async def test_base_repository_get_paginated_list_applies_date_range_to_items_an
     assert "created_at <=" in count_sql
 
 
-@pytest.mark.asyncio
 async def test_base_repository_get_paginated_list_applies_requested_ordering() -> None:
     repo = SearchableRepository()
     session = RepositorySession()
@@ -512,7 +490,6 @@ async def test_base_repository_get_paginated_list_applies_requested_ordering() -
     ]
 
 
-@pytest.mark.asyncio
 async def test_base_repository_get_paginated_list_rejects_unlisted_order_field() -> (
     None
 ):
@@ -527,7 +504,6 @@ async def test_base_repository_get_paginated_list_rejects_unlisted_order_field()
     session.execute.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_base_repository_get_paginated_list_does_not_eager_load_count_query() -> (
     None
 ):
@@ -549,7 +525,6 @@ async def test_base_repository_get_paginated_list_does_not_eager_load_count_quer
     assert count_query._with_options == ()
 
 
-@pytest.mark.asyncio
 async def test_soft_delete_repository_get_paginated_list_keeps_is_deleted_filter() -> (
     None
 ):
@@ -578,7 +553,6 @@ async def test_soft_delete_repository_get_paginated_list_keeps_is_deleted_filter
     assert "id >=" in count_sql
 
 
-@pytest.mark.asyncio
 async def test_base_repository_count_returns_int() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -589,7 +563,6 @@ async def test_base_repository_count_returns_int() -> None:
     assert result == 3
 
 
-@pytest.mark.asyncio
 async def test_base_repository_update_requires_filters() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -598,7 +571,6 @@ async def test_base_repository_update_requires_filters() -> None:
         await repo.update(session=session, data={"name": "new"})
 
 
-@pytest.mark.asyncio
 async def test_base_repository_update_updates_instance_and_commits() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -618,7 +590,6 @@ async def test_base_repository_update_updates_instance_and_commits() -> None:
     session.refresh.assert_awaited_once_with(instance)
 
 
-@pytest.mark.asyncio
 async def test_base_repository_update_rejects_unknown_fields() -> None:
     # A typo in a data key must fail loudly instead of setattr silently
     # attaching a plain attribute the flush then ignores.
@@ -631,7 +602,6 @@ async def test_base_repository_update_rejects_unknown_fields() -> None:
     session.execute.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_base_repository_update_returns_none_when_not_found() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -645,7 +615,6 @@ async def test_base_repository_update_returns_none_when_not_found() -> None:
     session.commit.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_base_repository_delete_requires_filters() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -654,7 +623,6 @@ async def test_base_repository_delete_requires_filters() -> None:
         await repo.delete(session=session)
 
 
-@pytest.mark.asyncio
 async def test_base_repository_delete_commits_and_returns_instance() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -668,7 +636,6 @@ async def test_base_repository_delete_commits_and_returns_instance() -> None:
     session.commit.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_a_hard_delete_locks_against_new_child_rows() -> None:
     """The DELETE takes this lock itself; a weaker one first is an upgrade that
     deadlocks with a transaction inserting a child row."""
@@ -683,7 +650,6 @@ async def test_a_hard_delete_locks_against_new_child_rows() -> None:
     assert compiled.endswith("FOR UPDATE OF repository_models")
 
 
-@pytest.mark.asyncio
 async def test_base_repository_delete_returns_none_when_not_found() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()
@@ -695,7 +661,6 @@ async def test_base_repository_delete_returns_none_when_not_found() -> None:
     session.commit.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_repository_xact_lock_uses_namespaced_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -712,7 +677,6 @@ async def test_repository_xact_lock_uses_namespaced_key(
     lock_mock.assert_awaited_once_with(session, "repository_models:abc")
 
 
-@pytest.mark.asyncio
 async def test_repository_try_xact_lock_uses_namespaced_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -735,7 +699,6 @@ def test_soft_delete_repository_requires_fields() -> None:
         NoSoftDeleteRepository()
 
 
-@pytest.mark.asyncio
 async def test_soft_delete_repository_update_requires_filters() -> None:
     repo = RepositorySoftDeleteRepository()
     session = RepositorySession()
@@ -746,7 +709,6 @@ async def test_soft_delete_repository_update_requires_filters() -> None:
     session.execute.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_soft_delete_repository_update_rejects_only_any_state() -> None:
     """Removing the sole scope must not turn an update into an arbitrary-row write."""
     repo = RepositorySoftDeleteRepository()
@@ -763,7 +725,6 @@ async def test_soft_delete_repository_update_rejects_only_any_state() -> None:
     session.execute.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_soft_delete_repository_delete_requires_filters() -> None:
     repo = RepositorySoftDeleteRepository()
     session = RepositorySession()
@@ -774,7 +735,6 @@ async def test_soft_delete_repository_delete_requires_filters() -> None:
     session.execute.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_soft_delete_repository_delete_rejects_only_any_state() -> None:
     """Removing the sole scope must not turn a delete into an arbitrary-row write."""
     repo = RepositorySoftDeleteRepository()
@@ -787,7 +747,6 @@ async def test_soft_delete_repository_delete_rejects_only_any_state() -> None:
     session.execute.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_soft_delete_repository_marks_instance_and_commits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -809,7 +768,6 @@ async def test_soft_delete_repository_marks_instance_and_commits(
     session.refresh.assert_awaited_once_with(instance)
 
 
-@pytest.mark.asyncio
 async def test_soft_delete_repository_batch_soft_delete_returns_rowcount(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -828,7 +786,6 @@ async def test_soft_delete_repository_batch_soft_delete_returns_rowcount(
     assert result == 2
 
 
-@pytest.mark.asyncio
 async def test_soft_delete_repository_batch_soft_delete_keeps_in_filter() -> None:
     """Dropping the ID collection turns a bounded update into a table-wide one."""
     repo = RepositorySoftDeleteRepository()
@@ -845,7 +802,6 @@ async def test_soft_delete_repository_batch_soft_delete_keeps_in_filter() -> Non
     assert "repository_models.id IN" in compiled
 
 
-@pytest.mark.asyncio
 async def test_soft_delete_repository_batch_soft_delete_empty_in_matches_nothing() -> (
     None
 ):
@@ -864,7 +820,6 @@ async def test_soft_delete_repository_batch_soft_delete_empty_in_matches_nothing
     assert "WHERE false" in compiled
 
 
-@pytest.mark.asyncio
 async def test_soft_delete_repository_batch_soft_delete_requires_filters_async() -> (
     None
 ):
@@ -875,7 +830,6 @@ async def test_soft_delete_repository_batch_soft_delete_requires_filters_async()
         await repo.batch_soft_delete(session=session, filters=FilterCondition())
 
 
-@pytest.mark.asyncio
 async def test_soft_delete_repository_batch_soft_delete_needs_more_than_any_state() -> (
     None
 ):
@@ -1053,7 +1007,6 @@ def test_base_repository_rejects_relationship_sortable_field() -> None:
         BrokenRepository()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "repo", [RepositoryModelRepository(), RepositorySoftDeleteRepository()]
 )

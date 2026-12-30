@@ -209,7 +209,6 @@ def test_cleanup_task_registration() -> None:
     assert cleanup_unverified_users.labels["schedule"] == [{"cron": "0 */10 * * *"}]
 
 
-@pytest.mark.asyncio
 async def test_batch_soft_delete_raises_value_error_on_empty_filters(
     fake_session: FakeAsyncSession,
 ) -> None:

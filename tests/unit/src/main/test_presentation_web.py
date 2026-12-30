@@ -96,7 +96,6 @@ def test_docs_route_uses_docs_friendly_csp(monkeypatch: pytest.MonkeyPatch) -> N
     assert "<script>" in response.text
 
 
-@pytest.mark.asyncio
 async def test_a_path_without_its_trailing_slash_is_not_redirected(
     async_client,
 ) -> None:

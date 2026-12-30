@@ -33,7 +33,6 @@ def change_password_data(current: str = CURRENT_PASSWORD) -> UserNewPassword:
     return UserNewPassword(current_password=current, password=NEW_PASSWORD)
 
 
-@pytest.mark.asyncio
 async def test_update_password_user_not_found(
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
@@ -95,7 +94,6 @@ async def test_update_password_decides_on_the_locked_row(
     uow.commit.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_update_password_rejects_wrong_current_password(
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
@@ -129,7 +127,6 @@ async def test_update_password_rejects_wrong_current_password(
     uow.commit.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_update_password_rejects_reusing_the_current_password(
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
@@ -162,7 +159,6 @@ async def test_update_password_rejects_reusing_the_current_password(
     uow.commit.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_update_password_missing_row_on_update_is_reported(
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
@@ -191,7 +187,6 @@ async def test_update_password_missing_row_on_update_is_reported(
     uow.commit.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_update_password_success(
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
@@ -228,7 +223,6 @@ async def test_update_password_success(
     assert uow.published_codes == ["user.password_changed"]
 
 
-@pytest.mark.asyncio
 async def test_update_password_redis_failure_skips_commit(
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
@@ -256,7 +250,6 @@ async def test_update_password_redis_failure_skips_commit(
     uow.rollback.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_update_password_commit_failure_after_invalidation(
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
@@ -287,7 +280,6 @@ async def test_update_password_commit_failure_after_invalidation(
     uow.rollback.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_update_password_retires_the_live_reset_link(
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,

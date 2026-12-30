@@ -64,7 +64,6 @@ def disable_rate_limiter(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_get_user_profile(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -81,7 +80,6 @@ async def test_get_user_profile(
     assert payload["is_active"] is True
 
 
-@pytest.mark.asyncio
 async def test_get_user_profile_exposes_blocked_state(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -99,7 +97,6 @@ async def test_get_user_profile_exposes_blocked_state(
     assert payload["is_verified"] is True
 
 
-@pytest.mark.asyncio
 async def test_get_user_info_by_id(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -119,7 +116,6 @@ async def test_get_user_info_by_id(
     assert payload["username"] == target_user.username
 
 
-@pytest.mark.asyncio
 async def test_get_user_info_by_id_denies_without_view_users_permission(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -141,7 +137,6 @@ async def test_get_user_info_by_id_denies_without_view_users_permission(
     }
 
 
-@pytest.mark.asyncio
 async def test_get_user_info_by_id_returns_404_when_user_is_missing(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -160,7 +155,6 @@ async def test_get_user_info_by_id_returns_404_when_user_is_missing(
     }
 
 
-@pytest.mark.asyncio
 async def test_update_user_password(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -181,7 +175,6 @@ async def test_update_user_password(
     assert response.json() == {"success": True}
 
 
-@pytest.mark.asyncio
 async def test_update_user_password_expires_the_auth_cookies(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -210,7 +203,6 @@ async def test_update_user_password_expires_the_auth_cookies(
     assert len(expired) == 2
 
 
-@pytest.mark.asyncio
 async def test_update_user_password_rejects_reusing_the_current_password(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -236,7 +228,6 @@ async def test_update_user_password_rejects_reusing_the_current_password(
     assert response.status_code == 400
 
 
-@pytest.mark.asyncio
 async def test_update_user_password_requires_current_password(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -255,7 +246,6 @@ async def test_update_user_password_requires_current_password(
     use_case.execute.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_update_user_password_rejects_wrong_current_password(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -283,7 +273,6 @@ async def test_update_user_password_rejects_wrong_current_password(
     }
 
 
-@pytest.mark.asyncio
 async def test_update_user_profile_returns_404_when_user_is_missing(
     async_client,
     dependency_overrides: DependencyOverrides,
@@ -306,7 +295,6 @@ async def test_update_user_profile_returns_404_when_user_is_missing(
     }
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "payload",
     [
@@ -334,7 +322,6 @@ async def test_update_user_profile_rejects_invalid_payloads(
     assert response.status_code == 422
 
 
-@pytest.mark.asyncio
 async def test_blocked_user_cannot_update_profile(
     async_client, dependency_overrides: DependencyOverrides
 ) -> None:
@@ -350,7 +337,6 @@ async def test_blocked_user_cannot_update_profile(
     assert response.json() == {"code": "user_blocked", "message": "User is blocked"}
 
 
-@pytest.mark.asyncio
 async def test_blocked_user_cannot_change_password(
     async_client, dependency_overrides: DependencyOverrides
 ) -> None:
@@ -369,7 +355,6 @@ async def test_blocked_user_cannot_change_password(
     assert response.json()["code"] == "user_blocked"
 
 
-@pytest.mark.asyncio
 async def test_unverified_user_still_reads_own_profile(
     async_client, dependency_overrides: DependencyOverrides
 ) -> None:
@@ -390,7 +375,6 @@ async def test_unverified_user_still_reads_own_profile(
     [{"first_name": "A"}, {"first_name": None}, {"first_name": 5}],
     ids=["too-short", "explicit-null", "wrong-type"],
 )
-@pytest.mark.asyncio
 async def test_update_user_profile_names_the_field_once_in_a_422(
     async_client,
     dependency_overrides: DependencyOverrides,

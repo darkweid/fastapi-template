@@ -19,7 +19,6 @@ class UnjournaledEvent(DomainEvent):
     journaled = False
 
 
-@pytest.mark.asyncio
 async def test_sqlalchemy_uow_commit_marks_completed() -> None:
     session = FakeAsyncSession()
     uow = SQLAlchemyUnitOfWork(session)
@@ -30,7 +29,6 @@ async def test_sqlalchemy_uow_commit_marks_completed() -> None:
     session.commit.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_sqlalchemy_uow_commit_twice_raises() -> None:
     session = FakeAsyncSession()
     uow = SQLAlchemyUnitOfWork(session)
@@ -41,7 +39,6 @@ async def test_sqlalchemy_uow_commit_twice_raises() -> None:
         await uow.commit()
 
 
-@pytest.mark.asyncio
 async def test_sqlalchemy_uow_rollback_marks_completed() -> None:
     session = FakeAsyncSession()
     uow = SQLAlchemyUnitOfWork(session)
@@ -52,7 +49,6 @@ async def test_sqlalchemy_uow_rollback_marks_completed() -> None:
     session.rollback.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_sqlalchemy_uow_rollback_twice_raises() -> None:
     session = FakeAsyncSession()
     uow = SQLAlchemyUnitOfWork(session)
@@ -63,7 +59,6 @@ async def test_sqlalchemy_uow_rollback_twice_raises() -> None:
         await uow.rollback()
 
 
-@pytest.mark.asyncio
 async def test_sqlalchemy_uow_flush_delegates_to_session() -> None:
     session = FakeAsyncSession()
     uow = SQLAlchemyUnitOfWork(session)
@@ -73,7 +68,6 @@ async def test_sqlalchemy_uow_flush_delegates_to_session() -> None:
     session.flush.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_sqlalchemy_uow_refresh_delegates_to_session() -> None:
     session = FakeAsyncSession()
     uow = SQLAlchemyUnitOfWork(session)
@@ -88,7 +82,6 @@ async def test_sqlalchemy_uow_refresh_delegates_to_session() -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_sqlalchemy_uow_flush_after_commit_raises() -> None:
     session = FakeAsyncSession()
     uow = SQLAlchemyUnitOfWork(session)
@@ -101,7 +94,6 @@ async def test_sqlalchemy_uow_flush_after_commit_raises() -> None:
     session.flush.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_sqlalchemy_uow_refresh_after_rollback_raises() -> None:
     session = FakeAsyncSession()
     uow = SQLAlchemyUnitOfWork(session)
@@ -115,7 +107,6 @@ async def test_sqlalchemy_uow_refresh_after_rollback_raises() -> None:
     session.refresh.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_sqlalchemy_uow_aexit_rolls_back_on_exception() -> None:
     session = FakeAsyncSession()
     uow = SQLAlchemyUnitOfWork(session)
@@ -126,7 +117,6 @@ async def test_sqlalchemy_uow_aexit_rolls_back_on_exception() -> None:
     session.rollback.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_sqlalchemy_uow_aexit_skips_rollback_when_completed() -> None:
     session = FakeAsyncSession()
     uow = SQLAlchemyUnitOfWork(session)
@@ -138,7 +128,6 @@ async def test_sqlalchemy_uow_aexit_skips_rollback_when_completed() -> None:
     session.rollback.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_sqlalchemy_uow_clean_exit_without_commit_rolls_back() -> None:
     session = FakeAsyncSession()
     uow = SQLAlchemyUnitOfWork(session)
@@ -151,7 +140,6 @@ async def test_sqlalchemy_uow_clean_exit_without_commit_rolls_back() -> None:
     assert uow.completed is True
 
 
-@pytest.mark.asyncio
 async def test_sqlalchemy_uow_clean_exit_skips_after_commit_hooks() -> None:
     session = FakeAsyncSession()
     uow = SQLAlchemyUnitOfWork(session)
@@ -164,7 +152,6 @@ async def test_sqlalchemy_uow_clean_exit_skips_after_commit_hooks() -> None:
     session.rollback.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_sqlalchemy_uow_commit_then_clean_exit_does_not_roll_back() -> None:
     session = FakeAsyncSession()
     uow = SQLAlchemyUnitOfWork(session)
@@ -185,7 +172,6 @@ def test_application_uow_caches_repositories() -> None:
     assert first is second
 
 
-@pytest.mark.asyncio
 async def test_sqlalchemy_uow_refuses_a_session_already_in_a_transaction() -> None:
     """A SAVEPOINT here would let `commit()` commit the caller's open
     transaction too, work the UoW never saw included."""
@@ -202,7 +188,6 @@ async def test_sqlalchemy_uow_refuses_a_session_already_in_a_transaction() -> No
     assert uow.completed is False
 
 
-@pytest.mark.asyncio
 async def test_sqlalchemy_uow_inside_a_uow_raises_and_keeps_the_outer_guard() -> None:
     """The inner exit would lift the outer UoW's guard against `commit=True` repository
     calls."""
@@ -216,7 +201,6 @@ async def test_sqlalchemy_uow_inside_a_uow_raises_and_keeps_the_outer_guard() ->
         await outer.commit()
 
 
-@pytest.mark.asyncio
 async def test_sqlalchemy_uow_sequential_units_on_one_session() -> None:
     session = FakeAsyncSession()
 
@@ -231,7 +215,6 @@ async def test_sqlalchemy_uow_sequential_units_on_one_session() -> None:
     session.rollback.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_sqlalchemy_uow_survives_a_rolled_back_savepoint() -> None:
     """The event log rolls its SAVEPOINT back on a failed insert; the unit of
     work around it must still be able to commit."""
@@ -246,7 +229,6 @@ async def test_sqlalchemy_uow_survives_a_rolled_back_savepoint() -> None:
     session.commit.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_sqlalchemy_uow_refuses_to_reenter_after_completion() -> None:
     """`get_unit_of_work` is cached per request, so two use cases in one route
     share one instance; a second entry would open a transaction nothing ends."""

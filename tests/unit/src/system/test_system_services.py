@@ -38,7 +38,6 @@ def build_service(redis_client: object, session: FakeAsyncSession) -> HealthServ
     return HealthService(redis_client=redis_client, readiness=build_readiness(session))
 
 
-@pytest.mark.asyncio
 async def test_health_service_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     sentry_mock = Mock()
     monkeypatch.setattr("sentry_sdk.capture_exception", sentry_mock)
@@ -52,7 +51,6 @@ async def test_health_service_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     sentry_mock.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_health_service_redis_failure_degrades(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -68,7 +66,6 @@ async def test_health_service_redis_failure_degrades(
     sentry_mock.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_health_service_reports_postgres_failure_without_raising(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -86,12 +83,10 @@ async def test_health_service_reports_postgres_failure_without_raising(
     sentry_mock.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_ensure_ready_passes_on_live_database() -> None:
     await build_readiness(FakeAsyncSession()).ensure_ready()
 
 
-@pytest.mark.asyncio
 async def test_ensure_ready_raises_on_dead_database() -> None:
     session = FakeAsyncSession()
     session.execute = AsyncMock(side_effect=SQLAlchemyError("fail"))
@@ -100,7 +95,6 @@ async def test_ensure_ready_raises_on_dead_database() -> None:
         await build_readiness(session).ensure_ready()
 
 
-@pytest.mark.asyncio
 async def test_ensure_ready_raises_on_unresolvable_host() -> None:
     """A host that does not resolve reaches the probe as a bare socket error."""
     session = FakeAsyncSession()
@@ -112,7 +106,6 @@ async def test_ensure_ready_raises_on_unresolvable_host() -> None:
         await build_readiness(session).ensure_ready()
 
 
-@pytest.mark.asyncio
 async def test_ensure_ready_raises_when_the_probe_times_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -129,7 +122,6 @@ async def test_ensure_ready_raises_when_the_probe_times_out(
         await build_readiness(session).ensure_ready()
 
 
-@pytest.mark.asyncio
 async def test_health_reports_redis_memory_use() -> None:
     result = await build_service(RedisOk(250, 1000), FakeAsyncSession()).get_status()
 
@@ -137,7 +129,6 @@ async def test_health_reports_redis_memory_use() -> None:
     assert result.redis_memory_used_ratio == 0.25
 
 
-@pytest.mark.asyncio
 async def test_health_degrades_when_redis_nears_its_memory_cap() -> None:
     """Under noeviction a full Redis refuses every write - sessions, OTPs, task
     enqueues - while PING still answers, so the ping alone reports "ok"."""
@@ -148,7 +139,6 @@ async def test_health_degrades_when_redis_nears_its_memory_cap() -> None:
     assert result.redis_memory_used_ratio == 0.95
 
 
-@pytest.mark.asyncio
 async def test_health_reports_no_ratio_without_a_memory_cap() -> None:
     result = await build_service(RedisOk(950, 0), FakeAsyncSession()).get_status()
 
