@@ -9,6 +9,11 @@ RESOURCE_PROFILE = $(shell python3 scripts/ops/check_env.py --get RESOURCE_PROFI
 DOCKER_COMPOSE = docker compose --env-file .env -f $(COMPOSE_BASE)$(if $(RESOURCE_PROFILE), -f infra/resources/$(RESOURCE_PROFILE)/compose.yml)
 DOCKER_COMPOSE_DEV = docker compose --env-file .env -f $(COMPOSE_BASE) -f $(COMPOSE_DEV)
 DOCKER_COMPOSE_EXEC = $(DOCKER_COMPOSE) exec
+# On Linux a mounted file keeps its owner, and the image's own user can neither read the
+# 0600 .env nor write a migration. Root of a rootless daemon is the user who runs it.
+DEV_USER = $(shell if [ "$$(uname)" != Linux ]; then echo appuser; \
+	elif docker info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; then echo 0:0; \
+	else echo "$$(id -u):$$(id -g)"; fi)
 
 # Throwaway PostgreSQL and Redis for the integration suite. Every invocation gets its own compose
 # project name and ephemeral host ports so it can never touch the dev stack; all of them are
@@ -72,7 +77,7 @@ run: ## Build and start the prod-like stack
 
 .PHONY: run-dev
 run-dev: ## Build and start the dev stack with autoreload
-	$(DOCKER_COMPOSE_DEV) up --build -d
+	DEV_USER=$(DEV_USER) $(DOCKER_COMPOSE_DEV) up --build -d
 
 .PHONY: down
 down: ## Stop and remove the containers

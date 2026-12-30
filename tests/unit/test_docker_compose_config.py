@@ -525,3 +525,16 @@ def test_the_dev_override_drops_the_journald_driver() -> None:
         if "logging" in service:
             assert "logging" in override[name]
             assert override[name]["logging"] is None
+
+
+def test_dev_containers_that_mount_the_sources_run_as_their_owner() -> None:
+    """On Linux the image's own user cannot read the 0600 .env or write a migration."""
+    services = _override_services()
+    mounted = {
+        name
+        for name, service in services.items()
+        if "..:/app" in service.get("volumes", [])
+    }
+
+    assert mounted == {"app", "worker", "scheduler"}
+    assert {services[name].get("user") for name in mounted} == {"${DEV_USER:-appuser}"}
