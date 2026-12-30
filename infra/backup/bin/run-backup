@@ -25,6 +25,13 @@ case "${1:-}" in
         ;;
 esac
 
+# Used only after a failed attempt, where a bad value would end the run with no report.
+if ! [[ "${RETRY_PAUSES[*]} $RETRY_WINDOW" =~ ^[0-9\ ]+$ ]]; then
+    echo "run-backup: BACKUP_RETRY_PAUSES and BACKUP_RETRY_WINDOW_SECONDS take whole seconds" >&2
+    heartbeat /fail
+    exit 2
+fi
+
 mkdir -p "$STATE_DIR"
 # Its own file: a run that steps aside from the lock must not move the holder's start.
 started="$(mktemp "${TMPDIR:-/tmp}/run-backup.XXXXXX")"

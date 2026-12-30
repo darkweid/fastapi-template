@@ -975,6 +975,20 @@ def test_run_backup_counts_a_lock_met_on_a_retry_as_a_failure(
     assert retrying.pings() == [f"{BACKUP_URL}/start", f"{BACKUP_URL}/fail"]
 
 
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("BACKUP_RETRY_PAUSES", "300 abc"), ("BACKUP_RETRY_WINDOW_SECONDS", "1h")],
+)
+def test_run_backup_reports_retry_settings_it_cannot_use(
+    retrying: ExpireSandbox, key: str, value: str
+) -> None:
+    """Met only after a failed attempt, they would end the run without a word."""
+    result = retrying.run("run-backup", "diff", **{key: value})
+    assert result.returncode == 2
+    assert retrying.pgbackrest_calls() == []
+    assert retrying.pings() == [f"{BACKUP_URL}/fail"]
+
+
 def test_run_backup_steps_aside_from_a_lock_at_once(retrying: ExpireSandbox) -> None:
     result = retrying.run(
         "run-backup", "diff", STUB_FAIL_ON="backup", STUB_FAIL_CODE="50"
