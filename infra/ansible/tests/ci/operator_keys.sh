@@ -97,6 +97,12 @@ ops_login ops || fail "ops cannot log in with a key added back"
 ops_login ops2 || fail "ops lost a key that is still listed"
 if ops_login rsa; then fail "sshd still reads authorized_keys2"; fi
 
+# The inventory names this machine's key through a template.
+echo "== a change of the list with the key the inventory names"
+sudo sed -i '/ ci-ops2$/d' /home/ops/.ssh/authorized_keys
+.venv/bin/ansible-playbook -i tests/ci/inventory playbooks/site.yml
+ops_login ops2 || fail "the listed key was not added back"
+
 echo "== an authorized_keys2 that sshd no longer reads changes nothing"
 sudo test -e /home/ops/.ssh/authorized_keys2 || fail "the run deleted authorized_keys2"
 tests/ci/idempotence.sh

@@ -9,8 +9,10 @@ users_ops_key_settings:
   - requiredrsasize
   - pubkeyauthoptions
   - revokedkeys
+# The variables first: the lookup returns one that is itself a template unrendered.
 users_ops_private_key_file: >-
-  {{ lookup('ansible.builtin.config', 'private_key_file', plugin_type='connection', plugin_name='ssh') }}
+  {{ ansible_ssh_private_key_file | default(ansible_private_key_file)
+  | default(lookup('ansible.builtin.config', 'private_key_file', plugin_type='connection', plugin_name='ssh')) }}
 # With the server's key settings alone: a Match block in its configuration would override
 # these options.
 # UsePAM, because sshd without it refuses an account that has no password.
