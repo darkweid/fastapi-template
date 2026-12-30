@@ -189,7 +189,7 @@ def test_the_app_goes_back_when_the_worker_cannot(running: DeployBox) -> None:
 
     assert result.returncode == 1
     assert running.versions() == _all_on("v1")
-    assert "rolled back; the deploy failed" not in result.stdout
+    assert "THE ROLLBACK IS INCOMPLETE" in result.stdout
 
 
 def test_a_first_deploy_with_a_broken_worker_fails(box: DeployBox) -> None:
