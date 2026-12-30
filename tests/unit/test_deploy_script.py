@@ -53,6 +53,11 @@ def test_docker_waits_longer_than_gunicorn_drains() -> None:
     assert stop_grace > _gunicorn_option("--graceful-timeout")
 
 
+def test_postgres_gets_the_time_a_shutdown_checkpoint_takes() -> None:
+    """Killed after Docker's default 10 seconds, it starts with crash recovery."""
+    assert _seconds(_compose_service("postgres")["stop_grace_period"]) >= 120
+
+
 def test_a_reload_lets_an_idle_client_reuse_its_connection() -> None:
     """Without the minimum, a worker the reload retires closes idle keepalive
     connections at once, under a client that may be sending its next request."""
