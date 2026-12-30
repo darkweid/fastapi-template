@@ -257,8 +257,8 @@ with a date is a record.
 nginx writes one line per request (`infra/nginx/access_log.conf`): the client address, the
 request id the application logs as well, the method and the path. The query string and the
 Referer are left out, because links in mails carry their token there. The nginx error log has
-a fixed format: when the application cannot be reached it prints the whole request line, the
-query string included, so treat that log as confidential.
+a fixed format: when nginx refuses a probe or cannot reach the application it prints the whole request
+line, the query string included, so treat that log as confidential.
 
 `LOG_LEVEL` applies to the application's own loggers. Libraries, uvicorn and asyncio go
 through the root logger, which never goes below INFO: at DEBUG they print task arguments

@@ -355,7 +355,7 @@ public port via `DOCKER-USER`/`ufw-docker` closes that gap.
   ```
 
 - `client_max_body_size 20m` — the upload limit, kept in sync with `S3_MAX_UPLOAD_SIZE_BYTES`. The lower cap for every other body is the application's ([Request Body Limits](#request-body-limits)): the template has no upload route nginx could name.
-- The request log leaves out the query string and the Referer, where one-time tokens travel. The nginx error log prints both when the application is unreachable; that format is fixed.
+- The request log leaves out the query string and the Referer, where one-time tokens travel. The nginx error log prints both when it refuses a probe or cannot reach the application; that format is fixed.
 - Proper proxy headers (`X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`).
 - WebSocket upgrade support with secure defaults.
 - Security headers in `security_headers.inc`, which every server and every error location includes; `proxy.inc` hides the application's copies of the same headers (`proxy_hide_header`), so a proxied response carries each once. nginx drops the enclosing level's `add_header` directives in any location that declares its own, and the JSON error pages add CORS headers, so a server-level copy alone never reached them.

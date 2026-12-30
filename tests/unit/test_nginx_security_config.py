@@ -65,6 +65,15 @@ def test_every_server_logs_without_the_query_string() -> None:
             assert "access_log /var/log/nginx/access.log app;" in block, (name, block)
 
 
+def test_a_refused_flood_stays_out_of_the_error_log() -> None:
+    """Each line there prints the whole request, the query string included, and
+    anyone can cause as many as they like. The image logs from `notice` up."""
+    main_conf = _read("main.conf")
+
+    assert re.search(r"^limit_req_log_level info;$", main_conf, re.M)
+    assert re.search(r"^limit_conn_log_level info;$", main_conf, re.M)
+
+
 def test_every_error_location_includes_the_security_headers() -> None:
     """A location declaring add_header of its own drops every add_header of
     the server around it, and each error page adds CORS headers - so without
