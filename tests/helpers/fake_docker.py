@@ -270,6 +270,8 @@ def execute(args: list[str]) -> None:
     if service == "redis" and line == "cat /etc/redis/redis.conf":
         sys.stdout.write(running[0]["redis_conf"])
     elif line == "nginx -s reload":
+        if not all(routed_names() or [""]):
+            raise Failed("nginx: [emerg] no servers are inside upstream")
         state["retired"].append({"names": resolve(state["routing"]), "looks": 2})
         state["routing"] = routed_names()
     elif service == "nginx" and "/proc/" in line:
@@ -277,7 +279,7 @@ def execute(args: list[str]) -> None:
             retired["looks"] -= 1
         state["retired"] = [r for r in state["retired"] if r["looks"] > 0]
         if not state["retired"]:
-            raise Failed("")
+            print("drained")
     elif service == "nginx" and args[:2] == ["sh", "-c"]:
         recorded = routed_names("applied")
         in_nginx(*args[2:])

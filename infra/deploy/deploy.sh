@@ -106,16 +106,20 @@ route_app_to() {
 # The workers a reload retires keep the requests they already accepted, a body
 # still uploading among them, and forward those to the upstream they were
 # started with. The old app has to stay up until they are gone.
+#
+# Only an answer counts: a check that failed says nothing about them.
 wait_for_retired_nginx_workers() {
-  nginx_is_running || return 0
-  local deadline=$((SECONDS + NGINX_DRAIN_TIMEOUT_SECONDS))
+  local deadline=$((SECONDS + NGINX_DRAIN_TIMEOUT_SECONDS)) nginx
+  if nginx="$("${COMPOSE[@]}" ps -q nginx)" && [ -z "$nginx" ]; then
+    return 0
+  fi
   # `nginx -s reload` returns once the master is signalled, before it retires
   # anything.
   sleep 1
-  while "${COMPOSE[@]}" exec -T nginx sh -c \
-    'grep -qs "^nginx: worker process is shutting down" /proc/[0-9]*/cmdline'; do
+  until [ "$("${COMPOSE[@]}" exec -T nginx sh -c \
+    'grep -qs "^nginx: worker process is shutting down" /proc/[0-9]*/cmdline || echo drained')" = "drained" ]; do
     if [ "$SECONDS" -ge "$deadline" ]; then
-      echo "[deploy] nginx workers retired ${NGINX_DRAIN_TIMEOUT_SECONDS}s ago still hold connections; stopping the old app anyway"
+      echo "[deploy] nginx workers retired ${NGINX_DRAIN_TIMEOUT_SECONDS}s ago may still hold connections; stopping the old app anyway"
       return 0
     fi
     sleep 1
@@ -157,10 +161,11 @@ container_names() {
 # The containers of a service. `ps -a` also lists the one-off ones an operator started
 # with `compose run`, which are not part of the stack.
 service_ids() {
-  local ids id
+  local ids id one_off
   ids="$("${COMPOSE[@]}" ps -a -q "$1")" || return 1
   for id in $ids; do
-    if [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.oneoff"}}' "$id")" = "False" ]; then
+    one_off="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.oneoff"}}' "$id")" || return 1
+    if [ "$one_off" = "False" ]; then
       echo "$id"
     fi
   done
@@ -170,10 +175,11 @@ service_ids() {
 # only ones nginx may be pinned to. A deploy interrupted mid-roll can leave a
 # second container behind that is still starting, unhealthy or crash-looping.
 healthy_app_ids() {
-  local ids id
+  local ids id state
   ids="$(service_ids app)" || return 1
   for id in $ids; do
-    if [ "$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")" = "running healthy" ]; then
+    state="$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")" || return 1
+    if [ "$state" = "running healthy" ]; then
       echo "$id"
     fi
   done
@@ -193,12 +199,13 @@ pinned_app_names() {
 # the new container, and the old one it no longer routes to must not come back
 # - otherwise every healthy one.
 serving_app_ids() {
-  local healthy pinned id serving=""
+  local healthy pinned id name serving=""
   healthy="$(healthy_app_ids)" || return 1
   pinned="$(pinned_app_names)"
   if [ -n "$pinned" ]; then
     for id in $healthy; do
-      if printf '%s\n' "$pinned" | grep -qxF "$(container_names "$id")"; then
+      name="$(container_names "$id")" || return 1
+      if printf '%s\n' "$pinned" | grep -qxF "$name"; then
         serving="${serving}${id}"$'\n'
       fi
     done
@@ -273,8 +280,13 @@ roll_app() {
     return 1
   fi
 
+  if ! all_ids="$(service_ids app)"; then
+    echo "[deploy] the new app container could not be found"
+    discard_new_app "$old_ids"
+    return 1
+  fi
   new_id=""
-  for id in $(service_ids app); do
+  for id in $all_ids; do
     printf '%s\n' "$old_ids" | grep -qxF "$id" || new_id="$id"
   done
   if [ -z "$new_id" ]; then
@@ -311,20 +323,30 @@ roll_app() {
 # Removes every app container the roll started, the ones given excepted. nginx
 # goes back to those first, and the workers that reload retires finish, since a
 # failure after the cutover reload leaves nginx routing to the new container.
-# Best effort: it runs on a path that already failed.
+# It runs on a path that already failed: when it cannot finish, nginx stays on the
+# containers it names, and the next deploy removes the rest.
 discard_new_app() {
-  local keep="$1" id
+  local keep="$1" ids id left=""
   if [ -n "$keep" ]; then
     # shellcheck disable=SC2046,SC2086  # container ids and names, one word each
-    route_app_to $(container_names $keep) || true
-    wait_for_retired_nginx_workers || true
+    if ! route_app_to $(container_names $keep); then
+      echo "[deploy] nginx could not be moved back; the new app container stays until the next deploy"
+      return 0
+    fi
+    wait_for_retired_nginx_workers
   fi
-  for id in $(service_ids app); do
+  ids="$(service_ids app)" || left=yes
+  for id in $ids; do
     if ! printf '%s\n' "$keep" | grep -qxF "$id"; then
       docker stop "$id" >/dev/null 2>&1 || true
-      docker rm -f "$id" >/dev/null || true
+      docker rm -f "$id" >/dev/null || left=yes
     fi
   done
+  # The service name would reach the one that is left.
+  if [ -n "$keep" ] && [ -n "$left" ]; then
+    echo "[deploy] the new app container could not be removed; nginx stays on the previous one"
+    return 0
+  fi
   route_app_to app || true
 }
 
@@ -332,7 +354,7 @@ discard_new_app() {
 stack_runs() {
   local image="$1" service ids id
   for service in app worker scheduler; do
-    ids="$(service_ids "$service")"
+    ids="$(service_ids "$service")" || return 1
     [ -n "$ids" ] || return 1
     for id in $ids; do
       [ "$(docker inspect -f '{{.Image}}' "$id")" = "$image" ] || return 1

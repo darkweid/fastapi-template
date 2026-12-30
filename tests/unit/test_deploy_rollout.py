@@ -17,6 +17,8 @@ from tests.helpers.deploy_box import PROJECT_ROOT, REGISTRY, DeployBox
 DEPLOY_SCRIPT = (PROJECT_ROOT / "infra/deploy/deploy.sh").read_text(encoding="utf-8")
 LAST_GOOD = re.findall(r"^LOCAL_IMAGE=(.+)$", DEPLOY_SCRIPT, re.M)[0] + ":last-good"
 WORKER_STEP = "--wait worker scheduler"
+IS_ONE_OFF = "com.docker.compose.oneoff"
+HEALTH = "inspect -f {{.State.Status}} {{if"
 
 
 @pytest.fixture
@@ -225,7 +227,15 @@ def test_a_broken_nginx_configuration_changes_nothing(running: DeployBox) -> Non
         # Read as no healthy container, it would leave nginx on the service name,
         # which reaches the new one before it is healthy.
         ("ps -a -q app", 2),
+        # After the scale-up.
         ("ps -a -q app", 3),
+        (IS_ONE_OFF, 1),
+        (IS_ONE_OFF, 2),
+        (IS_ONE_OFF, 3),
+        (IS_ONE_OFF, 4),
+        (HEALTH, 1),
+        ("inspect -f {{.Name}}", 1),
+        ("inspect -f {{.Name}}", 2),
         ("--scale app=2", 1),
         ("stop c", 1),
     ],
@@ -235,11 +245,41 @@ def test_a_failed_step_of_the_roll_refuses_no_request(
 ) -> None:
     """roll_app runs as a condition, where errexit is off: a step whose status
     nobody reads would go on to stop the serving container."""
+    running.health("v2", "app", "starting", "starting", "starting", "healthy")
     running.plan("fail", step, nth=nth)
 
     result = running.deploy("v2")
 
     assert result.returncode == 1
+    assert running.state["violations"] == []
+
+
+def test_a_new_container_that_cannot_be_removed_gets_no_request(
+    running: DeployBox,
+) -> None:
+    """The service name would reach it too."""
+    running.health("v2", "app", "starting", "unhealthy")
+    running.plan("fail", "stop c")
+    running.plan("fail", "rm -f c")
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 1
+    assert "nginx stays on the previous one" in result.stdout
+    assert running.versions() == _all_on("v1")
+    assert running.state["violations"] == []
+
+
+@pytest.mark.parametrize(("step", "nth"), [("/proc/", 1), ("ps -q nginx", 4)])
+def test_a_failed_look_at_the_old_nginx_workers_is_repeated(
+    running: DeployBox, step: str, nth: int
+) -> None:
+    """Read as no worker left, it stopped the old app under the requests they carry."""
+    running.plan("fail", step, nth=nth)
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 0, result.stdout
     assert running.state["violations"] == []
 
 
