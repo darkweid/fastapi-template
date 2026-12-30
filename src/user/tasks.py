@@ -31,7 +31,7 @@ from taskiq_worker.dependencies import get_tasks_redis_client, get_tasks_session
 logger = get_logger(__name__)
 
 UNVERIFIED_USER_MAX_AGE = timedelta(days=3)
-# Each deleted user costs a journal SAVEPOINT and two Redis calls inside the
+# Each deleted user costs a journal SAVEPOINT and four Redis calls inside the
 # transaction that holds the batch's row locks.
 CLEANUP_BATCH_SIZE = 100
 
@@ -56,9 +56,10 @@ async def cleanup_unverified_users(
     error, which every later batch would meet too.
 
     Side effects:
-    - Retires the account's verification and reset challenges before the
-      commit: they are keyed by email, so a link that outlived the account
-      would act on whoever registers that address next.
+    - Retires the account's verification and reset challenges and their send
+      counts before the commit: they are keyed by email, so a link that outlived
+      the account would act on whoever registers that address next, and a count
+      would keep their mail back.
     - Appends `user.unverified_deleted` per user, by the system actor.
     - Bumps the user:{id} cache namespace of every deleted user after the
       commit.
@@ -114,6 +115,9 @@ async def _delete_batch(
     for user in deleted:
         for purpose in (VERIFICATION_PURPOSE, RESET_PASSWORD_PURPOSE):
             await challenges.invalidate(purpose, user.email, redis_client)
+            await redis_client.delete(
+                USER_AUTH_REALM.keys.link_sends(purpose, user.email)
+            )
         uow.add_after_commit_hook(
             partial(cache.invalidate, user_cache_keys.namespace(user.id))
         )

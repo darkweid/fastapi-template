@@ -100,6 +100,8 @@ Redis-backed **fixed window** counter via Lua script:
   link is spent or retired: a reset or verification with a valid link, a password
   change by the signed-in owner, a promotion by `make create-admin`. Each needs the
   mailbox, the password or the server, so asking for mails never resets the count.
+  The cleanup of unverified accounts resets it too, but only after 3 days, longer
+  than the 24 hours the count covers.
 
 **In-memory fallback** activates on Redis failure:
 - Thread-safe dictionary with lock.
