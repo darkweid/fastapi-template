@@ -104,7 +104,7 @@ class ListQuery:
         caller adds the joins."""
         clauses: list[ColumnElement[bool]] = []
 
-        if self.conditions is not None and self.conditions.has_conditions():
+        if self.conditions is not None:
             clauses.extend(self.conditions.build_where_clauses(model))
 
         clauses.extend(self._build_date_clauses(model))

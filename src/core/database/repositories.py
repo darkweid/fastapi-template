@@ -12,7 +12,7 @@ from sqlalchemy import (
     select,
     update,
 )
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.expression import ColumnClause
@@ -21,7 +21,7 @@ from loggers import get_logger
 from src.core.database.base import Base as SQLAlchemyBase
 from src.core.database.filters import FilterCondition
 from src.core.database.mixins import SoftDeleteMixin
-from src.core.database.query import ListQuery, RelatedSearch, SortOrder
+from src.core.database.query import ListQuery, RelatedSearch
 from src.core.database.transactions import advisory_xact_lock, try_advisory_xact_lock
 from src.core.database.types import EagerLoadSequence
 from src.core.errors.describe import describe_error
@@ -98,6 +98,14 @@ class BaseRepository(Generic[T]):
                 "the UoW commit."
             )
 
+    def _log_write(self, action: str, commit: bool) -> None:
+        logger.debug(
+            "%s %s [%s].",
+            self.model.__name__,
+            action,
+            "Committed" if commit else "Staged, pending commit",
+        )
+
     def _scope_filters(self, filters: dict[str, Any]) -> dict[str, Any]:
         """Default filters of every read and every filtered write of this repository."""
         return filters
@@ -142,15 +150,9 @@ class BaseRepository(Generic[T]):
             if commit:
                 await session.commit()
                 await session.refresh(instance)
-                logger.debug(
-                    "%s created successfully [Committed].", self.model.__name__
-                )
-            else:
-                logger.debug(
-                    "%s created [Staged, pending commit].", self.model.__name__
-                )
+            self._log_write("created", commit)
             return instance
-        except (IntegrityError, SQLAlchemyError):
+        except SQLAlchemyError:
             if commit:
                 await session.rollback()
             raise
@@ -224,11 +226,7 @@ class BaseRepository(Generic[T]):
         the server builds, never client input.
         """
         filters = self._scope_filters(filters)
-        where_clauses = (
-            conditions.build_where_clauses(self.model)
-            if conditions is not None and conditions.has_conditions()
-            else []
-        )
+        where_clauses = conditions.build_where_clauses(self.model) if conditions else []
         query = select(self.model).filter_by(**filters).where(*where_clauses, *where)
         if eager:
             query = query.options(*eager)
@@ -337,13 +335,7 @@ class BaseRepository(Generic[T]):
                 if commit:
                     await session.commit()
                     await session.refresh(instance)
-                    logger.debug(
-                        "%s updated successfully [Committed].", self.model.__name__
-                    )
-                else:
-                    logger.debug(
-                        "%s updated [Staged, pending commit].", self.model.__name__
-                    )
+                self._log_write("updated", commit)
                 return instance
 
             logger.debug(
@@ -352,7 +344,7 @@ class BaseRepository(Generic[T]):
                 sorted(filters),
             )
             return None
-        except (IntegrityError, SQLAlchemyError):
+        except SQLAlchemyError:
             if commit:
                 await session.rollback()
             raise
@@ -374,16 +366,10 @@ class BaseRepository(Generic[T]):
                 await session.delete(instance)
                 if commit:
                     await session.commit()
-                    logger.debug(
-                        "%s deleted successfully [Committed].", self.model.__name__
-                    )
-                else:
-                    logger.debug(
-                        "%s deleted [Staged, pending commit].", self.model.__name__
-                    )
+                self._log_write("deleted", commit)
                 return instance
             return None
-        except (IntegrityError, SQLAlchemyError):
+        except SQLAlchemyError:
             if commit:
                 await session.rollback()
             raise
@@ -406,9 +392,7 @@ class BaseRepository(Generic[T]):
         # SQLAlchemy's stubs type __table__ too narrowly for
         # .primary_key.columns.
         table = cast(Table, self.model.__table__)
-        return tuple(
-            cast("ColumnElement[Any]", column) for column in table.primary_key.columns
-        )
+        return tuple(table.primary_key.columns)
 
     def _apply_for_update(
         self, query: Select[Any], *, key_share: bool = True
@@ -424,18 +408,12 @@ class BaseRepository(Generic[T]):
             of=self._primary_key_columns(), key_share=key_share
         ).execution_options(populate_existing=True)
 
-    def _apply_default_ordering(
-        self,
-        query: Any,
-        order: SortOrder = "desc",
-    ) -> Any:
+    def _apply_default_ordering(self, query: Any) -> Any:
         order_by = getattr(self.model, "created_at", None)
         if order_by is None:
             order_by = getattr(self.model, "id", None)
         if order_by is None:
             return query
-        if order == "asc":
-            return query.order_by(order_by.asc())
         return query.order_by(order_by.desc())
 
 
@@ -477,16 +455,10 @@ class SoftDeleteRepository(BaseRepository[T], Generic[T]):
                 if commit:
                     await session.commit()
                     await session.refresh(instance)
-                    logger.debug(
-                        "%s soft-deleted successfully [Committed].", self.model.__name__
-                    )
-                else:
-                    logger.debug(
-                        "%s soft-deleted [Staged, pending commit].", self.model.__name__
-                    )
+                self._log_write("soft-deleted", commit)
                 return instance
             return None
-        except (IntegrityError, SQLAlchemyError):
+        except SQLAlchemyError:
             if commit:
                 await session.rollback()
             raise
@@ -499,9 +471,11 @@ class SoftDeleteRepository(BaseRepository[T], Generic[T]):
     ) -> int:
         if commit:
             self._ensure_commit_allowed(session)
-        if not filters.has_conditions():
-            raise ValueError("At least one filter condition must be provided")
         merged = replace(filters, eq=self._scope_filters(dict(filters.eq)))
+        # On both: a scope may add the only filter, or consume a sentinel that was
+        # the only one.
+        if not (filters.has_conditions() and merged.has_conditions()):
+            raise ValueError("At least one filter condition must be provided")
         try:
             stmt = update(self.model).values(is_deleted=True, deleted_at=get_utc_now())
             for clause in merged.build_where_clauses(self.model):
@@ -512,17 +486,7 @@ class SoftDeleteRepository(BaseRepository[T], Generic[T]):
 
             if commit:
                 await session.commit()
-                logger.debug(
-                    "%s batch soft-deleted %d record(s) [Committed].",
-                    self.model.__name__,
-                    count,
-                )
-            else:
-                logger.debug(
-                    "%s batch soft-deleted %d record(s) [Staged, pending commit].",
-                    self.model.__name__,
-                    count,
-                )
+            self._log_write(f"batch soft-deleted {count} record(s)", commit)
             return count
         except SQLAlchemyError as error:
             if commit:

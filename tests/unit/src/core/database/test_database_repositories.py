@@ -11,7 +11,6 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     String,
-    select,
 )
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import DBAPIError, IntegrityError, MultipleResultsFound
@@ -317,18 +316,6 @@ async def test_soft_delete_repository_combines_any_state_with_conditions() -> No
     compiled = str(query.compile(dialect=postgresql.dialect()))
     assert "WHERE repository_models.id IN" in compiled
     assert "is_deleted =" not in compiled
-
-
-@pytest.mark.asyncio
-async def test_base_repository_apply_default_ordering_supports_ascending_order() -> (
-    None
-):
-    repo = RepositoryModelRepository()
-
-    query = repo._apply_default_ordering(select(RepositoryModel), order="asc")
-
-    order_by_clause = list(query._order_by_clauses)[0]
-    assert str(order_by_clause) == "repository_models.created_at ASC"
 
 
 @pytest.mark.asyncio
@@ -903,32 +890,6 @@ async def test_soft_delete_repository_batch_soft_delete_needs_more_than_any_stat
         )
 
     session.execute.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_soft_delete_repository_batch_soft_delete_validates_filters_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    repo = RepositorySoftDeleteRepository()
-    session = RepositorySession()
-    session.execute.return_value = FakeExecuteResult(rowcount=1)
-    validate_calls = 0
-    original_validate = FilterCondition.validate
-
-    def counting_validate(self: FilterCondition) -> None:
-        nonlocal validate_calls
-        validate_calls += 1
-        original_validate(self)
-
-    monkeypatch.setattr(FilterCondition, "validate", counting_validate)
-
-    result = await repo.batch_soft_delete(
-        session=session,
-        filters=FilterCondition(eq={"id": 1}),
-    )
-
-    assert result == 1
-    assert validate_calls == 1
 
 
 class ListingModel(SQLAlchemyBase):

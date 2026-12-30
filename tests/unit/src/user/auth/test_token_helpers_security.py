@@ -81,7 +81,10 @@ async def test_create_access_token_stores_jti(
     monkeypatch.setattr(tokens, "get_utc_now", ProvideValue(fixed_now))
 
     token = await tokens.create_access_token(
-        {"sub": "user"}, redis_client=fake_redis, realm=USER_AUTH_REALM
+        "user",
+        redis_client=fake_redis,
+        session_id="session-1",
+        realm=USER_AUTH_REALM,
     )
     decoded = decode_token(token, TEST_JWT_USER_SECRET_KEY, verify_exp=False)
 
@@ -94,25 +97,6 @@ async def test_create_access_token_stores_jti(
 
 
 @pytest.mark.asyncio
-async def test_create_access_token_ignores_removed_family_claim(
-    fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fixed_now = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    monkeypatch.setattr(tokens, "get_utc_now", ProvideValue(fixed_now))
-
-    token = await tokens.create_access_token(
-        {"sub": "user", "family": "family-1"},
-        redis_client=fake_redis,
-        session_id="session-1",
-        realm=USER_AUTH_REALM,
-    )
-    decoded = decode_token(token, TEST_JWT_USER_SECRET_KEY, verify_exp=False)
-
-    assert "family" not in decoded
-    assert decoded["session_id"] == "session-1"
-
-
-@pytest.mark.asyncio
 async def test_create_refresh_token_stores_jti(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -120,7 +104,10 @@ async def test_create_refresh_token_stores_jti(
     monkeypatch.setattr(tokens, "get_utc_now", ProvideValue(fixed_now))
 
     token = await tokens.create_refresh_token(
-        {"sub": "user"}, redis_client=fake_redis, realm=USER_AUTH_REALM
+        "user",
+        redis_client=fake_redis,
+        session_id="session-1",
+        realm=USER_AUTH_REALM,
     )
     decoded = decode_token(token, TEST_JWT_USER_SECRET_KEY, verify_exp=False)
 
@@ -520,13 +507,13 @@ async def test_refresh_rotation_invalidates_previous_access_token_for_same_sessi
     monkeypatch.setattr(tokens, "get_utc_now", ProvideValue(fixed_now))
 
     access_token_before_refresh = await tokens.create_access_token(
-        {"sub": "user", "family": "family-1"},
+        "user",
         redis_client=fake_redis,
         session_id="session-1",
         realm=USER_AUTH_REALM,
     )
     refresh_token = await tokens.create_refresh_token(
-        {"sub": "user"},
+        "user",
         redis_client=fake_redis,
         session_id="session-1",
         realm=USER_AUTH_REALM,
@@ -583,13 +570,13 @@ async def test_issued_tokens_register_the_session_in_the_index(
     refresh_ttl_seconds = config.jwt.REFRESH_TOKEN_EXPIRE_MINUTES * 60
 
     await tokens.create_refresh_token(
-        {"sub": "user-1"},
+        "user-1",
         redis_client=fake_redis,
         session_id="session-1",
         realm=USER_AUTH_REALM,
     )
     await tokens.create_access_token(
-        {"sub": "user-1"},
+        "user-1",
         redis_client=fake_redis,
         session_id="session-1",
         realm=USER_AUTH_REALM,
@@ -618,7 +605,7 @@ async def test_issuance_prunes_index_members_past_their_refresh_lifetime(
     await fake_redis.zadd(index_key, {"expired-session": FROZEN_NOW - 1})
 
     await tokens.create_refresh_token(
-        {"sub": "user-1"},
+        "user-1",
         redis_client=fake_redis,
         session_id="session-1",
         realm=USER_AUTH_REALM,

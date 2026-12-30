@@ -37,14 +37,9 @@ class FilterCondition:
     def has_conditions(self) -> bool:
         return any(values for _, values in self._conditions())
 
-    def validate(self) -> None:
-        if not self.has_conditions():
-            raise ValueError("At least one filter condition must be provided")
-
     def build_where_clauses(
         self, model: type[DeclarativeBase]
     ) -> list[ColumnElement[bool]]:
-        self.validate()
         clauses: list[ColumnElement[bool]] = []
 
         for operator_name, values in self._conditions():

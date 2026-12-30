@@ -4,6 +4,8 @@ import pytest
 
 from src.core.database import engine as db_engine, session as db_session
 from src.core.database.session import get_session, get_unit_of_work
+from src.core.database.uow import ApplicationUnitOfWork
+from tests.fakes.db import FakeAsyncSession
 
 
 class FakeSessionContext:
@@ -28,13 +30,6 @@ class FakeSessionMaker:
 
     def __call__(self) -> FakeSessionContext:
         return FakeSessionContext(self._value)
-
-
-FAKE_UOW = object()
-
-
-async def fake_get_uow(_: object) -> object:
-    return FAKE_UOW
 
 
 def test_web_engine_pre_pings_connections() -> None:
@@ -65,14 +60,13 @@ async def test_get_session_yields_session_from_factory(
 
 
 @pytest.mark.asyncio
-async def test_get_unit_of_work_uses_get_uow(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr("src.core.database.session.get_uow", fake_get_uow)
-    session = object()
+async def test_get_unit_of_work_wraps_the_request_session() -> None:
+    session = FakeAsyncSession()
 
     generator = get_unit_of_work(session=session)
     uow = await generator.__anext__()
 
-    assert uow is FAKE_UOW
+    assert isinstance(uow, ApplicationUnitOfWork)
+    async with uow:
+        assert uow.session is session
     await generator.aclose()

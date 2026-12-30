@@ -87,17 +87,6 @@ def _normalize_trusted_hosts(
     return networks, literals
 
 
-def _is_trusted_host(
-    client_host: str,
-    networks: Sequence[TrustedNetwork],
-    literals: set[str],
-) -> bool:
-    if client_host in literals:
-        return True
-    address = parse_ip(client_host)
-    return address is not None and any(address in network for network in networks)
-
-
 def parse_forwarded_hop(value: str) -> str | None:
     """One forwarded-chain entry as a normalized IP address, or None.
 
@@ -173,10 +162,11 @@ class TrustedProxyHeadersMiddleware:
         await self.app(scope, receive, send)
 
     def _is_trusted(self, host: str) -> bool:
-        return _is_trusted_host(
-            host,
-            networks=self._trusted_networks,
-            literals=self._trusted_literals,
+        if host in self._trusted_literals:
+            return True
+        address = parse_ip(host)
+        return address is not None and any(
+            address in network for network in self._trusted_networks
         )
 
     def _resolve_client_host(self, forwarded_for: str) -> str | None:

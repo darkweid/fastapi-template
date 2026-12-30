@@ -214,32 +214,6 @@ async def test_rate_limiter_fallback_window_resets_after_expiry(
 
 
 @pytest.mark.asyncio
-async def test_rate_limiter_allows_request_when_fallback_itself_fails(
-    limiter_state: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    FastAPILimiter.redis = ErrorRedis()
-    FastAPILimiter.lua_sha = "sha"
-    callback = AsyncMock()
-    limiter = RateLimiter(times=1, seconds=1, callback=callback)
-    request = build_request(path="/test", endpoint=sample_endpoint)
-    response = Response()
-    fallback_error = RuntimeError("memory limiter broken")
-    error_mock = Mock()
-
-    monkeypatch.setattr(
-        RateLimiter, "_fallback", Mock(hit=Mock(side_effect=fallback_error))
-    )
-    monkeypatch.setattr(limiter_depends.logger, "error", error_mock)
-
-    await limiter(request, response)
-
-    callback.assert_not_awaited()
-    assert error_mock.call_count == 2
-    assert "security-significant incident" in error_mock.call_args_list[1].args[0]
-
-
-@pytest.mark.asyncio
 async def test_rate_limiter_reports_sentry_on_fallback_activation_with_cooldown(
     limiter_state: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -410,21 +384,16 @@ async def test_a_limiter_logs_no_key(
             patched.setattr(refusing, "_check_limit", AsyncMock(return_value=1000))
             await refusing(request, Response())
 
-        FastAPILimiter.redis = ErrorRedis()
-        FastAPILimiter.lua_sha = "sha"
-        await refusing(request, Response())
         monkeypatch.setattr(
-            RateLimiter,
-            "_fallback",
-            Mock(
-                hit=Mock(side_effect=redis_exc.ResponseError("SET secret@example.com"))
-            ),
+            ErrorRedis,
+            "evalsha",
+            AsyncMock(side_effect=redis_exc.ConnectionError("SET secret@example.com")),
         )
+        FastAPILimiter.redis = ErrorRedis()
         await refusing(request, Response())
 
     assert "Limit exceeded on" in caplog.text
     assert "Redis is degraded: ConnectionError" in caplog.text
-    assert "security-significant incident" in caplog.text
     assert "secret@example.com" not in caplog.text
     [refusal] = [r for r in caplog.records if "Limit exceeded" in r.getMessage()]
     assert refusal.levelno == logging.INFO

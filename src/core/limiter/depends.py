@@ -6,7 +6,7 @@ from fastapi import Request, Response
 import redis.exceptions as redisExc
 
 from loggers import get_logger
-from src.core.errors.describe import describe_error, scrub
+from src.core.errors.describe import describe_error
 from src.core.limiter import (
     FastAPILimiter,
     default_identifier,
@@ -65,41 +65,17 @@ class RateLimiter:
         self.callback = callback
 
     async def _eval_redis_limit(self, key: str) -> int:
-        redis = FastAPILimiter.redis
-        if redis is None:
-            raise RuntimeError("Redis is not connected.")
+        redis, sha = FastAPILimiter.redis, FastAPILimiter.lua_sha
+        if redis is None or sha is None:
+            raise RuntimeError("FastAPILimiter must be initialized before use.")
 
-        lua_sha = FastAPILimiter.lua_sha
-        if lua_sha is None:
-            raise RuntimeError("Lua script SHA is not initialized.")
-
+        arguments = (1, key, str(self.times), str(self.milliseconds))
         try:
-            eval_result = redis.evalsha(
-                lua_sha,
-                1,
-                key,
-                str(self.times),
-                str(self.milliseconds),
-            )
-            result = await eval_result
-            return int(result)
+            return int(await redis.evalsha(sha, *arguments))
         except redisExc.NoScriptError:
-            script_result = await redis.script_load(FastAPILimiter.lua_script)
-            FastAPILimiter.lua_sha = script_result
-
-            reloaded_lua_sha = FastAPILimiter.lua_sha
-            if reloaded_lua_sha is None:
-                raise RuntimeError("Failed to load Lua script.") from None
-
-            eval_result = redis.evalsha(
-                reloaded_lua_sha,
-                1,
-                key,
-                str(self.times),
-                str(self.milliseconds),
-            )
-            result = await eval_result
-            return int(result)
+            sha = await redis.script_load(FastAPILimiter.lua_script)
+            FastAPILimiter.lua_sha = sha
+            return int(await redis.evalsha(sha, *arguments))
 
     def _check_limit_with_fallback(
         self, key: str, redis_error: redisExc.RedisError
@@ -110,24 +86,17 @@ class RateLimiter:
             describe_error(redis_error),
         )
         self._degradation_reporter.report_degraded(redis_error)
-        try:
-            return self._fallback.hit(
-                key,
-                times=self.times,
-                window_ms=self.milliseconds,
-                now_ms=_current_time_ms(),
-            )
-        except Exception as error:
-            logger.error(
-                "[RateLimiter] In-memory fallback failed. Allowing request as a security-significant incident.",
-                exc_info=scrub(error),
-            )
-            return 0
+        return self._fallback.hit(
+            key,
+            times=self.times,
+            window_ms=self.milliseconds,
+            now_ms=_current_time_ms(),
+        )
 
     async def _check_limit(self, key: str) -> int:
         try:
             result = await self._eval_redis_limit(key)
-        except (redisExc.ConnectionError, redisExc.RedisError) as exc:
+        except redisExc.RedisError as exc:
             return self._check_limit_with_fallback(key, exc)
         # Only an admitted call writes (INCR/SET); an out-of-memory Redis still
         # answers the reads of a refused one, which would close the incident too

@@ -63,7 +63,3 @@ class ApplicationUnitOfWork(SQLAlchemyUnitOfWork):
     @property
     def event_logs(self) -> EventLogRepository:
         return self._get_repository(EventLogRepository)
-
-
-async def get_uow(session: AsyncSession) -> ApplicationUnitOfWork:
-    return ApplicationUnitOfWork(session)

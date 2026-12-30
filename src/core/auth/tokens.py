@@ -135,26 +135,18 @@ async def _issue_session_token(
 
 
 async def create_access_token(
-    data: dict[str, Any],
-    redis_client: Redis,
-    *,
-    realm: AuthRealm,
-    session_id: str | None = None,
+    subject_id: str, redis_client: Redis, *, realm: AuthRealm, session_id: str
 ) -> str:
-    """`data` must carry `sub`. Without `session_id` this opens a new session."""
-    if session_id is None:
-        session_id = str(uuid4())
-
     token, jti = await _issue_session_token(
         realm=realm,
-        sub=data["sub"],
+        sub=subject_id,
         session_id=session_id,
         mode="access_token",
         ttl_minutes=realm.access_ttl_minutes(),
         redis_client=redis_client,
     )
     await redis_client.set(
-        realm.keys.latest_access(data["sub"], session_id),
+        realm.keys.latest_access(subject_id, session_id),
         jti,
         ex=realm.refresh_ttl_minutes() * 60,
     )
@@ -162,19 +154,11 @@ async def create_access_token(
 
 
 async def create_refresh_token(
-    data: dict[str, Any],
-    redis_client: Redis,
-    *,
-    realm: AuthRealm,
-    session_id: str | None = None,
+    subject_id: str, redis_client: Redis, *, realm: AuthRealm, session_id: str
 ) -> str:
-    """`data` must carry `sub`. Without `session_id` this opens a new session."""
-    if session_id is None:
-        session_id = str(uuid4())
-
     token, _ = await _issue_session_token(
         realm=realm,
-        sub=data["sub"],
+        sub=subject_id,
         session_id=session_id,
         mode="refresh_token",
         ttl_minutes=realm.refresh_ttl_minutes(),

@@ -24,13 +24,12 @@ async def issue_session_pair(
     """Both tokens get one session id: a refresh token must rotate the session its
     access token belongs to."""
     session_id = session_id or str(uuid4())
-    data = {"sub": subject_id}
 
     access_token = await create_access_token(
-        data, redis_client, realm=realm, session_id=session_id
+        subject_id, redis_client, realm=realm, session_id=session_id
     )
     refresh_token = await create_refresh_token(
-        data, redis_client, realm=realm, session_id=session_id
+        subject_id, redis_client, realm=realm, session_id=session_id
     )
     return TokenModel(access_token=access_token, refresh_token=refresh_token)
 

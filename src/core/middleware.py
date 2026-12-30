@@ -1,4 +1,3 @@
-from dataclasses import dataclass
 import logging
 from pathlib import Path
 import re
@@ -86,13 +85,6 @@ _SQL_DELETE = re.compile(r"\bDELETE\s+FROM\b", re.IGNORECASE)
 _SQL_INSERT = re.compile(r"\bINSERT\s+INTO\b", re.IGNORECASE)
 
 
-@dataclass(slots=True)
-class PostgresqlErrorHandlingResult:
-    response: JSONResponse
-    send_to_sentry: bool
-    is_server_error: bool
-
-
 def _internal_error_response() -> JSONResponse:
     return JSONResponse(
         status_code=500,
@@ -178,16 +170,16 @@ def _answer_database_error(
     exc: DBAPIError | PoolTimeoutError, path: str
 ) -> JSONResponse:
     if isinstance(exc, IntegrityError):
-        handled_result = handle_postgresql_error(exc)
+        response = integrity_error_response(exc)
         summary = describe_integrity_error(exc)
         log_message = f"Integrity error at {path}: {summary}"
-        if handled_result.is_server_error:
-            logger.error(log_message, exc_info=scrubbed(summary, exc))
+        if response.status_code >= 500:
+            failure = scrubbed(summary, exc)
+            logger.error(log_message, exc_info=failure)
+            sentry_sdk.capture_exception(failure)
         else:
             logger.info(log_message)
-        if handled_result.send_to_sentry:
-            sentry_sdk.capture_exception(scrubbed(summary, exc))
-        return handled_result.response
+        return response
 
     summary = describe_database_error(exc)
     failure = scrubbed(summary, exc)
@@ -337,15 +329,11 @@ def register_middlewares(app: FastAPI) -> None:
     app.add_middleware(LifespanErrorMiddleware)
 
 
-def handle_postgresql_error(
-    error: IntegrityError,
-) -> PostgresqlErrorHandlingResult:
-    """Map an IntegrityError onto a response, a Sentry flag and a log severity.
-
-    The conflicting value is never echoed: the DETAIL can carry someone else's data.
+def integrity_error_response(error: IntegrityError) -> JSONResponse:
+    """The conflicting value is never echoed: the DETAIL can carry someone else's data.
     On registration the 409 does tell that an address is taken; login, resend and
     password reset do not. Anything but a unique or a foreign key violation is a bug
-    of ours: 500 and Sentry.
+    of ours: 500, and the caller reports it.
     """
     sqlstate = sqlstate_of(error)
     statement = _SQL_QUOTED.sub(" ", error.statement or "")
@@ -353,51 +341,35 @@ def handle_postgresql_error(
     inserts = _SQL_INSERT.search(statement) is not None
 
     if sqlstate == "23505":  # UniqueViolation
-        return PostgresqlErrorHandlingResult(
-            response=JSONResponse(
-                status_code=409,
-                content=format_error_response(
-                    ErrorCode.ALREADY_EXISTS, "Resource already exists."
-                ),
+        return JSONResponse(
+            status_code=409,
+            content=format_error_response(
+                ErrorCode.ALREADY_EXISTS, "Resource already exists."
             ),
-            send_to_sentry=False,
-            is_server_error=False,
         )
     # One SQLSTATE covers both ends of a foreign key and only the server's
     # localized text tells them apart, so the statement decides. A RESTRICT key
     # has a state of its own.
     if sqlstate == "23001" or (sqlstate == "23503" and deletes and not inserts):
-        return PostgresqlErrorHandlingResult(
-            response=JSONResponse(
-                status_code=409,
-                content=format_error_response(
-                    ErrorCode.IN_USE, "Resource is still in use."
-                ),
+        return JSONResponse(
+            status_code=409,
+            content=format_error_response(
+                ErrorCode.IN_USE, "Resource is still in use."
             ),
-            send_to_sentry=False,
-            is_server_error=False,
         )
     if sqlstate == "23503":  # ForeignKeyViolation
         # A deferred key fails at COMMIT, which has no statement, and one that
         # moves rows (WITH ... DELETE ... INSERT) may have failed at either end.
         unknown_end = not statement or (deletes and inserts)
-        return PostgresqlErrorHandlingResult(
-            response=JSONResponse(
-                status_code=400,
-                content=format_error_response(
-                    ErrorCode.INVALID_REFERENCE,
-                    (
-                        "Referenced resource does not exist or is still in use."
-                        if unknown_end
-                        else "Referenced resource does not exist."
-                    ),
+        return JSONResponse(
+            status_code=400,
+            content=format_error_response(
+                ErrorCode.INVALID_REFERENCE,
+                (
+                    "Referenced resource does not exist or is still in use."
+                    if unknown_end
+                    else "Referenced resource does not exist."
                 ),
             ),
-            send_to_sentry=False,
-            is_server_error=False,
         )
-    return PostgresqlErrorHandlingResult(
-        response=_internal_error_response(),
-        send_to_sentry=True,
-        is_server_error=True,
-    )
+    return _internal_error_response()

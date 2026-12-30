@@ -72,7 +72,10 @@ async def build_access_token(
     session_id: str | None = None,
 ) -> str:
     return await create_access_token(
-        data, redis_client, session_id=session_id, realm=USER_AUTH_REALM
+        data["sub"],
+        redis_client,
+        session_id=session_id or str(uuid4()),
+        realm=USER_AUTH_REALM,
     )
 
 
@@ -83,7 +86,10 @@ async def build_refresh_token(
     session_id: str | None = None,
 ) -> str:
     return await create_refresh_token(
-        data, redis_client, session_id=session_id, realm=USER_AUTH_REALM
+        data["sub"],
+        redis_client,
+        session_id=session_id or str(uuid4()),
+        realm=USER_AUTH_REALM,
     )
 
 

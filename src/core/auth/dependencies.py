@@ -163,20 +163,14 @@ def build_realm_auth(
     ) -> Authenticated[PrincipalT]:
         """Resolve the access token to a principal, WITHOUT the admission gate."""
         payload = await verify_token(request, token, redis_client)
-        try:
-            subject_id = payload["sub"]
-            mode = payload["mode"]
-            session_id = payload["session_id"]
-        except KeyError:
-            raise UnauthorizedException(credentials_error) from None
-        if mode != "access_token":
+        if payload["mode"] != "access_token":
             raise UnauthorizedException(credentials_error)
 
-        principal = await load_principal(session, repository_factory(), subject_id)
+        principal = await load_principal(session, repository_factory(), payload["sub"])
         if not principal:
             raise UnauthorizedException(credentials_error)
 
-        return Authenticated(principal=principal, session_id=session_id)
+        return Authenticated(principal=principal, session_id=payload["session_id"])
 
     async def current_principal_with_session(
         authenticated: Annotated[Authenticated[PrincipalT], Depends(authenticate)],
@@ -216,15 +210,10 @@ def build_realm_auth(
         redis_client: Annotated[Redis, Depends(get_redis_client)],
     ) -> tuple[PrincipalT, JWTPayload]:
         payload = await verify_token(request, credentials.token, redis_client)
-        try:
-            subject_id = payload["sub"]
-            mode = payload["mode"]
-        except KeyError:
-            raise UnauthorizedException(credentials_error) from None
-        if mode != "refresh_token":
+        if payload["mode"] != "refresh_token":
             raise UnauthorizedException(credentials_error)
 
-        principal = await load_principal(session, repository_factory(), subject_id)
+        principal = await load_principal(session, repository_factory(), payload["sub"])
         if not principal:
             raise UnauthorizedException(credentials_error)
 
@@ -242,7 +231,7 @@ def build_realm_auth(
 
         redis_client = await get_redis_client(request)
         payload = await verify_token(request, credentials.token, redis_client)
-        if payload.get("mode") != "refresh_token":
+        if payload["mode"] != "refresh_token":
             raise UnauthorizedException(credentials_error)
         return payload["session_id"]
 
@@ -259,12 +248,9 @@ def build_realm_auth(
 
         redis_client = await get_redis_client(request)
         payload = await verify_token(request, token, redis_client)
-        if payload.get("mode") != "access_token":
+        if payload["mode"] != "access_token":
             raise UnauthorizedException(credentials_error)
-        try:
-            return payload["sub"]
-        except KeyError:
-            raise UnauthorizedException("Invalid or expired token") from None
+        return payload["sub"]
 
     return RealmAuth(
         realm=realm,

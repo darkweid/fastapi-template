@@ -6,8 +6,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database.bounded_connection import BoundedConnection
 
-_UINT64_MAX = 2**64
-_INT64_MAX = 2**63
 # statement_timeout is an int in milliseconds; PostgreSQL refuses anything
 # above.
 _STATEMENT_TIMEOUT_MAX_MS = 2**31 - 1
@@ -15,10 +13,7 @@ _STATEMENT_TIMEOUT_MAX_MS = 2**31 - 1
 
 def _string_to_int64(key: str) -> int:
     digest = hashlib.sha256(key.encode("utf-8")).digest()
-    value = int.from_bytes(digest[:8], "big", signed=False)
-    if value >= _INT64_MAX:
-        return value - _UINT64_MAX
-    return value
+    return int.from_bytes(digest[:8], "big", signed=True)
 
 
 async def advisory_xact_lock(session: AsyncSession, key: str) -> None:

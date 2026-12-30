@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import pytest
 
-from src.core.database.uow.application import ApplicationUnitOfWork, get_uow
+from src.core.database.uow.application import ApplicationUnitOfWork
 from src.core.database.uow.sqlalchemy import SQLAlchemyUnitOfWork
 from src.event_log.actor import Actor
 from src.event_log.enums import ObjectType
@@ -183,14 +183,6 @@ def test_application_uow_caches_repositories() -> None:
     second = uow.users
 
     assert first is second
-
-
-@pytest.mark.asyncio
-async def test_get_uow_returns_application_uow() -> None:
-    session = FakeAsyncSession()
-    uow = await get_uow(session)
-
-    assert isinstance(uow, ApplicationUnitOfWork)
 
 
 @pytest.mark.asyncio

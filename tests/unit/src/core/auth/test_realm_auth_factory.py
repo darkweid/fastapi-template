@@ -58,7 +58,7 @@ async def test_a_token_minted_for_one_realm_is_rejected_by_another(
         admission=lambda _principal: None,
     )
     token = await create_access_token(
-        {"sub": str(principal.id)}, fake_redis, realm=FIRST_REALM, session_id="s1"
+        str(principal.id), fake_redis, realm=FIRST_REALM, session_id="s1"
     )
 
     with pytest.raises(UnauthorizedException):
@@ -83,7 +83,7 @@ async def test_a_token_minted_for_one_realm_is_accepted_by_that_same_realm(
         admission=lambda _principal: None,
     )
     token = await create_access_token(
-        {"sub": str(principal.id)}, fake_redis, realm=FIRST_REALM, session_id="s1"
+        str(principal.id), fake_redis, realm=FIRST_REALM, session_id="s1"
     )
 
     authenticated = await first_auth.authenticate(

@@ -356,7 +356,7 @@ def test_response_carries_generated_request_id_when_none_supplied() -> None:
 
     resp = client.get("/ok")
 
-    assert _REQUEST_ID_PATTERN.match(resp.headers["X-Request-ID"])
+    assert _REQUEST_ID_PATTERN.fullmatch(resp.headers["X-Request-ID"])
 
 
 def test_response_echoes_valid_inbound_request_id() -> None:
@@ -376,7 +376,7 @@ def test_response_replaces_invalid_inbound_request_id() -> None:
 
     returned_id = resp.headers["X-Request-ID"]
     assert returned_id != "not valid\r\nheader value"
-    assert _REQUEST_ID_PATTERN.match(returned_id)
+    assert _REQUEST_ID_PATTERN.fullmatch(returned_id)
 
 
 def test_error_response_still_carries_request_id() -> None:
@@ -388,7 +388,7 @@ def test_error_response_still_carries_request_id() -> None:
     resp = client.get("/boom")
 
     assert resp.status_code == 500
-    assert _REQUEST_ID_PATTERN.match(resp.headers["X-Request-ID"])
+    assert _REQUEST_ID_PATTERN.fullmatch(resp.headers["X-Request-ID"])
 
 
 def test_timing_log_record_carries_the_response_request_id(
