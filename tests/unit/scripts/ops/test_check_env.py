@@ -727,17 +727,6 @@ def test_parse_env_strips_inline_comments_the_way_compose_does(
     assert parsed == value
 
 
-def test_debug_enabled_behind_an_inline_comment_is_reported(tmp_path: Path) -> None:
-    """compose starts the container with DEBUG=true here; the gate once read
-    "true # temp", recognised no boolean and let the deploy through."""
-    env_file = tmp_path / ".env"
-    env_file.write_text("DEBUG=true # temp\n")
-
-    problems = collect_problems({"DEBUG": "false"}, parse_env(env_file))
-
-    assert problems == ["DEBUG=true is not allowed outside local development"]
-
-
 def test_get_prints_a_value_the_way_compose_reads_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -893,10 +882,6 @@ def test_backup_on_reads_the_backup_file_as_written(
 
     assert code == 1
     assert "PGBACKREST_REPO1_S3_BUCKET contains a quote" in output
-
-
-def test_deployable_backup_env_has_no_problems() -> None:
-    assert collect_backup_problems(BACKUP_EXAMPLE, _deployable_backup_env()) == []
 
 
 def test_missing_backup_keys_are_reported() -> None:

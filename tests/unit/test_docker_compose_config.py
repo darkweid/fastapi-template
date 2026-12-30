@@ -452,11 +452,16 @@ def test_the_postgres_healthcheck_goes_over_tcp() -> None:
 
 
 def test_postgres_runs_under_an_init_wherever_it_is_started() -> None:
-    """A healthcheck that times out leaves its process to PID 1. The postmaster
-    never reaps it, and reads a nonzero exit as a crashed backend of its own."""
-    for name in ("docker-compose.yml", "docker-compose.test.yml"):
+    """The postmaster as PID 1 reads the nonzero exit of an orphan, pgBackRest's async
+    archiver or a healthcheck that timed out, as a crashed backend of its own."""
+    for name in (
+        "docker-compose.yml",
+        "docker-compose.test.yml",
+        "backup/smoke/docker-compose.yml",
+    ):
         text = (PROJECT_ROOT / "infra" / name).read_text(encoding="utf-8")
         assert yaml.safe_load(text)["services"]["postgres"]["init"] is True, name
+    assert "--init" in (PROJECT_ROOT / "scripts/ops/backup_verify.sh").read_text()
 
 
 def test_the_containers_a_deploy_replaces_log_to_the_journal() -> None:
