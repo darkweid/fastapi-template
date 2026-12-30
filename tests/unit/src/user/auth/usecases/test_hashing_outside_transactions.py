@@ -82,7 +82,7 @@ async def test_argon2_runs_with_no_transaction_open(
     )
 
     if flow == "login":
-        await login.LoginUserUseCase(uow, fake_redis, cache).execute(
+        await login.LoginUserUseCase(uow, fake_redis).execute(
             LoginUserModel(email=user.email, password=OLD)
         )
     elif flow == "register":

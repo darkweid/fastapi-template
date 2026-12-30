@@ -4,7 +4,6 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.errors.exceptions import (
     InstanceProcessingException,
     TooManyRequestsException,
@@ -50,7 +49,6 @@ async def test_login_blocked_at_the_failure_limit_before_password_verify(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
-    cache: InMemoryCache,
 ) -> None:
     """
     Given: the per-email failure counter has reached the limit.
@@ -68,7 +66,7 @@ async def test_login_blocked_at_the_failure_limit_before_password_verify(
         str(LOGIN_FAILURES_LIMIT),
     )
 
-    use_case = LoginUserUseCase(uow=uow, redis_client=fake_redis, cache=cache)
+    use_case = LoginUserUseCase(uow=uow, redis_client=fake_redis)
 
     with pytest.raises(TooManyRequestsException) as exc_info:
         await use_case.execute(
@@ -87,14 +85,13 @@ async def test_wrong_password_increments_the_counter_and_arms_the_window(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
-    cache: InMemoryCache,
 ) -> None:
     user = build_user()
     uow = build_uow(user, fake_session)
     verify_mock = AsyncMock(return_value=False)
     monkeypatch.setattr(login_usecase, "verify_password", verify_mock)
 
-    use_case = LoginUserUseCase(uow=uow, redis_client=fake_redis, cache=cache)
+    use_case = LoginUserUseCase(uow=uow, redis_client=fake_redis)
 
     with pytest.raises(InstanceProcessingException, match=INVALID_CREDENTIALS_MESSAGE):
         await use_case.execute(
@@ -111,7 +108,6 @@ async def test_throttled_counter_without_ttl_reports_the_full_window(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
-    cache: InMemoryCache,
 ) -> None:
     # A counter left without a TTL would otherwise lock the account out for good.
     user = build_user()
@@ -120,7 +116,7 @@ async def test_throttled_counter_without_ttl_reports_the_full_window(
     failures_key = USER_AUTH_REALM.keys.login_failures("user@example.com")
     await fake_redis.set(failures_key, str(LOGIN_FAILURES_LIMIT))
 
-    use_case = LoginUserUseCase(uow=uow, redis_client=fake_redis, cache=cache)
+    use_case = LoginUserUseCase(uow=uow, redis_client=fake_redis)
 
     with pytest.raises(TooManyRequestsException) as exc_info:
         await use_case.execute(
@@ -138,7 +134,6 @@ async def test_later_failures_do_not_push_the_window_forward(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
-    cache: InMemoryCache,
 ) -> None:
     user = build_user()
     uow = build_uow(user, fake_session)
@@ -147,7 +142,7 @@ async def test_later_failures_do_not_push_the_window_forward(
     failures_key = USER_AUTH_REALM.keys.login_failures("user@example.com")
     await fake_redis.setex(failures_key, 600, "3")
 
-    use_case = LoginUserUseCase(uow=uow, redis_client=fake_redis, cache=cache)
+    use_case = LoginUserUseCase(uow=uow, redis_client=fake_redis)
 
     with pytest.raises(InstanceProcessingException, match=INVALID_CREDENTIALS_MESSAGE):
         await use_case.execute(
@@ -163,7 +158,6 @@ async def test_unknown_email_also_increments_the_counter(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
-    cache: InMemoryCache,
 ) -> None:
     # Counting unknown emails keeps the 429 from becoming an enumeration
     # oracle: a throttled answer never confirms the account exists.
@@ -171,7 +165,7 @@ async def test_unknown_email_also_increments_the_counter(
     verify_mock = AsyncMock(return_value=False)
     monkeypatch.setattr(login_usecase, "verify_password", verify_mock)
 
-    use_case = LoginUserUseCase(uow=uow, redis_client=fake_redis, cache=cache)
+    use_case = LoginUserUseCase(uow=uow, redis_client=fake_redis)
 
     with pytest.raises(InstanceProcessingException, match=INVALID_CREDENTIALS_MESSAGE):
         await use_case.execute(
@@ -187,7 +181,6 @@ async def test_successful_login_clears_the_counter(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
-    cache: InMemoryCache,
 ) -> None:
     user = build_user()
     uow = build_uow(user, fake_session)
@@ -205,7 +198,7 @@ async def test_successful_login_clears_the_counter(
     failures_key = USER_AUTH_REALM.keys.login_failures("user@example.com")
     await fake_redis.setex(failures_key, 600, "3")
 
-    use_case = LoginUserUseCase(uow=uow, redis_client=fake_redis, cache=cache)
+    use_case = LoginUserUseCase(uow=uow, redis_client=fake_redis)
     await use_case.execute(
         login_usecase.LoginUserModel(email="user@example.com", password="plain-pass")
     )
@@ -218,7 +211,6 @@ async def test_admission_failure_with_correct_password_does_not_count(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
-    cache: InMemoryCache,
 ) -> None:
     # A correct password on a blocked or unverified account is the real owner
     # knocking, not credential stuffing - it must not feed the throttle.
@@ -228,7 +220,7 @@ async def test_admission_failure_with_correct_password_does_not_count(
     failures_key = USER_AUTH_REALM.keys.login_failures("user@example.com")
     await fake_redis.set(failures_key, "3", ex=600)
 
-    use_case = LoginUserUseCase(uow=uow, redis_client=fake_redis, cache=cache)
+    use_case = LoginUserUseCase(uow=uow, redis_client=fake_redis)
 
     with pytest.raises(InstanceProcessingException, match=INVALID_CREDENTIALS_MESSAGE):
         await use_case.execute(CREDENTIALS)
@@ -237,7 +229,7 @@ async def test_admission_failure_with_correct_password_does_not_count(
 
 
 async def test_parallel_wrong_passwords_share_one_limit(
-    monkeypatch: pytest.MonkeyPatch, fake_redis: InMemoryRedis, cache: InMemoryCache
+    monkeypatch: pytest.MonkeyPatch, fake_redis: InMemoryRedis
 ) -> None:
     """Counting a guess only after its hash lets every guess in flight pass."""
     user = build_user()
@@ -253,9 +245,9 @@ async def test_parallel_wrong_passwords_share_one_limit(
 
     results = await asyncio.gather(
         *(
-            LoginUserUseCase(
-                build_uow(user, FakeAsyncSession()), fake_redis, cache
-            ).execute(CREDENTIALS)
+            LoginUserUseCase(build_uow(user, FakeAsyncSession()), fake_redis).execute(
+                CREDENTIALS
+            )
             for _ in range(60)
         ),
         return_exceptions=True,
@@ -272,7 +264,6 @@ async def test_an_outage_gives_the_slot_back(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
-    cache: InMemoryCache,
 ) -> None:
     """25 sign-ins during an outage must not lock the account out after it."""
     uow = build_uow(build_user(), fake_session)
@@ -292,7 +283,7 @@ async def test_an_outage_gives_the_slot_back(
     await fake_redis.set(failures_key, "3", ex=600)
 
     with pytest.raises(ConnectionError, match="down"):
-        await LoginUserUseCase(uow, fake_redis, cache).execute(CREDENTIALS)
+        await LoginUserUseCase(uow, fake_redis).execute(CREDENTIALS)
 
     # The failed commit comes after the sign-in cleared the window.
     expected = None if broken == "commit" else "3"
@@ -303,14 +294,13 @@ async def test_a_slot_that_cannot_be_returned_hides_no_error(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
-    cache: InMemoryCache,
 ) -> None:
     """The first failure says what broke, and decides the answer."""
     uow = build_uow(build_user(), fake_session)
     monkeypatch.setattr(
         login_usecase, "verify_password", AsyncMock(side_effect=MemoryError("hasher"))
     )
-    use_case = LoginUserUseCase(uow, fake_redis, cache)
+    use_case = LoginUserUseCase(uow, fake_redis)
     give_back = AsyncMock(side_effect=RedisConnectionError("down"))
     monkeypatch.setattr(use_case.throttle, "give_back", give_back)
 
@@ -324,14 +314,13 @@ async def test_a_refused_password_keeps_its_slot_when_its_record_fails(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
-    cache: InMemoryCache,
 ) -> None:
     uow = build_uow(build_user(), fake_session)
     monkeypatch.setattr(login_usecase, "verify_password", AsyncMock(return_value=False))
     monkeypatch.setattr(uow, "commit", AsyncMock(side_effect=ConnectionError("down")))
 
     with pytest.raises(ConnectionError, match="down"):
-        await LoginUserUseCase(uow, fake_redis, cache).execute(CREDENTIALS)
+        await LoginUserUseCase(uow, fake_redis).execute(CREDENTIALS)
 
     failures_key = USER_AUTH_REALM.keys.login_failures("user@example.com")
     assert await fake_redis.get(failures_key) == "1"
@@ -341,7 +330,6 @@ async def test_a_cancelled_sign_in_keeps_its_slot(
     monkeypatch: pytest.MonkeyPatch,
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
-    cache: InMemoryCache,
 ) -> None:
     """Its hash still runs on the executor, so dropped connections would
     otherwise buy unlimited hashing."""
@@ -355,7 +343,7 @@ async def test_a_cancelled_sign_in_keeps_its_slot(
     monkeypatch.setattr(login_usecase, "verify_password", hang)
     uow = build_uow(build_user(), fake_session)
     attempt = asyncio.create_task(
-        LoginUserUseCase(uow, fake_redis, cache).execute(CREDENTIALS)
+        LoginUserUseCase(uow, fake_redis).execute(CREDENTIALS)
     )
     await hashing.wait()
     attempt.cancel()

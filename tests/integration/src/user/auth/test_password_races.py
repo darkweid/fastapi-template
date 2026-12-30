@@ -50,7 +50,7 @@ class Actors:
     async def login(self, password: str = OLD) -> Any:
         async with self.sessions() as session:
             return await login.LoginUserUseCase(
-                ApplicationUnitOfWork(session), self.redis, self.cache
+                ApplicationUnitOfWork(session), self.redis
             ).execute(LoginUserModel(email=self.user.email, password=password))
 
     async def change(self) -> Any:
