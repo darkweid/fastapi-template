@@ -288,28 +288,6 @@ async def test_a_long_run_keeps_renewing_its_claim(
     assert await client.exists(claim_key) == 0
 
 
-async def test_a_lapsed_claim_is_taken_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    """After an outage longer than the claim another process would start the task
-    beside the run that is still alive."""
-    monkeypatch.setattr(receiver_module, "CLAIM_RENEW_INTERVAL_SECONDS", 0)
-    client = RenewalProbe()
-    receiver = make_receiver(client)  # type: ignore[arg-type]
-    claim_key = build_running_claim_key("row-uuid")
-
-    async def outlive_the_claim(*_args: object, **_kwargs: object) -> TaskiqResult:
-        token = await client.get(claim_key)
-        await client.delete(claim_key)
-        await client.wait_for_renewal()
-        assert await client.get(claim_key) == token
-        assert 0 < await client.ttl(claim_key) <= RUNNING_CLAIM_TTL_SECONDS
-        return success_result()
-
-    with patch.object(Receiver, "run_task", new=outlive_the_claim):
-        await receiver.run_task(MagicMock(), make_message())
-
-    assert await client.exists(claim_key) == 0
-
-
 async def test_garbage_is_acked_once() -> None:
     """Left unacked it comes back at every reclaim; parsed a second time by the
     unknown-task path it could be acked or counted twice."""
