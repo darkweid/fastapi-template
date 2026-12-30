@@ -414,7 +414,7 @@ async def test_a_refused_recipient_stays_out_of_the_log_and_the_raised_error(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     mailer = MockMailer()
-    refused = SMTPRecipientsRefused([SMTPRecipientRefused(550, "unknown", EMAIL)])
+    refused = SMTPRecipientsRefused([SMTPRecipientRefused(550, "5.1.1 unknown", EMAIL)])
     monkeypatch.setattr(mailer, "send_template", AsyncMock(side_effect=refused))
     monkeypatch.setattr("src.user.auth.tasks.get_mailer", ProvideValue(mailer))
 
@@ -567,7 +567,7 @@ async def test_a_retry_that_cannot_read_the_account_fails_and_is_retried(
 async def test_a_mail_refused_for_good_gives_its_slot_back_and_is_not_retried(
     mailer: MockMailer, fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    refused = SMTPRecipientsRefused([SMTPRecipientRefused(550, "unknown", EMAIL)])
+    refused = SMTPRecipientsRefused([SMTPRecipientRefused(550, "5.1.1 unknown", EMAIL)])
     monkeypatch.setattr(mailer, "send_template", AsyncMock(side_effect=refused))
     await fake_redis.zadd("throttle:key", {"owner": 1})
 

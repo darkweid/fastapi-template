@@ -44,12 +44,13 @@ def delivery_failure(error: Exception) -> BaseException:
     What a mail task logs and raises in place of `error`.
 
     An SMTP error quotes the recipients, and taskiq logs whatever leaves the
-    task; an error that echoes nothing is answered as it is. A server that
-    refuses every recipient for good (5xx) would refuse each retry too.
+    task; an error that echoes nothing is answered as it is. Only a wrong address
+    of every recipient (enhanced status 5.1.x) ends the retries: a quota or a
+    blocklist answers 5xx as well and may let the mail through later.
     """
     if isinstance(error, SMTPRecipientsRefused):
-        codes = sorted({refusal.code for refusal in error.recipients})
-        if all(code >= 500 for code in codes):
+        if all(refusal.message.startswith("5.1.") for refusal in error.recipients):
+            codes = sorted({refusal.code for refusal in error.recipients})
             return NotRetryableError(
                 f"SMTPRecipientsRefused codes={codes}"
             ).with_traceback(error.__traceback__)

@@ -17,7 +17,7 @@ from src.core.email_service.tasks import (
     send_email_with_s3_attachments_task,
 )
 from src.core.errors.exceptions import InfrastructureException
-from src.core.errors.scrubbed import ScrubbedError
+from src.core.errors.scrubbed import NotRetryableError, ScrubbedError
 from src.main.config import config
 from taskiq_worker.middlewares import RetryMiddleware, SentryMiddleware
 from tests.fakes.email import MockMailer
@@ -208,7 +208,7 @@ def test_email_task_registration() -> None:
 
 
 ADDRESS = "a@b.com"
-REFUSED = SMTPRecipientsRefused([SMTPRecipientRefused(550, "unknown", ADDRESS)])
+REFUSED = SMTPRecipientsRefused([SMTPRecipientRefused(550, "5.1.1 unknown", ADDRESS)])
 
 
 async def test_a_refused_recipient_stays_out_of_the_log_and_the_raised_error(
@@ -273,7 +273,7 @@ async def test_a_scrubbed_failure_is_still_retried(
 ) -> None:
     greylisted = SMTPRecipientsRefused(
         [
-            SMTPRecipientRefused(550, "unknown", "gone@b.com"),
+            SMTPRecipientRefused(550, "5.1.1 unknown", "gone@b.com"),
             SMTPRecipientRefused(450, "try later", ADDRESS),
         ]
     )
@@ -312,6 +312,29 @@ async def test_a_mail_refused_for_good_is_tried_and_reported_once(
 
     assert send.await_count == 1
     assert [str(error) for error in reported] == ["SMTPRecipientsRefused codes=[550]"]
+
+
+@pytest.mark.parametrize(
+    ("replies", "retried"),
+    [
+        (["5.1.1 no such user"], False),
+        (["5.1.1 no such user", "5.1.10 null MX"], False),
+        (["5.1.1 no such user", "5.7.1 blocked"], True),
+        (["5.2.2 mailbox full"], True),
+        (["5.7.1 listed by a blocklist"], True),
+        (["5.4.5 daily quota exceeded"], True),
+        (["no such user"], True),
+    ],
+)
+def test_only_a_wrong_address_ends_the_retries(
+    replies: list[str], retried: bool
+) -> None:
+    """A quota or a blocklist answers 5xx too, and lets the mail through later."""
+    error = SMTPRecipientsRefused(
+        [SMTPRecipientRefused(550, reply, ADDRESS) for reply in replies]
+    )
+
+    assert isinstance(tasks.delivery_failure(error), NotRetryableError) is not retried
 
 
 @pytest.mark.parametrize(
