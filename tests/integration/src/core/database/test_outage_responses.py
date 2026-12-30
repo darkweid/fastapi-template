@@ -628,3 +628,28 @@ async def test_the_kernel_probes_a_connection_that_went_silent(
 
     assert enabled
     assert options == [60, 10, 3]
+
+
+async def test_a_batch_the_server_is_slow_to_read_ends_at_the_client_bound(
+    limited_engine: AsyncEngine,
+) -> None:
+    """The rows fill both socket buffers, so asyncpg waits to write rather than
+    for an answer, and closing the connection does not end that wait by itself."""
+    rows = [{"seconds": 0.2, "body": "x" * 1_000_000} for _ in range(40)]
+
+    statement = text(
+        "INSERT INTO batch SELECT CAST(:body AS text) "
+        "FROM (SELECT pg_sleep(:seconds)) AS slow"
+    )
+
+    async with AsyncSession(limited_engine) as session:
+        await session.execute(text("CREATE TEMP TABLE batch (body text)"))
+        # Not wait_for: its cancellation would end the wait this looks for.
+        batch = asyncio.create_task(session.execute(statement, rows))
+        ended, _ = await asyncio.wait([batch], timeout=WAIT_SECONDS)
+        batch.cancel()
+        with pytest.raises(DBAPIError) as caught:
+            await batch
+
+    assert ended
+    assert caught.value.connection_invalidated

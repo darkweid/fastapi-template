@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from src.core.database.bounded_connection import (
     BoundedConnection,
+    end_paused_writes_on_close,
     probe_a_silent_server,
 )
 from src.main.config import config
@@ -77,6 +78,7 @@ def connect_or_operational_error(
     except OSError as error:
         dbapi: Any = dialect.loaded_dbapi
         raise dbapi.OperationalError(type(error).__name__) from error
+    end_paused_writes_on_close(connection.driver_connection)
     probe_a_silent_server(connection.driver_connection)
     server_settings = cparams.get("server_settings", {})
     bounded = BoundedConnection(

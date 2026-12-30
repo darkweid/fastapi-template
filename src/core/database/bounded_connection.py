@@ -62,6 +62,16 @@ def probe_a_silent_server(driver_connection: Any) -> None:
         connected.setsockopt(socket.IPPROTO_TCP, option, value)
 
 
+def end_paused_writes_on_close(driver_connection: Any) -> None:
+    """
+    A batch larger than the socket buffers waits for permission to write, which
+    asyncpg never gives once the connection is lost.
+    """
+    # The connection has already let go of its protocol when the listener runs.
+    protocol = driver_connection._protocol
+    driver_connection.add_termination_listener(lambda _: protocol.resume_writing())
+
+
 class _BoundedCursor(AsyncAdapt_asyncpg_cursor):
     __slots__ = ()
 
