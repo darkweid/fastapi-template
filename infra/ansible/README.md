@@ -156,12 +156,13 @@ than the running service.
 ## Changing the operators' keys
 
 Edit `users_ops_authorized_keys` and run `make server-provision ENV=production`. The
-run adds the new keys, logs in once more with only the listed keys accepted, and
-then removes the others. When that login fails - your own key is not on the list, or
-it has a typo - the run stops with every old key still in place: fix the list and
-run it again. To replace your own key, have the new private key available to ssh
-before the run. That login comes through the server itself, so a key with a `from=`
-restriction does not pass it; keep one listed key without it.
+run first logs in with only the listed keys accepted, and then writes the list. When
+that login fails - your own key is not on the list, has a typo or carries options
+that refuse it - the run stops and nothing was changed: fix the list and run it
+again. To replace your own key, have the new private key available to ssh before the
+run. That login comes through the server itself, so a key with a `from=` or
+`command=` option never passes it: whoever runs a change of the list needs a key on
+it without them.
 
 ## Changing the SSH port
 

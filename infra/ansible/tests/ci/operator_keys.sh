@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Replacing the operators' keys. A list without the key this machine logs in with must
-# fail the run and leave that key working; a key leaves only after a login that a
-# listed key alone let through.
+# Replacing the operators' keys. A list this machine's key is not on, or is on with
+# options that refuse it, must fail the run and change nothing; the keys change only
+# after a login that a listed key alone let through.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -14,11 +14,23 @@ fail() {
 }
 
 provision_with() {
-    local login="$1" listed="$2"
-    shift 2
-    .venv/bin/ansible-playbook -i tests/ci/inventory playbooks/site.yml "$@" \
+    local login="$1" listed="$2" options="${3:-}"
+    .venv/bin/ansible-playbook -i tests/ci/inventory playbooks/site.yml \
         -e "ansible_ssh_private_key_file=$keys/$login" \
-        -e "{\"users_ops_authorized_keys\": [\"$(cat "$keys/$listed.pub")\"]}"
+        -e "{\"users_ops_authorized_keys\": [\"$options$(cat "$keys/$listed.pub")\"]}"
+}
+
+refuse() {
+    local before output
+    before="$(sudo cat /home/ops/.ssh/authorized_keys)"
+    if output="$(provision_with "$@" 2>&1)"; then
+        printf '%s\n' "$output"
+        fail "the run accepted a key list its own operator cannot log in with"
+    fi
+    printf '%s\n' "$output"
+    ops_login ops || fail "ops can no longer log in with the key it had"
+    grep -q "were not changed" <<<"$(tr -s ' \n' ' ' <<<"$output")" || fail "the run failed for another reason"
+    [ "$(sudo cat /home/ops/.ssh/authorized_keys)" = "$before" ] || fail "the refused list changed authorized_keys"
 }
 
 ops_login() {
@@ -26,15 +38,20 @@ ops_login() {
 }
 
 echo "== a list without the operator's own key"
-if output="$(provision_with ops ops2 2>&1)"; then
-    printf '%s\n' "$output"
-    fail "the run accepted a key list its own operator is not on"
-fi
-printf '%s\n' "$output"
-grep -q "none was removed" <<<"$output" || fail "the run failed for another reason"
-ops_login ops || fail "ops can no longer log in with the key it had"
+refuse ops ops2
 
-echo "== the same list, from an operator who is on it"
+echo "== the operator's own key, restricted to another address"
+refuse ops ops 'from=\"192.0.2.1\" '
+
+# A Match block beats -o options, so the proof must not read the server's configuration.
+echo "== a list without the operator's own key, on a server with a Match block"
+planted=/etc/ssh/sshd_config.d/10-match.conf
+trap 'sudo rm -f "$planted"' EXIT
+printf 'Match User ops\n    AuthorizedKeysFile .ssh/authorized_keys\n' | sudo tee "$planted" >/dev/null
+refuse ops ops2
+sudo rm -f "$planted"
+
+echo "== a list with the operator on it"
 provision_with ops2 ops2
 ops_login ops2 || fail "ops cannot log in with the listed key"
 if ops_login ops; then fail "a key that left the list still logs in"; fi
