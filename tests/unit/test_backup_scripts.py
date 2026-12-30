@@ -36,22 +36,39 @@ exit 0
 """
 
 
-def _repository(*damaged: bool, database: int = 1, current: int = 1) -> str:
-    """`info` over one backup per flag, a day apart, all of the same database."""
+MAJOR = "19"
+
+
+def _repository(
+    *damaged: bool,
+    database: int = 1,
+    current: int = 1,
+    versions: tuple[str, ...] = ("18", MAJOR),
+    timelines: tuple[int, ...] = (),
+) -> str:
+    """`info` over one backup per flag, a day apart, all of the same database. The
+    versions are those of the last databases of the stanza."""
     return json.dumps(
         [
             {
                 "status": {"code": 0, "message": "ok"},
-                "db": [{"id": number} for number in range(1, current + 1)],
+                "db": [
+                    {"id": number, "version": versions[number - current - 1]}
+                    for number in range(1, current + 1)
+                ],
                 "backup": [
                     {
                         "label": f"backup-{number}",
                         "database": {"id": database},
                         "error": error,
+                        "archive": {"stop": f"{timeline:08X}000000000000000{number}"},
                         "info": {"size": 1024**3},
                         "timestamp": {"stop": 1700000000 + number * 86400},
                     }
-                    for number, error in enumerate(damaged, start=1)
+                    for number, (error, timeline) in enumerate(
+                        zip(damaged, timelines or (1,) * len(damaged), strict=True),
+                        start=1,
+                    )
                 ],
             }
         ]
@@ -245,6 +262,9 @@ def test_a_backup_nobody_can_restore_is_a_failure(
     result = sandbox.run("run-backup", "diff", STUB_INFO=info)
     assert result.returncode == 1
     assert reason in result.stderr
+    if info:
+        # A page copied by an earlier backup gets no WARN line from this one.
+        assert ("--set=backup-2 info" in result.stderr) is (reason == "damaged pages")
     assert sandbox.pings() == [f"{BACKUP_URL}/start", f"{BACKUP_URL}/fail"]
     assert sandbox.gap_open()
 
@@ -286,6 +306,60 @@ def test_run_backup_leaves_a_lock_collision_unreported(sandbox: Sandbox) -> None
     assert f"{BACKUP_URL}/fail" not in sandbox.pings()
 
 
+def _backup_that(side_effect: str) -> str:
+    """Runs only while pgbackrest takes the backup."""
+    return f'case "$*" in *" backup") {side_effect} ;; esac'
+
+
+@pytest.mark.parametrize(
+    "side_effect, kept",
+    [
+        pytest.param("touch {gap}", True, id="marked-during-the-backup"),
+        pytest.param(
+            "touch -r {gap} {gap} {start}", True, id="marked-in-the-same-instant"
+        ),
+        pytest.param(":", False, id="marked-before"),
+    ],
+)
+def test_a_backup_closes_only_a_gap_older_than_its_start(
+    sandbox: Sandbox, side_effect: str, kept: bool
+) -> None:
+    """The hole can lie past the end of the running backup, which does not bridge it."""
+    temporary = sandbox.root / "tmp"
+    temporary.mkdir()
+    sandbox.state.mkdir()
+    gap = sandbox.state / "gap-open"
+    gap.touch()
+    result = sandbox.run(
+        "run-backup",
+        "diff",
+        TMPDIR=str(temporary),
+        STUB_SIDE_EFFECT=_backup_that(
+            side_effect.format(gap=gap, start=f"{temporary}/*")
+        ),
+    )
+    assert result.returncode == 0
+    assert sandbox.gap_open() is kept
+    assert list(temporary.iterdir()) == []
+
+
+def test_a_retried_backup_closes_a_gap_of_the_failed_attempt(
+    retrying: ExpireSandbox,
+) -> None:
+    """The attempt that succeeds started after it."""
+    retrying.state.mkdir()
+    fail_once = retrying.fail_attempts(1)
+    result = retrying.run(
+        "run-backup",
+        "diff",
+        STUB_SIDE_EFFECT=_backup_that(
+            f"[ ! -s {retrying.root}/failures ] || touch {retrying.state}/gap-open; {fail_once}"
+        ),
+    )
+    assert result.returncode == 0
+    assert not retrying.gap_open()
+
+
 def test_check_archive_pings_fail_when_check_fails(sandbox: Sandbox) -> None:
     result = sandbox.run("check-archive", STUB_FAIL_ON="check")
     assert result.returncode == 1
@@ -314,7 +388,27 @@ def test_an_archive_without_a_backup_is_red(sandbox: Sandbox, info: str) -> None
 def test_an_unreadable_repository_is_red(sandbox: Sandbox) -> None:
     result = sandbox.run("check-archive", STUB_FAIL_ON="info")
     assert result.returncode == 1
+    assert "cannot read the list of backups" in result.stderr
+    assert "type=full" not in result.stderr
     assert sandbox.pings() == [f"{ARCHIVE_URL}/fail"]
+
+
+def test_a_gap_over_a_damaged_database_takes_no_differential(sandbox: Sandbox) -> None:
+    """It would fail every hour and leave one more damaged backup each time."""
+    sandbox.write_drops(1)
+    damaged = _repository(False, True)
+    for _ in range(2):
+        result = sandbox.run("check-archive", STUB_INFO=damaged)
+        assert result.returncode == 1
+        assert "backup-2 holds damaged pages" in result.stderr
+    assert set(sandbox.pgbackrest_calls()) == {"--stanza=main check"}
+    assert set(sandbox.pings()) == {f"{ARCHIVE_URL}/fail"}
+    assert sandbox.gap_open()
+
+    # The clean full after the repair closes the gap itself.
+    assert sandbox.run("run-backup", "full").returncode == 0
+    assert sandbox.run("check-archive").returncode == 0
+    assert sandbox.pings()[-1] == ARCHIVE_URL
 
 
 def test_new_drops_open_a_gap_and_start_a_differential(sandbox: Sandbox) -> None:

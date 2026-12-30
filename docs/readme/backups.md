@@ -153,7 +153,7 @@ the backup running at that moment, and the heartbeat goes red.
 
 | Heartbeat | Red means | Do |
 | --- | --- | --- |
-| archive | `pgbackrest check` failed: WAL is not reaching the bucket; or a segment was dropped from the queue, or skipped while backups were off, and a gap is open; or the repository holds no backup of this cluster | `make logs s=backup` and `make logs s=postgres`; test the bucket and keys with `make backup-info`; fix the cause, then `make backup-now type=diff` if the gap is still open, `type=full` if there is no backup |
+| archive | `pgbackrest check` failed: WAL is not reaching the bucket; or a segment was dropped from the queue, or skipped while backups were off, and a gap is open; or the repository holds no backup of this cluster | `make logs s=backup` and `make logs s=postgres`; test the bucket and keys with `make backup-info`; fix the cause, then `make backup-now type=diff` if the gap is still open, `type=full` if there is no backup. On `holds damaged pages` go to *Damaged pages* |
 | backup | the last scheduled backup failed, did not start, or holds damaged pages | `make logs s=backup`; on `damaged pages` go to *Damaged pages*; otherwise fix the cause, run `make backup-now type=full` |
 | expire | no expire finished for days. Backups are safe; the repository only grows | `make logs s=backup`; run one between 06:00 and 20:00 UTC, not alongside a drill: `docker compose --env-file .env -f infra/docker-compose.yml --profile backup exec backup run-expire` |
 
@@ -162,11 +162,13 @@ The archive heartbeat also goes red when the async queue hit `archive-push-queue
 leaves a hole recovery cannot cross. The hourly check notices the drop in the pgBackRest
 log, pings archive `/fail` and starts a differential backup that closes the gap, and
 retries it every hour until one succeeds. When a scheduled backup is running at that moment,
-the differential steps aside without paging the backup heartbeat, and the running backup
-closes the gap when it succeeds. The differential makes one attempt, with no retries, and
-when the scheduled backup is waiting to retry, the differential runs and reports to the
-backup heartbeat itself. The heartbeat turns green again after a backup succeeds.
-Until then a restore reaches only the moment before the hole.
+the differential steps aside without paging the backup heartbeat. A backup closes only a gap
+marked before it started, since a later hole can lie past its end; the next check closes that one.
+When the newest backup holds damaged pages the check takes no differential, which would copy the
+same pages and fail, and the heartbeat stays red until a clean full. The differential makes one
+attempt, with no retries, and when the scheduled backup is waiting to retry, the differential
+runs and reports to the backup heartbeat itself. The heartbeat turns green again after a backup
+succeeds. Until then a restore reaches only the moment before the hole.
 
 The causes seen most often: the bucket or endpoint is unreachable, a key was revoked, the
 disk is full, or `.env.backup` lost a value after an edit.
@@ -179,8 +181,16 @@ the backup and turns the heartbeat red: the live database has a damaged file, us
 failing disk. Every new backup copies the damage until it is repaired, and the last clean backup
 expires after 14 days.
 
-1. Find the file: `make logs s=backup` shows
-   `invalid page checksum found in file .../base/<database>/<number> at page <n>`.
+1. Find the file. `make logs s=backup` shows
+   `invalid page checksum found in file .../base/<database>/<number> at page <n>` for a page this
+   backup copied. A differential that only refers to a damaged file of its full prints no such line,
+   so ask for the list; the label is in the message of `run-backup`:
+
+   ```bash
+   docker compose --env-file .env -f infra/docker-compose.yml --profile backup run --rm --no-deps \
+     backup pgbackrest --stanza=main --set=<label> info     # "error list: base/<database>/<number>"
+   ```
+
 2. Find what it is, in `make psql` (`<number>` without a suffix such as `.1`):
    `SELECT relname, relkind FROM pg_class WHERE oid = pg_filenode_relation(0, <number>);`
 3. An index (`relkind` `i`) is rebuilt from its table: `REINDEX INDEX <name>;`. Go to step 6.
