@@ -107,16 +107,21 @@ The rate limiter runs on the application client: `lifespan` hands it to
 - API: the application client and the broker (`.kiq()`), plus the cache client
   with `CACHE_REDIS_URL`.
 - Worker: the broker, the retry schedule source (`RetryMiddleware` writes
-  retries onto it) and the tasks client (`get_tasks_redis_singleton`), plus the
-  cache client with `CACHE_REDIS_URL`.
+  retries onto it), the tasks client (`get_tasks_redis_singleton`) and the
+  deduplication client (`get_marker_redis_singleton`), plus the cache client with
+  `CACHE_REDIS_URL`.
 - Scheduler: the broker, the retry schedule source and the heartbeat client.
 
 Size `maxclients` of each instance from that count, not from one pool per
-process; the cache clients count against the cache instance only. Every
-client `create_redis_client` builds holds at most `REDIS_MAX_CONNECTIONS` (50)
-connections per process; the broker and the retry source size their own pools.
+process; the cache clients count against the cache instance only. The
+application, tasks, deduplication and cache clients come from `create_redis_client`
+and hold at most `REDIS_MAX_CONNECTIONS` (50) connections each per process. The
+broker, the retry source and the scheduler's heartbeat client have pools of their
+own, and the worker and scheduler healthchecks open one connection per probe.
 
-A command that finds no free connection waits up to 5 seconds. None of these
+A command that finds no free connection waits up to 5 seconds. The queue is not
+fair: a caller that has just arrived may take a freed connection before one that
+waits. None of these
 clients runs a blocking command (the broker reads its stream on its own pool), so
 a full pool means a burst or a Redis that answers slowly. When the wait runs out
 the call fails with `MaxConnectionsError`: the cache and the rate limiter fall back
