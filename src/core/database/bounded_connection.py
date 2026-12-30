@@ -27,8 +27,10 @@ logger = get_logger(__name__)
 
 # The pre-ping asks for nothing, so a live server answers at once.
 CONNECTION_CHECK_SECONDS = 5
-# What the client waits past the server's own limit, so that a slow statement on
-# a live connection is always ended by the server, with SQLSTATE 57014.
+# What the client waits past the server's own limit, so that the server ends a
+# single slow statement itself, with SQLSTATE 57014. In an `executemany` the
+# server limits each execution and the client the whole batch, so a long batch
+# asks for more time with `set_local_statement_timeout`.
 STATEMENT_GRACE_SECONDS = 5
 
 
@@ -53,8 +55,8 @@ class BoundedConnection(AsyncAdapt_asyncpg_connection):
     The pre-ping is always bounded. Statements, COMMIT and ROLLBACK are bounded
     only where the server limits statements too: on an engine without
     `statement_timeout` (the tasks pool) a connection that dies in the middle of
-    a statement waits with no limit. An `executemany` counts as one statement,
-    and a server-side cursor (`stream()`) is not bounded.
+    a statement waits with no limit. A server-side cursor (`stream()`) is not
+    bounded.
     """
 
     __slots__ = ("_default_bound", "statement_bound")
@@ -73,9 +75,11 @@ class BoundedConnection(AsyncAdapt_asyncpg_connection):
 
     def allow_statement_timeout(self, seconds: float) -> None:
         """Keep the bound above a server limit raised until the transaction ends."""
-        if self._default_bound is not None:
+        if self.statement_bound is not None:
+            # Never lower: rolling back a savepoint restores a higher server limit
+            # without a word to the client.
             self.statement_bound = max(
-                self._default_bound, seconds + STATEMENT_GRACE_SECONDS
+                self.statement_bound, seconds + STATEMENT_GRACE_SECONDS
             )
 
     @contextmanager
@@ -100,11 +104,15 @@ class BoundedConnection(AsyncAdapt_asyncpg_connection):
             super().ping()
 
     def commit(self) -> None:
-        with self.closed_after(self.statement_bound):
-            super().commit()
-        self.statement_bound = self._default_bound
+        try:
+            with self.closed_after(self.statement_bound):
+                super().commit()
+        finally:
+            self.statement_bound = self._default_bound
 
     def rollback(self) -> None:
-        with self.closed_after(self.statement_bound):
-            super().rollback()
-        self.statement_bound = self._default_bound
+        try:
+            with self.closed_after(self.statement_bound):
+                super().rollback()
+        finally:
+            self.statement_bound = self._default_bound

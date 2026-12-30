@@ -442,7 +442,7 @@ def short_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(bounded_connection, "CONNECTION_CHECK_SECONDS", 0.3)
 
 
-@pytest.mark.parametrize("failing", ["statement", "commit"])
+@pytest.mark.parametrize("failing", ["statement", "batch", "commit", "rollback"])
 async def test_a_server_that_falls_silent_is_an_outage(
     proxy: SilentProxy,
     short_bounds: None,
@@ -457,6 +457,10 @@ async def test_a_server_that_falls_silent_is_an_outage(
             proxy.silence()
             if failing == "statement":
                 await session.execute(text("SELECT 2"))
+            if failing == "batch":
+                await session.execute(text("SELECT :n"), [{"n": "2"}, {"n": "3"}])
+            if failing == "rollback":
+                await session.rollback()
             await session.commit()
 
     async with through(proxy, api_engine):
@@ -543,3 +547,56 @@ async def test_a_raised_statement_timeout_raises_the_client_bound_until_the_end(
 
     assert raised == pytest.approx(5.2)
     assert ended == pytest.approx(0.8)
+
+
+async def test_a_failed_commit_returns_the_client_bound_to_its_default(
+    limited_engine: AsyncEngine, reported: list[BaseException]
+) -> None:
+    """The next borrower of the connection would wait as long as this one asked."""
+    bounds = []
+
+    async def handler() -> None:
+        async with limited_engine.connect() as held, AsyncSession(bind=held) as session:
+            await session.execute(
+                text("CREATE TEMP TABLE parents (id int PRIMARY KEY)")
+            )
+            await session.execute(
+                text(
+                    "CREATE TEMP TABLE children (parent_id int "
+                    "REFERENCES parents DEFERRABLE INITIALLY DEFERRED)"
+                )
+            )
+            await session.commit()
+            await session.execute(text("INSERT INTO children VALUES (1)"))
+            await set_local_statement_timeout(session, 5)
+            raw: Any = (await held.get_raw_connection()).dbapi_connection
+            bounds.append(raw.statement_bound)
+            try:
+                await session.commit()
+            finally:
+                bounds.append(raw.statement_bound)
+
+    response = await answer(handler)
+
+    assert bounds == [pytest.approx(5.2), pytest.approx(0.8)]
+    # COMMIT does not say which end of the key failed, so the text names both.
+    assert (response.status_code, response.json()) == (
+        400,
+        {
+            "code": "invalid_reference",
+            "message": "Referenced resource does not exist or is still in use.",
+        },
+    )
+
+
+async def test_a_limit_lowered_in_a_savepoint_does_not_outlive_its_rollback(
+    limited_engine: AsyncEngine,
+) -> None:
+    """The server goes back to the higher limit; a client that did not would
+    close a healthy connection."""
+    async with AsyncSession(limited_engine) as session, session.begin():
+        await set_local_statement_timeout(session, 5)
+        savepoint = await session.begin_nested()
+        await set_local_statement_timeout(session, 0.7)
+        await savepoint.rollback()
+        await session.execute(text("SELECT pg_sleep(1.2)"))

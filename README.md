@@ -164,9 +164,15 @@ the connection itself: 5 seconds after the statement limit in the API pool, and 
 5 seconds without an answer to the check each pooled connection gets before use, in
 both pools (`src/core/database/bounded_connection.py`). `set_local_statement_timeout`
 moves the first bound too; a plain `SET LOCAL statement_timeout` above the default does
-not. With `DB_STATEMENT_TIMEOUT_SECONDS=0`, as in the worker's pool, a connection that
-dies in the middle of a statement waits with no limit. Opening one takes at most 10
-seconds.
+not. Opening a connection takes at most 10 seconds.
+
+A batch (one statement executed with a list of rows, `executemany`) is limited twice: the
+server counts each row's execution, the application the whole batch. A bulk write in the
+API pool that may take longer than 35 seconds calls `set_local_statement_timeout` with the
+time of the whole batch first, or its healthy connection is closed.
+
+With `DB_STATEMENT_TIMEOUT_SECONDS=0`, as in the worker's pool, a connection that dies in
+the middle of a statement waits with no limit.
 
 Migrations run with none of these, only with a 5-second limit on waiting for a lock
 (*A Migration That Hit a Lock Timeout* in `docs/readme/infra.md`).

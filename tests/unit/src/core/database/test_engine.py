@@ -108,3 +108,37 @@ def test_a_failed_handshake_is_an_unreachable_server() -> None:
 def test_a_refused_login_keeps_its_own_class() -> None:
     with pytest.raises(InvalidPasswordError):
         connect(InvalidPasswordError("password authentication failed"))
+
+
+def bounded(statement_timeout_ms: int) -> Any:
+    return connect_or_operational_error(
+        MagicMock(),
+        None,
+        [],
+        {"server_settings": {"statement_timeout": str(statement_timeout_ms)}},
+    )
+
+
+def test_the_client_gives_up_five_seconds_after_the_server() -> None:
+    """Closer, and a slow answer is cut as a lost connection; much later, and
+    nginx has answered for the application."""
+    assert bounded(30_000).statement_bound == 35
+
+
+def test_the_client_bound_is_never_lowered_inside_a_transaction() -> None:
+    connection = bounded(30_000)
+
+    connection.allow_statement_timeout(5)
+    lowered = connection.statement_bound
+    connection.allow_statement_timeout(120)
+    connection.allow_statement_timeout(60)
+
+    assert (lowered, connection.statement_bound) == (35, 125)
+
+
+def test_a_connection_without_a_server_limit_has_no_client_bound() -> None:
+    connection = bounded(0)
+
+    connection.allow_statement_timeout(5)
+
+    assert connection.statement_bound is None
