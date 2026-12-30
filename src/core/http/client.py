@@ -28,6 +28,7 @@ from src.core.http.options import (
     HttpLimits,
     HttpTimeout,
 )
+from src.core.http.public_address import NonPublicAddressError, open_public_socket
 from src.core.http.response import HttpResponse
 from src.core.http.retry import RETRYABLE_STATUSES, RetryPolicy, parse_retry_after
 from src.core.utils.datetime_utils import get_utc_now
@@ -56,12 +57,20 @@ async def close_http_clients() -> None:
             logger.exception("Closing HTTP client %s failed", client.name)
 
 
+def _is_refused_address(error: Exception) -> bool:
+    # aiohttp wraps the socket factory's error in a ClientConnectorError.
+    return isinstance(error.__cause__, NonPublicAddressError)
+
+
 def is_transient(error: Exception) -> bool:
-    """False for any TLS failure (a certificate, a handshake the peer cut) and
-    a malformed URL. A TLS error is a ClientConnectorError too, so this is not
+    """False for any TLS failure (a certificate, a handshake the peer cut), a
+    malformed URL and an address that is not public. A TLS error is a ClientConnectorError too, so this is not
     a question of the error's family; a reset mid-handshake is counted with
     them, since a retry within a call seldom outlives a broken TLS setup."""
-    return not isinstance(error, aiohttp.ClientSSLError | aiohttp.InvalidURL)
+    return not (
+        isinstance(error, aiohttp.ClientSSLError | aiohttp.InvalidURL)
+        or _is_refused_address(error)
+    )
 
 
 def _too_large(operation: str) -> HttpTransportError:
@@ -120,6 +129,9 @@ class HttpClient:
     default. The body is read before `request` returns, capped at
     `limits.max_response_bytes`. Logs name the operation and the host, never
     the path, which may hold a token.
+
+    `public_addresses_only` is for a URL a user supplied: a connection to a
+    private, link-local, metadata or otherwise non-public address is refused.
     """
 
     def __init__(
@@ -132,6 +144,7 @@ class HttpClient:
         timeout: HttpTimeout = DEFAULT_TIMEOUT,
         limits: HttpLimits = DEFAULT_LIMITS,
         retry: RetryPolicy | None = None,
+        public_addresses_only: bool = False,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
         rng: Callable[[], float] = random.random,
@@ -153,6 +166,7 @@ class HttpClient:
         self._timeout = timeout
         self._limits = limits
         self._retry = retry
+        self._socket_factory = open_public_socket if public_addresses_only else None
         self._sleep = sleep
         self._clock = clock
         self._rng = rng
@@ -184,11 +198,15 @@ class HttpClient:
             # The session serves every user of the process: a stored cookie would
             # send one user's provider session with the next user's request.
             cookie_jar=aiohttp.DummyCookieJar(),
+            # A proxy named by the environment would be the one to connect, past
+            # the address check.
+            trust_env=False,
             connector=aiohttp.TCPConnector(
                 limit=self._limits.connections,
                 limit_per_host=self._limits.connections_per_host,
                 keepalive_timeout=self._limits.keepalive_seconds,
                 ttl_dns_cache=self._limits.dns_cache_seconds,
+                socket_factory=self._socket_factory,
             ),
         )
         self._loop = loop
@@ -359,7 +377,7 @@ class HttpClient:
                 operation, reason, transient=error.status in RETRYABLE_STATUSES
             ) from None
         except (aiohttp.ClientError, TimeoutError) as error:
-            reason = type(error).__name__
+            reason = self._reason(error)
             self._log_ws_failure(operation, reason, started)
             raise HttpTransportError(
                 operation, reason, transient=is_transient(error)
@@ -371,6 +389,13 @@ class HttpClient:
             (self._clock() - started) * 1000,
         )
         return stream
+
+    def _reason(self, error: Exception) -> str:
+        # The host and not the address: a user who supplied the URL must not
+        # learn what an internal name resolves to.
+        if _is_refused_address(error):
+            return f"NonPublicAddress host={self._host}"
+        return type(error).__name__
 
     def _log_ws_failure(self, operation: str, reason: str, started: float) -> None:
         logger.debug(
@@ -431,17 +456,18 @@ class HttpClient:
             ) as response:
                 body = await self._read_body(response, operation)
         except (aiohttp.ClientError, TimeoutError) as error:
+            reason = self._reason(error)
             logger.debug(
                 "HTTP %s operation=%s host=%s failed=%s elapsed_ms=%d",
                 method,
                 operation,
                 self._host,
-                type(error).__name__,
+                reason,
                 (self._clock() - started) * 1000,
             )
             raise HttpTransportError(
                 operation,
-                type(error).__name__,
+                reason,
                 request_sent=progress.headers_sent,
                 transient=is_transient(error),
             ) from None
