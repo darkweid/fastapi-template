@@ -40,10 +40,6 @@ class UpdateNoteUseCase:
             if updated_note is None:
                 raise InstanceNotFoundException("Note not found.")
             await uow.flush()
-            # `onupdate` is a server-side expression, so the attribute is
-            # expired after the flush, and reading it after the commit would
-            # need a reload.
-            await uow.session.refresh(updated_note, ["updated_at"])
             if changes:
                 # A PATCH that resends the stored values changed nothing.
                 await uow.publish(

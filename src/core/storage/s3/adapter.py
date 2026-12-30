@@ -87,31 +87,40 @@ class S3Adapter(S3ClientProtocol):
         self._client: Any = None
         # A task nothing refers to may be collected before it finishes.
         self._aborts: set[asyncio.Task[None]] = set()
-        self._client_config = self._build_client_config(
+        self._client_config = Config(
             signature_version=signature_version,
-            addressing_style=addressing_style,
-            endpoint_url=endpoint_url,
-            connect_timeout_seconds=connect_timeout_seconds,
-            read_timeout_seconds=read_timeout_seconds,
-            retry_max_attempts=retry_max_attempts,
-            retry_mode=retry_mode,
+            # "auto" presigns for the global host, which regions opened after March
+            # 2019 refuse. botocore still puts a dotted bucket name into the path.
+            s3={
+                "addressing_style": addressing_style
+                or ("path" if endpoint_url else "virtual")
+            },
+            connect_timeout=connect_timeout_seconds,
+            read_timeout=read_timeout_seconds,
+            # `max_attempts` would count the retries only, without the first request.
+            retries={"total_max_attempts": retry_max_attempts, "mode": retry_mode},
+            # Not every S3-compatible storage accepts the checksum trailer botocore
+            # adds to each upload by default.
+            **(
+                {
+                    "request_checksum_calculation": "when_required",
+                    "response_checksum_validation": "when_required",
+                }
+                if endpoint_url
+                else {}
+            ),
         )
 
     async def __aenter__(self) -> Self:
-        client_kwargs: dict[str, Any] = {
-            "region_name": self._region,
-            "aws_access_key_id": self._access_key,
-            "aws_secret_access_key": self._secret_key,
-        }
-        if self._endpoint_url:
-            client_kwargs["endpoint_url"] = self._endpoint_url
-        if self._client_config:
-            client_kwargs["config"] = self._client_config
-        if self._ca_bundle:
-            client_kwargs["verify"] = self._ca_bundle
-        else:
-            client_kwargs["verify"] = self._verify_ssl
-        self._client_cm = self._session.client("s3", **client_kwargs)
+        self._client_cm = self._session.client(
+            "s3",
+            region_name=self._region,
+            aws_access_key_id=self._access_key,
+            aws_secret_access_key=self._secret_key,
+            endpoint_url=self._endpoint_url or None,
+            config=self._client_config,
+            verify=self._ca_bundle or self._verify_ssl,
+        )
         self._client = await self._client_cm.__aenter__()
         return self
 
@@ -132,54 +141,6 @@ class S3Adapter(S3ClientProtocol):
 
     def _get_bucket(self, bucket: str | None) -> str:
         return bucket or self._bucket
-
-    def _build_client_config(
-        self,
-        *,
-        signature_version: str,
-        addressing_style: str | None,
-        endpoint_url: str | None,
-        connect_timeout_seconds: int,
-        read_timeout_seconds: int,
-        retry_max_attempts: int,
-        retry_mode: str,
-    ) -> Config | None:
-        config_kwargs: dict[str, Any] = {}
-        config_kwargs["signature_version"] = signature_version
-        resolved_addressing_style = self._resolve_addressing_style(
-            addressing_style=addressing_style,
-            endpoint_url=endpoint_url,
-        )
-        if resolved_addressing_style:
-            config_kwargs["s3"] = {"addressing_style": resolved_addressing_style}
-        config_kwargs["connect_timeout"] = connect_timeout_seconds
-        config_kwargs["read_timeout"] = read_timeout_seconds
-        config_kwargs["retries"] = {
-            # `max_attempts` would count the retries only, without the first
-            # request.
-            "total_max_attempts": retry_max_attempts,
-            "mode": retry_mode,
-        }
-        if endpoint_url:
-            # Not every S3-compatible storage accepts the checksum trailer
-            # botocore adds to each upload by default.
-            config_kwargs["request_checksum_calculation"] = "when_required"
-            config_kwargs["response_checksum_validation"] = "when_required"
-        return Config(**config_kwargs)
-
-    def _resolve_addressing_style(
-        self,
-        *,
-        addressing_style: str | None,
-        endpoint_url: str | None,
-    ) -> str:
-        if addressing_style:
-            return addressing_style
-        if endpoint_url:
-            return "path"
-        # "auto" presigns for the global host, which regions opened after March
-        # 2019 refuse. botocore still puts a dotted bucket name into the path.
-        return "virtual"
 
     def _ensure_client(self) -> Any:
         if self._client is None:
@@ -224,26 +185,22 @@ class S3Adapter(S3ClientProtocol):
         text/html, which a browser would open on the bucket's domain.
         """
         client = self._ensure_client()
-        size = self._get_uploadfile_size(file)
-        if size is None:
-            data = await self._read_uploadfile_with_limit(file)
+        if file.size is None:
             await self.upload_bytes(
                 key=key,
-                data=data,
+                data=await self._read_uploadfile_with_limit(file),
                 bucket=bucket,
                 content_type=content_type,
             )
             return
-        if size > self._max_upload_size_bytes:
-            raise PayloadTooLargeException("Upload file size exceeds configured limit.")
+        self._check_upload_size(file.size, self._max_upload_size_bytes)
         await file.seek(0)
-        put_kwargs: dict[str, Any] = {
-            "Bucket": self._get_bucket(bucket),
-            "Key": key,
-            "Body": file.file,
-            "ContentType": content_type,
-        }
-        await client.put_object(**put_kwargs)
+        await client.put_object(
+            Bucket=self._get_bucket(bucket),
+            Key=key,
+            Body=file.file,
+            ContentType=content_type,
+        )
 
     async def upload_large_uploadfile(
         self,
@@ -265,26 +222,22 @@ class S3Adapter(S3ClientProtocol):
         """
         if part_size_bytes < MIN_MULTIPART_PART_SIZE_BYTES:
             raise InfrastructureException("Multipart part size must be at least 5 MB.")
-        size = self._get_uploadfile_size(file)
-        if size is not None:
-            self._check_upload_size(size, max_size_bytes)
-            # A declared size may lie, so an empty one is asked for a byte.
-            if size == 0 and not await self._has_body(file):
-                await self.upload_bytes(
-                    key=key,
-                    data=b"",
-                    bucket=bucket,
-                    content_type=content_type,
-                    cache_control=cache_control,
-                )
-                return
-            required_part_size = max(
-                MIN_MULTIPART_PART_SIZE_BYTES,
-                math.ceil(size / MAX_MULTIPART_PARTS),
+        size = file.size or 0
+        self._check_upload_size(size, max_size_bytes)
+        # A declared size may lie, so an empty or missing one is asked for a byte.
+        if size == 0 and not await self._has_body(file):
+            await self.upload_bytes(
+                key=key,
+                data=b"",
+                bucket=bucket,
+                content_type=content_type,
+                cache_control=cache_control,
             )
-            required_part_size = self._round_up_to_megabyte(required_part_size)
-            if part_size_bytes < required_part_size:
-                part_size_bytes = required_part_size
+            return
+        part_size_bytes = max(
+            part_size_bytes,
+            self._round_up_to_megabyte(math.ceil(size / MAX_MULTIPART_PARTS)),
+        )
         client = self._ensure_client()
         await file.seek(0)
         bucket_name = self._get_bucket(bucket)
@@ -304,28 +257,11 @@ class S3Adapter(S3ClientProtocol):
         parts: list[dict[str, Any]] = []
 
         try:
-            part_number = 1
-            first_chunk = await file.read(part_size_bytes)
-            if not first_chunk:
-                raise InfrastructureException("Empty stream for non-empty file.")
-            bytes_read = len(first_chunk)
-            self._check_upload_size(bytes_read, max_size_bytes)
-            upload_response = await client.upload_part(
-                Bucket=bucket_name,
-                Key=key,
-                PartNumber=part_number,
-                UploadId=upload_id,
-                Body=first_chunk,
-            )
-            parts.append(self._completed_part(upload_response, part_number))
-            part_number += 1
-
-            while True:
-                chunk = await file.read(part_size_bytes)
-                if not chunk:
-                    break
+            bytes_read = 0
+            while chunk := await file.read(part_size_bytes):
                 bytes_read += len(chunk)
                 self._check_upload_size(bytes_read, max_size_bytes)
+                part_number = len(parts) + 1
                 if part_number > MAX_MULTIPART_PARTS:
                     raise PayloadTooLargeException(
                         "Multipart upload exceeds the maximum number of parts."
@@ -338,7 +274,8 @@ class S3Adapter(S3ClientProtocol):
                     Body=chunk,
                 )
                 parts.append(self._completed_part(upload_response, part_number))
-                part_number += 1
+            if not parts:
+                raise InfrastructureException("Empty stream for non-empty file.")
 
             await client.complete_multipart_upload(
                 Bucket=bucket_name,
@@ -410,62 +347,16 @@ class S3Adapter(S3ClientProtocol):
                     raise PayloadTooLargeException(OBJECT_TOO_LARGE)
         return bytes(data)
 
-    def _get_uploadfile_size(self, file: UploadFile) -> int | None:
-        size = getattr(file, "size", None)
-        if isinstance(size, int):
-            return size
-        headers = getattr(file, "headers", None)
-        if headers:
-            header_size = headers.get("content-length")
-            if header_size:
-                try:
-                    return int(header_size)
-                except (TypeError, ValueError):
-                    logger.debug(
-                        "[S3Adapter] Invalid content-length header '%s' for upload.",
-                        header_size,
-                    )
-        file_obj = file.file
-        try:
-            current_pos = file_obj.tell()
-        except (AttributeError, OSError, RuntimeError, ValueError):
-            current_pos = None
-        try:
-            file_obj.seek(0, 2)
-            size = file_obj.tell()
-        except (AttributeError, OSError, RuntimeError, ValueError):
-            return None
-        finally:
-            if current_pos is not None:
-                try:
-                    file_obj.seek(current_pos)
-                except (AttributeError, OSError, RuntimeError, ValueError):
-                    logger.debug(
-                        "[S3Adapter] Failed to restore upload file position after size check."
-                    )
-        return size
-
     def _round_up_to_megabyte(self, size_bytes: int) -> int:
         megabyte = 1024 * 1024
         return math.ceil(size_bytes / megabyte) * megabyte
 
     async def _read_uploadfile_with_limit(self, file: UploadFile) -> bytes:
-        try:
-            await file.seek(0)
-        except (AttributeError, OSError, RuntimeError, ValueError):
-            logger.debug("[S3Adapter] Failed to rewind UploadFile before reading.")
-        max_size = self._max_upload_size_bytes
-        chunk_size = min(1024 * 1024, max_size)
+        await file.seek(0)
         buffer = bytearray()
-        while True:
-            chunk = await file.read(chunk_size)
-            if not chunk:
-                break
+        while chunk := await file.read(DOWNLOAD_CHUNK_BYTES):
             buffer.extend(chunk)
-            if len(buffer) > max_size:
-                raise PayloadTooLargeException(
-                    "Upload file size exceeds configured limit."
-                )
+            self._check_upload_size(len(buffer), self._max_upload_size_bytes)
         return bytes(buffer)
 
     async def delete_object(self, key: str, *, bucket: str | None = None) -> None:
@@ -480,27 +371,22 @@ class S3Adapter(S3ClientProtocol):
         max_keys: int | None = None,
     ) -> list[str]:
         client = self._ensure_client()
+        if max_keys is not None and max_keys <= 0:
+            return []
         kwargs: dict[str, Any] = {"Bucket": self._get_bucket(bucket)}
         if prefix:
             kwargs["Prefix"] = prefix
-        if max_keys is not None and max_keys <= 0:
-            return []
-
-        pagination_config: dict[str, int] = {}
         if max_keys is not None:
-            pagination_config["MaxItems"] = max_keys
-            pagination_config["PageSize"] = min(max_keys, 1000)
-
+            kwargs["PaginationConfig"] = {
+                "MaxItems": max_keys,
+                "PageSize": min(max_keys, MAX_LIST_PAGE_SIZE),
+            }
         paginator = client.get_paginator("list_objects_v2")
-        paginate_kwargs = dict(kwargs)
-        if pagination_config:
-            paginate_kwargs["PaginationConfig"] = pagination_config
-
-        keys: list[str] = []
-        async for page in paginator.paginate(**paginate_kwargs):
-            contents = page.get("Contents") or []
-            keys.extend(item["Key"] for item in contents if "Key" in item)
-        return keys
+        return [
+            item["Key"]
+            async for page in paginator.paginate(**kwargs)
+            for item in page.get("Contents") or []
+        ]
 
     async def generate_presigned_get_url(
         self,

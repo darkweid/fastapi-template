@@ -13,8 +13,8 @@ from src.core.email_service.tasks import (
     send_email_with_s3_attachments_task,
 )
 from src.core.errors.describe import describe_error
-from src.core.errors.exceptions import InfrastructureException
 from src.core.outbox.dispatcher import TaskDispatcher
+from src.core.storage.s3.dependencies import ensure_s3_enabled
 from src.core.utils.security import mask_email
 from src.main.config import config
 
@@ -42,7 +42,7 @@ class EmailService:
         try:
             await self._mailer.send_template(
                 subject,
-                [str(e) for e in normalized],
+                normalized,
                 template_name,
                 template_body,
                 subtype,
@@ -50,7 +50,7 @@ class EmailService:
             logger.debug(
                 "Email '%s' sent to %s",
                 template_name,
-                [mask_email(str(e)) for e in normalized],
+                [mask_email(e) for e in normalized],
             )
         except Exception as e:
             logger.error("Failed to send template email: %s", describe_error(e))
@@ -74,13 +74,13 @@ class EmailService:
             await self._require_dispatcher().enqueue(
                 send_email_task,
                 subject,
-                [str(e) for e in normalized],
+                normalized,
                 template_name,
                 template_data,
                 subtype.value,
             )
             logger.debug(
-                "Email task queued for %s", [mask_email(str(e)) for e in normalized]
+                "Email task queued for %s", [mask_email(e) for e in normalized]
             )
         except Exception as e:
             logger.error("Failed to queue template email task: %s", describe_error(e))
@@ -95,17 +95,14 @@ class EmailService:
         *,
         cleanup: bool = False,
     ) -> None:
-        if not config.s3.S3_ENABLED:
-            raise InfrastructureException(
-                "S3 is disabled: set S3_ENABLED=true and provide S3 credentials"
-            )
+        ensure_s3_enabled(config.s3)
 
         validated_recipients = self._normalize_and_validate_recipients(recipients)
 
         await self._require_dispatcher().enqueue(
             send_email_with_s3_attachments_task,
             subject,
-            [str(e) for e in validated_recipients],
+            validated_recipients,
             attachment_keys,
             subtype.value,
             cleanup=cleanup,
@@ -113,7 +110,7 @@ class EmailService:
 
         logger.debug(
             "S3 attachment email task queued for %s",
-            [mask_email(str(e)) for e in validated_recipients],
+            [mask_email(e) for e in validated_recipients],
         )
 
     async def send_email_with_attachments(
@@ -131,14 +128,14 @@ class EmailService:
 
             await self._mailer.send_with_attachments(
                 subject,
-                [str(e) for e in validated_recipients],
+                validated_recipients,
                 body_text,
                 file_paths,
                 subtype,
             )
             logger.debug(
                 "Email with attachments sent to %s",
-                [mask_email(str(e)) for e in validated_recipients],
+                [mask_email(e) for e in validated_recipients],
             )
 
         except Exception as e:
@@ -160,7 +157,7 @@ class EmailService:
 
     def _normalize_and_validate_recipients(
         self, recipients: str | list[str]
-    ) -> list[EmailStr]:
+    ) -> list[str]:
         """Invalid addresses are skipped with a warning; raises if none are valid."""
         if isinstance(recipients, str):
             recipients = [recipients]

@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import ClassVar
 import uuid
 from uuid import UUID as PY_UUID
 
@@ -10,6 +11,10 @@ import uuid6
 
 class TimestampMixin:
     """Filled by SQLAlchemy with the database's `now()`, not by a trigger."""
+
+    # An UPDATE returns the new `updated_at`; without this the attribute expires at
+    # the flush and the next read needs a query, which async code cannot run there.
+    __mapper_args__: ClassVar[dict[str, bool]] = {"eager_defaults": True}
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=func.now()

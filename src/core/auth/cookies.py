@@ -55,20 +55,7 @@ class TokenCookieResponder:
             )
 
         csrf_token = build_csrf_token(refresh_token, self._config.CSRF_SECRET_KEY)
-        self._set_cookie(
-            response,
-            self._realm.refresh_cookie,
-            refresh_token,
-            path=self._realm.refresh_cookie_path,
-            httponly=True,
-        )
-        self._set_cookie(
-            response,
-            self._realm.csrf_cookie,
-            csrf_token,
-            path=CSRF_COOKIE_PATH,
-            httponly=False,
-        )
+        self._set_cookies(response, refresh_token, csrf_token, max_age=self._max_age)
         # bandit reads a literal next to a "refresh_token" key as a credential;
         # here the field is cleared.
         return tokens.model_copy(
@@ -80,22 +67,7 @@ class TokenCookieResponder:
         if transport is TokenTransport.BODY:
             return
 
-        self._set_cookie(
-            response,
-            self._realm.refresh_cookie,
-            "",
-            path=self._realm.refresh_cookie_path,
-            httponly=True,
-            max_age=0,
-        )
-        self._set_cookie(
-            response,
-            self._realm.csrf_cookie,
-            "",
-            path=CSRF_COOKIE_PATH,
-            httponly=False,
-            max_age=0,
-        )
+        self._set_cookies(response, "", "", max_age=0)
 
     def verify_csrf(self, refresh_token: str, provided: str | None) -> None:
         """Both failures return one message, so an attacker does not learn which half
@@ -110,23 +82,21 @@ class TokenCookieResponder:
 
         raise CsrfFailedError(CSRF_FAILURE_MESSAGE)
 
-    def _set_cookie(
-        self,
-        response: Response,
-        key: str,
-        value: str,
-        *,
-        path: str,
-        httponly: bool,
-        max_age: int | None = None,
+    def _set_cookies(
+        self, response: Response, refresh_token: str, csrf_token: str, *, max_age: int
     ) -> None:
-        response.set_cookie(
-            key=key,
-            value=value,
-            max_age=self._max_age if max_age is None else max_age,
-            path=path,
-            domain=self._config.COOKIE_DOMAIN,
-            secure=self._config.COOKIE_SECURE,
-            httponly=httponly,
-            samesite=self._config.COOKIE_SAMESITE,
-        )
+        realm = self._realm
+        for key, value, path, httponly in (
+            (realm.refresh_cookie, refresh_token, realm.refresh_cookie_path, True),
+            (realm.csrf_cookie, csrf_token, CSRF_COOKIE_PATH, False),
+        ):
+            response.set_cookie(
+                key=key,
+                value=value,
+                max_age=max_age,
+                path=path,
+                domain=self._config.COOKIE_DOMAIN,
+                secure=self._config.COOKIE_SECURE,
+                httponly=httponly,
+                samesite=self._config.COOKIE_SAMESITE,
+            )

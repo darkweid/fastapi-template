@@ -11,12 +11,11 @@ from src.core.email_service.interfaces import AbstractMailer
 from src.core.email_service.smtp_mailer import SmtpMailer
 from src.core.errors.describe import describe_error, reportable
 from src.core.errors.exceptions import (
-    InfrastructureException,
     InstanceNotFoundException,
     PayloadTooLargeException,
 )
 from src.core.errors.scrubbed import NotRetryableError
-from src.core.storage.s3.dependencies import build_s3_adapter
+from src.core.storage.s3.dependencies import build_s3_adapter, ensure_s3_enabled
 from src.core.utils.security import mask_email
 from src.main.config import config
 from taskiq_worker.broker import broker
@@ -109,10 +108,7 @@ async def send_email_with_s3_attachments_task(
     cleanup: bool = False,
 ) -> None:
     # The outbox row can outlive a config flip.
-    if not config.s3.S3_ENABLED:
-        raise InfrastructureException(
-            "S3 is disabled: set S3_ENABLED=true and provide S3 credentials"
-        )
+    ensure_s3_enabled(config.s3)
 
     mailer = get_mailer()
     try:

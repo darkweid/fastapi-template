@@ -8,6 +8,13 @@ from src.core.storage.s3.interface import S3ClientProtocol
 from src.main.config import Config, S3Config, get_settings
 
 
+def ensure_s3_enabled(s3_config: S3Config) -> None:
+    if not s3_config.S3_ENABLED:
+        raise InfrastructureException(
+            "S3 is disabled: set S3_ENABLED=true and provide S3 credentials"
+        )
+
+
 def build_s3_adapter(s3_config: S3Config) -> S3Adapter:
     """The caller owns entering and exiting the adapter."""
     # S3Config guarantees these when S3_ENABLED; this narrows the Optional types
@@ -43,8 +50,5 @@ async def get_s3_adapter(
     request: Request,
     settings: Annotated[Config, Depends(get_settings)],
 ) -> S3ClientProtocol:
-    if not settings.s3.S3_ENABLED:
-        raise InfrastructureException(
-            "S3 is disabled: set S3_ENABLED=true and provide S3 credentials"
-        )
+    ensure_s3_enabled(settings.s3)
     return cast(S3ClientProtocol, request.app.state.s3_adapter)

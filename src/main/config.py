@@ -2,15 +2,17 @@ from functools import lru_cache
 import json
 import os
 import re
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 from urllib.parse import quote, urlparse, urlsplit
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     SecretStr,
     StringConstraints,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -45,6 +47,13 @@ def _is_origin(value: str) -> bool:
     return port <= 65535 and port != _DEFAULT_PORTS.get(match["scheme"])
 
 
+def _none_if_blank(value: Any) -> Any:
+    return None if isinstance(value, str) and not value.strip() else value
+
+
+BlankAsNone = Annotated[str | None, BeforeValidator(_none_if_blank)]
+
+
 class Section(BaseSettings):
     """Every section extends this one.
 
@@ -63,11 +72,11 @@ class S3Config(Section):
     S3_REGION_NAME: str | None = None
     # The longest lifetime S3 signs is 7 days.
     S3_PRE_SIGNED_URL_SECONDS: int = Field(300, gt=0, le=604800)
-    S3_ENDPOINT_URL: str | None = None
-    S3_ADDRESSING_STYLE: str | None = None
+    S3_ENDPOINT_URL: BlankAsNone = None
+    S3_ADDRESSING_STYLE: BlankAsNone = None
     S3_SIGNATURE_VERSION: str = "s3v4"
     S3_VERIFY_SSL: bool = True
-    S3_CA_BUNDLE: str | None = None
+    S3_CA_BUNDLE: BlankAsNone = None
     S3_TREAT_ACCESS_DENIED_AS_MISSING: bool = False
     S3_CONNECT_TIMEOUT_SECONDS: int = Field(5, gt=0)
     S3_READ_TIMEOUT_SECONDS: int = Field(120, gt=0)
@@ -75,36 +84,11 @@ class S3Config(Section):
     S3_RETRY_MODE: str = "standard"
     S3_MAX_UPLOAD_SIZE_BYTES: int = Field(20 * 1024 * 1024, gt=0)
 
-    @field_validator(
-        "S3_ENDPOINT_URL",
-        "S3_ADDRESSING_STYLE",
-        "S3_CA_BUNDLE",
-        mode="before",
-    )
-    @classmethod
-    def normalize_optional_fields(cls, value: Any) -> str | None:
-        if value is None:
-            return None
-        if isinstance(value, str) and value.strip() == "":
-            return None
-        return str(value)
-
     @field_validator("S3_SIGNATURE_VERSION", "S3_RETRY_MODE", mode="before")
     @classmethod
-    def normalize_string_fields(cls, value: Any) -> str:
-        if value is None:
-            return ""
-        return str(value).strip()
-
-    @field_validator("S3_SIGNATURE_VERSION")
-    @classmethod
-    def default_signature_version(cls, value: str) -> str:
-        return value or "s3v4"
-
-    @field_validator("S3_RETRY_MODE")
-    @classmethod
-    def default_retry_mode(cls, value: str) -> str:
-        return value or "standard"
+    def replace_blank_with_default(cls, value: Any, info: ValidationInfo) -> Any:
+        name = cast(str, info.field_name)
+        return str(value).strip() or cls.model_fields[name].default
 
     @model_validator(mode="after")
     def require_credentials_when_enabled(self) -> S3Config:
@@ -234,17 +218,8 @@ class HttpConfig(Section):
 class CookieConfig(Section):
     COOKIE_SECURE: bool = True
     COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
-    COOKIE_DOMAIN: str | None = None
+    COOKIE_DOMAIN: BlankAsNone = None
     CSRF_SECRET_KEY: str = Field(min_length=SECRET_MIN_LENGTH)
-
-    @field_validator("COOKIE_DOMAIN", mode="before")
-    @classmethod
-    def normalize_optional_domain(cls, value: Any) -> str | None:
-        if value is None:
-            return None
-        if isinstance(value, str) and value.strip() == "":
-            return None
-        return str(value)
 
     @model_validator(mode="after")
     def reject_samesite_none_without_secure(self) -> CookieConfig:

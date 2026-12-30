@@ -71,51 +71,6 @@ class FakePaginator:
             yield page
 
 
-class NonSeekableFile:
-    def __init__(self, data: bytes) -> None:
-        self._data = data
-        self._pos = 0
-
-    def read(self, size: int = -1) -> bytes:
-        if self._pos >= len(self._data):
-            return b""
-        if size is None or size < 0:
-            size = len(self._data) - self._pos
-        end = min(self._pos + size, len(self._data))
-        chunk = self._data[self._pos : end]
-        self._pos = end
-        return chunk
-
-
-class SeekableNoTellFile:
-    def __init__(self, data: bytes) -> None:
-        self._data = data
-        self._pos = 0
-
-    def read(self, size: int = -1) -> bytes:
-        if self._pos >= len(self._data):
-            return b""
-        if size is None or size < 0:
-            size = len(self._data) - self._pos
-        end = min(self._pos + size, len(self._data))
-        chunk = self._data[self._pos : end]
-        self._pos = end
-        return chunk
-
-    def seek(self, offset: int, whence: int = 0) -> None:
-        if whence == 0:
-            self._pos = max(0, min(offset, len(self._data)))
-        elif whence == 1:
-            self._pos = max(0, min(self._pos + offset, len(self._data)))
-        elif whence == 2:
-            self._pos = max(0, min(len(self._data) + offset, len(self._data)))
-        else:
-            raise ValueError("Invalid whence value.")
-
-    def tell(self) -> int:
-        raise OSError("tell is not supported")
-
-
 @pytest.fixture()
 def s3_mocks(
     monkeypatch: pytest.MonkeyPatch,
@@ -437,6 +392,7 @@ async def test_upload_uploadfile(
     upload = UploadFile(
         filename="file.txt",
         file=io.BytesIO(b"hello"),
+        size=5,
         headers={"content-type": "text/plain"},
     )
 
@@ -502,7 +458,7 @@ async def test_upload_uploadfile_rejects_large_file_without_size(
     )
     upload = UploadFile(
         filename="file.txt",
-        file=NonSeekableFile(b"0123456789"),
+        file=io.BytesIO(b"0123456789"),
         headers={"content-type": "text/plain"},
     )
 
@@ -633,7 +589,7 @@ async def test_upload_large_uploadfile_rejects_too_many_parts(
     )
     upload = UploadFile(
         filename="file.txt",
-        file=SeekableNoTellFile(b"0123456789ABCDEF"),
+        file=io.BytesIO(b"0123456789ABCDEF"),
         headers={"content-type": "text/plain"},
     )
 
