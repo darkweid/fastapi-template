@@ -120,21 +120,17 @@ if expire_running; then
   echo "[verify] WARN: an expire is running in the sidecar: the objects it removes read as damage in this drill"
 fi
 
-# Before the container, with the throwaway volume not yet made. No log file: this
-# container has no log directory, and pgBackRest's warning about that would land in the
-# JSON. Errors arrive on stdout too.
-if ! info="$(docker run --rm -u postgres \
-  ${VERIFY_NETWORK:+--network "$VERIFY_NETWORK"} \
-  --env-file "$BACKUP_ENV_FILE" \
-  --entrypoint pgbackrest \
-  "$POSTGRES_IMAGE" --stanza=main --log-level-file=off --output=json info)"; then
+# No log file: this container has no log directory, and pgBackRest's warning about that
+# would land in the JSON.
+PGBACKREST=(docker run --rm -u postgres ${VERIFY_NETWORK:+--network "$VERIFY_NETWORK"}
+  --env-file "$BACKUP_ENV_FILE" --entrypoint pgbackrest "$POSTGRES_IMAGE" --log-level-file=off)
+# Before the container, with the throwaway volume not yet made. Errors arrive on stdout too.
+if ! info="$("${PGBACKREST[@]}" --stanza=main --output=json info)"; then
   echo "[verify] FAIL: cannot read the repository: $info" >&2
   exit 1
 fi
 major="$(docker run --rm --entrypoint printenv "$POSTGRES_IMAGE" PG_MAJOR)"
-warning="$(python3 scripts/ops/backup_info.py check-restore "$TARGET" "$BACKUP" "$TIMELINE" "$major" \
-  docker run --rm -u postgres ${VERIFY_NETWORK:+--network "$VERIFY_NETWORK"} \
-  --env-file "$BACKUP_ENV_FILE" --entrypoint pgbackrest "$POSTGRES_IMAGE" --log-level-file=off <<< "$info")"
+warning="$(python3 scripts/ops/backup_info.py check-restore "$TARGET" "$BACKUP" "$TIMELINE" "$major" "${PGBACKREST[@]}" <<< "$info")"
 
 RUN_ID="backup-verify-$(date -u +%Y%m%d%H%M%S)-$$"
 VOLUME="$RUN_ID"

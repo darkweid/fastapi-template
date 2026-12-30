@@ -11,9 +11,10 @@
 # Before the rows, backups switched off and on again, which the hourly check has to
 # notice, and an S3 outage: the server must not restart, a long session must
 # survive, and archiving must recover when the bucket returns. After the restore,
-# what must fail: a target and a backup past a fork, a hole in the WAL, an open gap, a damaged page, a
-# hidden manifest, a damaged object and a lost timeline history; and an expire under Object Lock, which leaves delete
-# markers over locked versions and a repository the drill still restores.
+# what must fail: a target and a backup past a fork, a hole in the WAL, an open gap,
+# a damaged page, a hidden manifest, a damaged object and a lost timeline history;
+# and an expire under Object Lock, which leaves delete markers over locked versions
+# and a repository the drill still restores.
 # Needs Docker and openssl, no secret and no network beyond the image registries.
 #
 # BACKUP_SMOKE_SUFFIX names the compose project and the image tag (CI passes the
@@ -63,6 +64,12 @@ psql_smoke() {
 
 pgbackrest_smoke() {
   "${COMPOSE[@]}" exec -T -u postgres postgres pgbackrest --stanza=main "$@"
+}
+
+# The label of a backup in the list: 0 the oldest, -1 the newest.
+backup_label() {
+  pgbackrest_smoke --output=json info \
+    | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["backup"][int(sys.argv[1])]["label"])' "$1"
 }
 
 # MinIO reads public.crt/private.key from its certs directory and wants CAs/
@@ -310,7 +317,7 @@ RESTORE_BACKUP="$named_backup" restore || fail "the restore from the backup the 
   || fail "the restore from the backup the refusal names holds the wrong rows"
 
 echo "[smoke] expire under Object Lock: delete markers over locked versions, a drill after"
-oldest_backup="$(pgbackrest_smoke --output=json info | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["backup"][0]["label"])')"
+oldest_backup="$(backup_label 0)"
 # Time-based retention counts whole days and the smoke cannot wait one; the count type
 # drives the same removal against the same locked bucket.
 retain_one=(-e PGBACKREST_REPO1_RETENTION_FULL_TYPE=count -e PGBACKREST_REPO1_RETENTION_FULL=1)
@@ -404,7 +411,7 @@ RESTORE_TIMELINE="$(awk 'END {print $1}' <<< "$hole_history")" restore \
 echo "[smoke] a damaged page fails the backup, the drill and the restore; the clean backup before it brings the page back"
 psql_smoke "CREATE TABLE smoke_damaged AS SELECT repeat('x', 200) AS body FROM generate_series(1, 5000)"
 "${COMPOSE[@]}" run --rm --no-deps -T backup run-backup full
-clean_backup="$(pgbackrest_smoke --output=json info | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["backup"][-1]["label"])')"
+clean_backup="$(backup_label -1)"
 damaged_file="$(psql_smoke "SELECT pg_relation_filepath('smoke_damaged')")"
 "${COMPOSE[@]}" stop postgres
 # shellcheck disable=SC2016  # expanded by the shell inside the container
@@ -428,7 +435,7 @@ RESTORE_BACKUP="$clean_backup" restore || fail "the restore from the clean backu
 
 echo "[smoke] a hidden manifest fails the drill"
 "${COMPOSE[@]}" run --rm --no-deps -T backup run-backup full
-newest_backup="$(pgbackrest_smoke --output=json info | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["backup"][-1]["label"])')"
+newest_backup="$(backup_label -1)"
 "${COMPOSE[@]}" run --rm --no-deps -T backup run-backup full
 "${COMPOSE[@]}" run --rm --no-deps -T mc --insecure rm \
   "smoke/backups/pgbackrest/backup/main/$newest_backup/backup.manifest" \
