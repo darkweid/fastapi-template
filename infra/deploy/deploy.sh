@@ -18,6 +18,19 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$REPO_ROOT"
 
+# One deploy at a time, locked on the checkout directory itself. CD takes the same
+# lock before it moves the checkout (.github/workflows/_deploy.yml) and passes the
+# descriptor on: locking an inherited descriptor again succeeds, a new one would
+# wait for its own parent.
+if [ -z "${DEPLOY_LOCK_FD:-}" ]; then
+  exec 9<"$REPO_ROOT"
+  DEPLOY_LOCK_FD=9
+fi
+if ! flock -n "$DEPLOY_LOCK_FD"; then
+  echo "[deploy] another deploy is running on this box; run this one again once it is done"
+  exit 1
+fi
+
 BUILD="${BUILD:-1}"
 APP_IMAGE_WAS_GIVEN="${APP_IMAGE:+yes}"
 LOCAL_IMAGE=template-app-image

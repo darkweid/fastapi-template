@@ -3,10 +3,14 @@ Runs the real infra/deploy/deploy.sh against tests/helpers/fake_docker.py, which
 the containers, tags and routing and reports a request nobody could have answered.
 """
 
+import fcntl
+import os
 from pathlib import Path
 import re
+import subprocess
 
 import pytest
+import yaml
 
 from tests.helpers.deploy_box import PROJECT_ROOT, REGISTRY, DeployBox
 
@@ -395,3 +399,114 @@ def test_backups_are_checked_before_the_migrations(box: DeployBox) -> None:
     box.set_env("BACKUP_ENABLED", "false")
     assert box.deploy("v2").returncode == 0
     assert box.ids("backup") == []
+
+
+# The lock
+
+
+def _cd_script() -> str:
+    """The step of _deploy.yml that runs over SSH, as GitHub hands it to the runner."""
+    workflow = yaml.safe_load(
+        (PROJECT_ROOT / ".github/workflows/_deploy.yml").read_text(encoding="utf-8")
+    )
+    [script] = [
+        step["run"]
+        for step in workflow["jobs"]["deploy"]["steps"]
+        if step.get("name") == "Deploy over SSH"
+    ]
+    return re.sub(r"\$\{\{.*?\}\}", "x", script)
+
+
+@pytest.fixture
+def cd(running: DeployBox) -> tuple[list[str], dict[str, str]]:
+    """CD deploying v2, with `ssh` running the script here."""
+    running.set(registry={f"{REGISTRY}:sha-v2": "v2"})
+    running.stub("ssh", "exec bash -s")
+    running.stub("git", f'echo "$@" >> "{running.root}/../git.calls"')
+    env = {
+        "HOME": str(running.root.parent),
+        "APP_DIR": str(running.root),
+        "IMAGE": REGISTRY,
+        "TAG": "sha-v2",
+        "GITHUB_ACTOR": "someone",
+        "ENVIRONMENT": "production",
+    }
+    return ["bash", "-e", "-c", _cd_script()], env
+
+
+MANUAL_DEPLOY = ["bash", "infra/deploy/deploy.sh"]
+REFUSAL = "another deploy is running"
+
+
+def test_cd_does_not_wait_for_its_own_lock(
+    running: DeployBox, cd: tuple[list[str], dict[str, str]]
+) -> None:
+    argv, env = cd
+
+    result = running.run(argv, **env)
+
+    assert result.returncode == 0, result.stdout
+    assert running.versions() == _all_on("v2")
+
+
+def test_a_manual_deploy_is_refused_while_cd_runs(
+    running: DeployBox, cd: tuple[list[str], dict[str, str]]
+) -> None:
+    argv, env = cd
+    running.plan("start", "alembic upgrade head", argv=MANUAL_DEPLOY)
+
+    result = running.run(argv, **env)
+
+    assert result.returncode == 0, result.stdout
+    [[status, output]] = running.state["started"]
+    assert status == 1
+    assert REFUSAL in output
+
+
+def test_a_second_manual_deploy_is_refused(running: DeployBox) -> None:
+    running.plan("start", "alembic upgrade head", argv=MANUAL_DEPLOY)
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 0, result.stdout
+    [[status, output]] = running.state["started"]
+    assert status == 1
+    assert REFUSAL in output
+
+
+def test_a_deploy_does_not_trust_a_lock_nobody_holds(running: DeployBox) -> None:
+    """DEPLOY_LOCK_FD left in someone's shell must not switch the lock off."""
+    result = running.run(MANUAL_DEPLOY, DEPLOY_LOCK_FD="9")
+
+    assert result.returncode == 1
+    assert running.state["calls"] == []
+
+
+def test_cd_waits_for_a_manual_deploy_before_it_moves_the_checkout(
+    running: DeployBox, cd: tuple[list[str], dict[str, str]]
+) -> None:
+    """Moved under a running deploy, the checkout would give it files of another
+    version."""
+    argv, env = cd
+    git_calls = running.root.parent / "git.calls"
+    lock = os.open(running.root, os.O_RDONLY)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    process = subprocess.Popen(
+        argv,
+        cwd=running.root.parent,
+        env=running.env(**env),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    assert process.stdout is not None
+    first_line = process.stdout.readline()
+    moved_early = git_calls.exists()
+    os.close(lock)
+    process.communicate(timeout=120)
+
+    assert "waiting" in first_line
+    assert not moved_early
+    assert process.returncode == 0
+    assert "checkout" in git_calls.read_text()
+    assert running.versions() == _all_on("v2")

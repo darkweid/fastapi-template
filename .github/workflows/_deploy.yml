@@ -266,13 +266,20 @@ jobs:
             "${{ secrets.SSH_USER }}@${{ secrets.SERVER_IP }}" bash -s <<EOF
           set -euo pipefail
           cd "$APP_DIR"
+          # The lock of infra/deploy/deploy.sh, taken before the checkout moves: a
+          # deploy started by hand must not find files of another version under it.
+          exec 9<.
+          if ! flock -n 9; then
+            echo "[deploy] another deploy is running on this box; waiting up to 15 minutes"
+            flock -w 900 9 || { echo "[deploy] it still runs; nothing was deployed"; exit 1; }
+          fi
           git fetch --quiet origin
           git checkout --quiet ${{ steps.ref.outputs.sha }}
           echo "${{ github.token }}" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           # The token would otherwise sit base64-encoded in ~/.docker/config.json
           # on the box until the next deploy overwrites it.
           trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
-          BUILD=0 APP_IMAGE="${IMAGE}:${TAG}" bash infra/deploy/deploy.sh
+          DEPLOY_LOCK_FD=9 BUILD=0 APP_IMAGE="${IMAGE}:${TAG}" bash infra/deploy/deploy.sh
           EOF
 
       - name: Telegram notification
