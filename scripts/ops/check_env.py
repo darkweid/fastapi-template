@@ -88,6 +88,9 @@ BACKUP_FILE_REQUIRED_KEYS = (
     "PGBACKREST_REPO1_S3_KEY",
     "PGBACKREST_REPO1_S3_KEY_SECRET",
     "PGBACKREST_REPO1_CIPHER_PASS",
+    "BACKUP_HEARTBEAT_URL",
+    "BACKUP_ARCHIVE_HEARTBEAT_URL",
+    "BACKUP_EXPIRE_HEARTBEAT_URL",
 )
 # compose env_file, `docker run --env-file` and parse_value disagree on quotes,
 # "$" interpolation and "#" comments, so a value carrying one of them would

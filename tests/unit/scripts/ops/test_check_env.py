@@ -697,9 +697,13 @@ def test_a_backup_secret_equal_to_an_edited_example_is_refused(key: str) -> None
         "PGBACKREST_REPO1_S3_BUCKET",
         "PGBACKREST_REPO1_S3_ENDPOINT",
         "PGBACKREST_REPO1_S3_REGION",
+        "BACKUP_HEARTBEAT_URL",
+        "BACKUP_ARCHIVE_HEARTBEAT_URL",
+        "BACKUP_EXPIRE_HEARTBEAT_URL",
     ],
 )
-def test_backup_on_requires_bucket_endpoint_and_region(key: str) -> None:
+def test_backup_on_requires_a_repository_and_someone_to_tell(key: str) -> None:
+    """Without a heartbeat a backup that stopped is found out on the day of the loss."""
     actual = {**_deployable_backup_env(), key: ""}
 
     assert collect_backup_problems(BACKUP_EXAMPLE, actual) == [
@@ -815,17 +819,6 @@ def test_backup_off_allows_an_empty_queue_limit() -> None:
     }
 
     assert collect_problems(example, actual) == []
-
-
-def test_backup_on_accepts_empty_heartbeat_urls() -> None:
-    actual = {
-        **_deployable_backup_env(),
-        "BACKUP_HEARTBEAT_URL": "",
-        "BACKUP_ARCHIVE_HEARTBEAT_URL": "",
-        "BACKUP_EXPIRE_HEARTBEAT_URL": "",
-    }
-
-    assert collect_backup_problems(BACKUP_EXAMPLE, actual) == []
 
 
 def test_backup_secrets_never_appear_in_the_shared_example() -> None:

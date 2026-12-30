@@ -380,9 +380,7 @@ def test_backups_are_checked_before_the_migrations(box: DeployBox) -> None:
     box.set_env("BACKUP_ENABLED", "on")
     backup_env = (box.root / ".env.backup.example").read_text()
     # One value every required key accepts, the passphrase included.
-    backup_env = re.sub(
-        r"^(PGBACKREST_\w+)=.*$", rf"\1={'a1' * 32}", backup_env, flags=re.M
-    )
+    backup_env = re.sub(r"^(\w+)=.*$", rf"\1={'a1' * 32}", backup_env, flags=re.M)
     (box.root / ".env.backup").write_text(backup_env)
 
     result = box.deploy("v1")
