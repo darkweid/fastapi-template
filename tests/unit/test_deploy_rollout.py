@@ -87,8 +87,7 @@ def test_an_app_that_never_turns_healthy_serves_nothing(running: DeployBox) -> N
 def test_a_broken_worker_takes_the_whole_stack_back(
     running: DeployBox, build: bool
 ) -> None:
-    """A build on the box moves the tag, and Docker 29 drops an image with no tag
-    left: the previous version has to hold a tag of its own."""
+    """A build on the box moves the tag, and Docker drops an image that lost its last one."""
     running.deploy("v2", build=build)
     running.health("v3", "worker", "unhealthy")
 
@@ -102,8 +101,8 @@ def test_a_broken_worker_takes_the_whole_stack_back(
 def test_a_rebuild_that_changes_nothing_is_the_same_version(
     running: DeployBox,
 ) -> None:
-    """compose keeps the worker and the scheduler then. Under a new image id they
-    looked outdated, and the next failed roll recreated a good stack."""
+    """compose keeps the worker and the scheduler then. Under a new image id they would look
+    outdated, and the next failed roll would recreate a good stack."""
     running.deploy("v2", build=True)
     kept = running.ids("worker") + running.ids("scheduler")
 
@@ -134,8 +133,7 @@ def test_the_first_build_over_an_untagged_version_can_go_back(
 def test_a_rerun_after_an_interrupted_deploy_goes_back_to_the_good_version(
     running: DeployBox,
 ) -> None:
-    """The interrupted deploy left its app serving. Taking that for the previous
-    version rolled the stack back to the broken one."""
+    """The interrupted deploy left its app serving, and that is not the previous version."""
     running.health("v2", "worker", "unhealthy")
     running.plan("kill", WORKER_STEP)
     running.deploy("v2")
@@ -182,8 +180,7 @@ def test_a_worker_left_on_another_version_goes_back_with_a_failed_app(
 
 
 def test_the_app_goes_back_when_the_worker_cannot(running: DeployBox) -> None:
-    """A fault of the box fails the worker of every version. The script used to
-    exit there, with the app left on the new one."""
+    """A fault of the box fails the worker of every version."""
     for version in ("v1", "v2"):
         running.health(version, "worker", "unhealthy")
 
@@ -350,8 +347,7 @@ def test_a_name_that_cannot_be_read_does_not_bring_the_retired_version_back(
 
 
 def test_a_one_off_container_is_left_alone(running: DeployBox) -> None:
-    """`compose run app ...` belongs to the service, so compose lists it: a script
-    someone runs by hand was stopped as a leftover of an interrupted deploy."""
+    """compose lists `compose run app ...` among the containers of the service."""
     [app] = [c for c in running.state["containers"] if c["service"] == "app"]
     one_off = {**app, "id": "manual", "name": "shop-app-run-1", "one_off": True}
     running.set(containers=[*running.state["containers"], one_off])
@@ -364,7 +360,7 @@ def test_a_one_off_container_is_left_alone(running: DeployBox) -> None:
 
 
 def test_redis_restarts_only_on_a_changed_configuration(running: DeployBox) -> None:
-    """compose does not look into a mounted file, so a change never arrived."""
+    """compose does not look into a mounted file."""
     [redis] = running.ids("redis")
     assert running.deploy("v2").returncode == 0
     assert running.ids("redis") == [redis]

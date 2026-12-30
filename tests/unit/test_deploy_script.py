@@ -80,8 +80,7 @@ def test_nginx_closes_idle_upstream_connections_before_the_app_does() -> None:
 
 
 def test_nginx_routes_to_the_upstream_file_the_deploy_rewrites() -> None:
-    """deploy.sh writes the container names into /etc/nginx/upstream/app_upstream.inc;
-    an upstream declared anywhere else would ignore them."""
+    """An upstream declared anywhere else would ignore the containers deploy.sh names."""
     main_conf = (NGINX_DIR / "main.conf").read_text(encoding="utf-8")
     nginx = _compose_service("nginx")
 
@@ -103,9 +102,8 @@ def test_a_request_that_reached_the_app_is_never_sent_twice() -> None:
 
 
 def test_nginx_mounts_its_configuration_as_a_directory() -> None:
-    """`git checkout` replaces a changed file with a new inode and a single-file
-    bind mount keeps the old one, so the deploy's reload served the previous
-    configuration while the nginx -t pre-check passed the new one."""
+    """`git checkout` gives a changed file a new inode and a single-file mount keeps the old
+    one, so the deploy's reload would serve the previous configuration."""
     volumes = _compose_service("nginx")["volumes"]
 
     assert "./nginx:/etc/nginx/conf.d:ro" in volumes
@@ -196,9 +194,7 @@ def test_no_make_target_restarts_nginx() -> None:
 
 
 def test_postgres_reads_the_shipped_config_at_every_start() -> None:
-    """The config used to be copied into PGDATA by an initdb script, so a
-    changed setting never reached a database that already existed, while the
-    deploy rebuilt the image as if it would."""
+    """Copied into PGDATA at initdb, a changed setting never reaches an existing database."""
     dockerfile = (PROJECT_ROOT / "infra/postgres/Dockerfile").read_text(
         encoding="utf-8"
     )
@@ -213,8 +209,7 @@ def test_postgres_reads_the_shipped_config_at_every_start() -> None:
 
 
 def test_the_app_takes_its_worker_count_from_the_environment() -> None:
-    """A -w on the command line wins over WEB_CONCURRENCY, so a profile could
-    never size the app."""
+    """A -w on the command line wins over WEB_CONCURRENCY."""
     argv = shlex.split(_compose_service("app")["command"])
 
     assert "-w" not in argv

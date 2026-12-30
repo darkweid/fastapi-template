@@ -8,9 +8,8 @@ RELEASE_COMMENT = re.compile(r"^\s+# v\d+\.\d+\.\d+$")
 
 
 def test_every_third_party_action_is_pinned_to_a_commit() -> None:
-    """A tag can be moved to other code by whoever controls the action's
-    repository, and the next run executes it with this repository's token;
-    a commit SHA cannot move. The comment keeps the release readable."""
+    """Whoever controls the action's repository can move a tag, and the next run executes the
+    new code with this repository's token."""
     files = [
         *(PROJECT_ROOT / ".github").rglob("*.yml"),
         *(PROJECT_ROOT / ".github").rglob("*.yaml"),

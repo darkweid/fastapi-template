@@ -40,8 +40,6 @@ def test_nginx_app_config_includes_security_headers_and_body_limit() -> None:
 
 
 def test_every_server_block_includes_the_security_headers() -> None:
-    """The headers live in one file so no server can drift from the others;
-    a server that stops including it answers without them."""
     for name in SERVER_CONFIGS:
         conf = _read(name)
         assert "add_header" not in conf, name
@@ -86,12 +84,8 @@ def test_every_error_location_includes_the_security_headers() -> None:
 
 
 def test_no_nginx_config_sets_strict_transport_security() -> None:
-    """
-    HSTS has exactly one source, the application middleware. A second header with a
-    different max-age or preload flag contradicts the first, and the browser resolves
-    that by whichever arrived first - so how long clients stay pinned to HTTPS would
-    come down to header ordering.
-    """
+    """The application sends it. A second one with another max-age or preload flag would
+    contradict it, and the browser takes whichever came first."""
     assert "Strict-Transport-Security" in BASE_SECURITY_HEADERS
 
     for conf in NGINX_DIR.iterdir():
@@ -101,9 +95,8 @@ def test_no_nginx_config_sets_strict_transport_security() -> None:
 
 
 def test_proxied_responses_carry_each_nginx_security_header_once() -> None:
-    """nginx adds these headers to every answer and the app sets them as well,
-    so a header nginx adds without hiding the upstream copy reaches the client
-    twice. HSTS and the per-path CSP come from the app alone and must pass."""
+    """The app sets these headers as well, so one that nginx adds without hiding the app's copy
+    arrives twice. HSTS and the CSP per path come from the app alone and must pass."""
     added = set(re.findall(r"^add_header (\S+) ", _read("security_headers.inc"), re.M))
     proxy_inc = _read("proxy.inc")
     hidden = set(re.findall(r"^proxy_hide_header (\S+);$", proxy_inc, re.M))
@@ -111,18 +104,14 @@ def test_proxied_responses_carry_each_nginx_security_header_once() -> None:
     assert added
     assert added <= set(BASE_SECURITY_HEADERS)
     assert hidden == added
-    # A location declaring its own proxy_hide_header or add_header drops the
-    # server-level ones it would otherwise inherit.
+    # A location with one of its own drops those of the server.
     for location in _location_blocks(proxy_inc):
         assert "proxy_hide_header" not in location, location
         assert "add_header" not in location, location
 
 
 def test_the_plain_http_and_tls_servers_share_one_proxy_body() -> None:
-    """
-    The proxy body lives in proxy.inc so the two servers cannot drift apart; a
-    location block copied into either file is the drift this guards against.
-    """
+    """A location block copied into either file would drift from the other."""
     include_line = "include /etc/nginx/conf.d/proxy.inc;"
 
     for name in ("app.conf", "tls.conf.example"):
@@ -141,12 +130,10 @@ def test_the_plain_http_and_tls_servers_share_one_proxy_body() -> None:
 
 
 def _server_blocks(conf: str) -> list[str]:
-    """Top-level `server { ... }` bodies, found by brace depth."""
     return _blocks(conf, r"^server \{")
 
 
 def _location_blocks(conf: str) -> list[str]:
-    """Top-level `location ... { ... }` bodies, found by brace depth."""
     return _blocks(conf, r"^location [^{]*\{")
 
 
@@ -167,8 +154,7 @@ def _blocks(conf: str, opening: str) -> list[str]:
 
 
 def test_every_nginx_error_code_is_a_registered_error_code() -> None:
-    """The frontend localizes by `code`, and ErrorCode is the registry it is
-    built from; a code only nginx emits must still be listed there."""
+    """The front-end localizes by `code` and takes the list from ErrorCode."""
     codes = set(re.findall(r'"code":"([a-z_]+)"', _read("error_pages.inc")))
 
     assert codes
@@ -176,9 +162,8 @@ def test_every_nginx_error_code_is_a_registered_error_code() -> None:
 
 
 def test_errors_raised_while_parsing_the_request_line_use_uri_error_pages() -> None:
-    """A malformed request line (`/%00`) or an overlong URI is refused before
-    the request has a URI, and nginx cannot jump to a named location from
-    there: it answers its own HTML 500 instead of the JSON page."""
+    """Such a request has no URI yet, so nginx cannot jump to a named location and answers its
+    own HTML 500."""
     error_pages = _read("error_pages.inc")
 
     for status in ("400", "414"):
@@ -221,8 +206,6 @@ def test_the_api_vhost_refuses_methods_outside_the_api_set() -> None:
 
 
 def test_every_file_the_configs_include_is_in_the_mounted_directory() -> None:
-    """infra/nginx is mounted as /etc/nginx/conf.d, so an include path outside
-    it names a file the container does not have."""
     for name in (*SERVER_CONFIGS, "proxy.inc", "error_pages.inc", "error_headers.inc"):
         for included in re.findall(r"include /etc/nginx/conf\.d/(\S+);", _read(name)):
             assert (NGINX_DIR / included).is_file(), included
@@ -240,9 +223,8 @@ def _access_rules(location: str) -> list[str]:
 
 
 def test_only_the_liveness_probe_is_public() -> None:
-    """/ready/ and /health/ each run a Postgres query and a Redis ping and log
-    a warning per call in an outage; open to the internet they are an
-    unthrottled way to load both and flood the log."""
+    """Each call to /ready/ or /health/ costs a Postgres query and a Redis ping, and logs a
+    warning in an outage."""
     rules = _access_rules(_probe_location())
 
     assert rules[-1] == "deny all"
@@ -257,10 +239,8 @@ PRIVATE_RANGES = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
 def test_probe_rules_deny_the_app_network_gateway_before_private_ranges(
     family: int,
 ) -> None:
-    """Docker forwards published-port connections it proxies from the app-network
-    gateway - a private address that the private-range allow covering it would
-    otherwise let in, internet clients and all. Whichever range a fork's subnet
-    sits in, the deny comes first."""
+    """Docker forwards the internet's connections it proxies from the gateway, a private
+    address that an allow for its range would let in."""
     compose = yaml.safe_load(
         (PROJECT_ROOT / "infra/docker-compose.yml").read_text(encoding="utf-8")
     )

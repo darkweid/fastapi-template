@@ -26,7 +26,7 @@ def test_a_linear_history_has_one_head(tmp_path: Path) -> None:
 
 
 def test_two_migrations_on_one_parent_are_two_heads(tmp_path: Path) -> None:
-    """The shape a branch merge produces, and the one the check exists for."""
+    """What the merge of two branches produces."""
     _write(tmp_path, "0001_first.py", "aaa", "None")
     _write(tmp_path, "0002_left.py", "bbb", '"aaa"')
     _write(tmp_path, "0003_right.py", "ccc", '"aaa"')
@@ -35,8 +35,7 @@ def test_two_migrations_on_one_parent_are_two_heads(tmp_path: Path) -> None:
 
 
 def test_a_merge_revision_resolves_both_heads(tmp_path: Path) -> None:
-    """`down_revision` is a tuple here; reading only its first identifier would
-    leave the other branch looking like a head forever."""
+    """Reading only the first of its parents would leave the other a head forever."""
     _write(tmp_path, "0001_first.py", "aaa", "None")
     _write(tmp_path, "0002_left.py", "bbb", '"aaa"')
     _write(tmp_path, "0003_right.py", "ccc", '"aaa"')
@@ -62,6 +61,5 @@ def test_a_tuple_down_revision_is_read_in_full() -> None:
 
 
 def test_the_projects_own_migrations_have_one_head() -> None:
-    """Pins the repository itself, so a merge that forks the graph fails here
-    even when nobody runs the hook."""
+    """Fails here even when nobody runs the hook."""
     assert len(find_heads(Path("migrations/versions"))) == 1

@@ -11,9 +11,8 @@ def _patterns() -> list[str]:
 
 
 def test_every_env_file_stays_out_of_the_image() -> None:
-    """The Dockerfile copies the whole context, so listing env files one by one
-    let any other spelling - .env.prod, .env.backup - ship its secrets in a
-    layer of an image pushed to the registry."""
+    """The Dockerfile copies the whole context, so an unlisted spelling (.env.prod) ships its
+    secrets in a layer."""
     patterns = _patterns()
 
     assert "**/.env*" in patterns
