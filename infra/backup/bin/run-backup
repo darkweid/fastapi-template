@@ -60,20 +60,37 @@ while true; do
     if [ "$status" -eq 0 ]; then
         newest="$("$(dirname "$0")/newest-backup")" || newest=""
         case "$newest" in
-            *" ok")
+            # The second closes the hole on the timeline of this server, and the restore back
+            # to it is refused while the marker stands.
+            *" ok" | "replaced ok "*)
                 # A hole made while the backup ran can lie past its end. find compares
                 # below a second, and equal times keep the marker.
                 if [ -f "$STATE_DIR/gap-open" ] && [ -n "$(find "$started" -newer "$STATE_DIR/gap-open")" ]; then
                     rm -f "$STATE_DIR/gap-open"
                 fi
+                ;;
+        esac
+        case "$newest" in
+            *" ok")
                 heartbeat ""
                 exit 0
                 ;;
             *" damaged")
                 echo "run-backup: backup ${newest% *} holds damaged pages: the database itself is damaged. pgbackrest --stanza=main --set=${newest% *} info names the files after 'error list' (docs/readme/backups.md, Damaged pages)" >&2
                 ;;
-            "replaced "* | *" past-fork")
-                echo "run-backup: a restore to latest would not use this backup: another server was restored from this repository, or an old box still writes into it. The archive check names the way out (docs/readme/backups.md, A backup past a fork)" >&2
+            "replaced damaged "*)
+                echo "run-backup: the new backup (its label is above) holds damaged pages: the database itself is damaged (docs/readme/backups.md, Damaged pages). Another server was restored from this repository as well (A backup past a fork)" >&2
+                ;;
+            "replaced ok "*)
+                if [ -f "$STATE_DIR/gap-open" ]; then
+                    way_out="make backup-now type=diff once more: a gap opened while this backup ran"
+                else
+                    way_out="make backup-restore ${newest#replaced ok } CONFIRM=1, then make backup-now type=full"
+                fi
+                echo "run-backup: the backup is good, but another server was restored from this repository, and a restore to latest follows that one. If it replaced this one, stop this one. To go on with this one, stop that one and run here $way_out (docs/readme/backups.md, A backup past a fork)" >&2
+                ;;
+            *" past-fork")
+                echo "run-backup: a restore to latest would not use the newest backup: an old box still writes into this repository. Stop it, then make backup-now type=full here (docs/readme/backups.md, A backup past a fork)" >&2
                 ;;
             *) echo "run-backup: cannot tell whether the new backup is good" >&2 ;;
         esac

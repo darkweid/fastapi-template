@@ -20,6 +20,32 @@ if ! pgbackrest --stanza=main check; then
     exit 1
 fi
 
+# `check` looks for a segment by its name, and the archive can hold that name from another
+# history of the database: then it passes while every push fails.
+ask_stuck() {
+    if ! stuck="$(psql -XAtq -U "${PGBACKREST_PG1_USER:-}" -d postgres -c \
+        "SELECT last_failed_wal FROM pg_stat_archiver
+         WHERE last_failed_time > coalesce(last_archived_time, '-infinity')
+           AND EXISTS (SELECT FROM pg_ls_archive_statusdir()
+                       WHERE name LIKE '%.ready' AND modification < now() - interval '30 minutes')")"; then
+        echo "check-archive: cannot ask PostgreSQL about its archiver" >&2
+        heartbeat /fail
+        exit 1
+    fi
+}
+ask_stuck
+if [ -n "$stuck" ]; then
+    # After an outage the archiver sleeps up to a minute before it tries again, while the
+    # segments are already in the bucket.
+    sleep 90
+    ask_stuck
+fi
+if [ -n "$stuck" ]; then
+    echo "check-archive: PostgreSQL has not been able to archive $stuck for over 30 minutes; make logs s=postgres has the error. If it is [045], the repository holds other WAL under that name: set a new PGBACKREST_REPO1_PATH in .env.backup, deploy, then make backup-now type=full (docs/readme/backups.md, A lost timeline history)" >&2
+    heartbeat /fail
+    exit 1
+fi
+
 mkdir -p "$STATE_DIR"
 
 # State line: "<inode of the log> <drops counted so far>". A different inode (or a
@@ -74,7 +100,8 @@ if [ -f "$STATE_DIR/gap-open" ]; then
             echo "check-archive: a gap is open, and no differential is taken for it: backup ${newest% *} holds damaged pages and the next one would too (docs/readme/backups.md, Damaged pages)" >&2
             ;;
         "replaced "*)
-            # No restore to latest would use it, and the next hour would add another.
+            # Left to the operator: as the newest backup it would block a restore of the
+            # server that replaced this one.
             ;;
         *)
             BACKUP_RETRY_PAUSES="" "$(dirname "$0")/run-backup" diff || true
@@ -85,7 +112,14 @@ fi
 
 case "$newest" in
     "replaced "*)
-        echo "check-archive: another server was restored from this repository, and a restore follows that one, without what this server writes. If it replaced this one, stop this one. To go on with this one, stop that one and run here make backup-restore ${newest#replaced } CONFIRM=1, then make backup-now type=full (docs/readme/backups.md, A backup past a fork)" >&2
+        if [ ! -f "$STATE_DIR/gap-open" ]; then
+            way_out="run here make backup-restore ${newest#replaced * } CONFIRM=1, then make backup-now type=full (docs/readme/backups.md, A backup past a fork)"
+        elif [ "${newest#replaced ok }" != "$newest" ]; then
+            way_out="run here make backup-now type=diff, then the make backup-restore it prints: a gap is open, and any older backup loses what came after it (docs/readme/backups.md, A backup past a fork)"
+        else
+            way_out="repair this one: a gap is open, and its newest backup holds damaged pages, so no backup closes it (docs/readme/backups.md, Damaged pages)"
+        fi
+        echo "check-archive: another server was restored from this repository, and a restore follows that one, without what this server writes. If it replaced this one, stop this one. To go on with this one, stop that one and $way_out" >&2
         heartbeat /fail
         exit 1
         ;;
@@ -101,7 +135,7 @@ case "$newest" in
         exit 1
         ;;
     *" past-fork")
-        echo "check-archive: a restore to latest cannot start from the newest backup, ${newest% *}: it is from before this database was restored to an earlier moment, or from an old box that still writes into this repository. Stop such a box, then make backup-now type=full here (docs/readme/backups.md, A backup past a fork)" >&2
+        echo "check-archive: a restore to latest cannot start from the newest backup, ${newest% *}: it is from before this database was restored to an earlier moment, or from an old box that still writes into this repository, or the history file of a later timeline is lost. Stop such a box, then make backup-now type=full here (docs/readme/backups.md, A backup past a fork)" >&2
         heartbeat /fail
         exit 1
         ;;

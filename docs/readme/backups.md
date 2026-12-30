@@ -153,8 +153,8 @@ the backup running at that moment, and the heartbeat goes red.
 
 | Heartbeat | Red means | Do |
 | --- | --- | --- |
-| archive | `pgbackrest check` failed: WAL is not reaching the bucket; or a segment was dropped from the queue, or skipped while backups were off, and a gap is open; or the repository holds no backup of this cluster, or a restore to latest cannot start from its newest backup, or follows another server | `make logs s=backup` and `make logs s=postgres`; test the bucket and keys with `make backup-info`; fix the cause, then `make backup-now type=diff` if the gap is still open, `type=full` if there is no backup. On `holds damaged pages` go to *Damaged pages*, on `a restore to latest` or `another server` to *A backup past a fork* |
-| backup | the last scheduled backup failed, did not start, or holds damaged pages | `make logs s=backup`; on `damaged pages` go to *Damaged pages*, on `a restore to latest` to *A backup past a fork*; otherwise fix the cause, run `make backup-now type=full` |
+| archive | `pgbackrest check` failed: WAL is not reaching the bucket; or a segment was dropped from the queue, or skipped while backups were off, and a gap is open; or PostgreSQL has failed to archive a segment for over 30 minutes; or the repository holds no backup of this cluster, or a restore to latest cannot start from its newest backup, or follows another server | `make logs s=backup` and `make logs s=postgres`; test the bucket and keys with `make backup-info`; fix the cause, then `make backup-now type=diff` if the gap is still open, `type=full` if there is no backup. On `holds damaged pages` go to *Damaged pages*, on `a restore to latest` or `another server` to *A backup past a fork*, on `has not been able to archive` with `[045]` to *A lost timeline history* |
+| backup | the last scheduled backup failed, did not start, or holds damaged pages | `make logs s=backup`; on `damaged pages` go to *Damaged pages*, on `a restore to latest` or `another server` to *A backup past a fork*; otherwise fix the cause, run `make backup-now type=full` |
 | expire | no expire finished for days. Backups are safe; the repository only grows | `make logs s=backup`; run one between 06:00 and 20:00 UTC, not alongside a drill: `docker compose --env-file .env -f infra/docker-compose.yml --profile backup exec backup run-expire` |
 
 The archive heartbeat also goes red when the async queue hit `archive-push-queue-max`
@@ -301,7 +301,7 @@ The drill also fails on what would stop a real restore:
   closes it for the future, and the moments inside the hole are lost.
 - **A target past a fork**: see *Restore on the same box*.
 - **A backup with damaged pages**: see *Damaged pages*.
-- **A backup past a fork**: see the section of that name.
+- **A backup past a fork** or **a lost timeline history**: see the sections of those names.
 
 With no live server running (a replacement box) the two live checks are skipped, and the drill
 says so.
@@ -357,7 +357,8 @@ command that stops the server; run it (or `make down`) and repeat with an earlie
 Without `target`, two checks guard against a restore that stops short:
 
 - An open gap marker refuses before anything stops: latest would end before the hole and older
-  data would replace newer. Close it with `make backup-now type=diff`.
+  data would replace newer. Close it with `make backup-now type=diff` and start from that backup:
+  drop an older `backup=<label>`, which would still stop at the hole.
 - After recovery, replay must reach the newest segment the repository holds. If it ended before,
   the command fails with `a hole in the WAL`, and the server stays up on the data before the hole.
   A segment under a delete marker can come back (*A stolen bucket key*): then restore with
@@ -403,14 +404,39 @@ pgBackRest does not choose the older backup itself, so the label has to be named
 check green, stop the old box if there is one, then `make backup-now type=full`.
 
 `another server was restored from this repository` in the archive check means that this server is
-the old box. If the other one replaced it, stop this one. To go on with this one instead, stop the
-other and run the `make backup-restore` command the check prints: a full backup alone does not help,
-because a restore would still follow the other server.
+the old box. If the other one replaced it, stop this one. To go on with this one instead:
 
-If the refusal says that it cannot read the history or cannot tell, `timeline=current` restores
-without it: the recovery stays on the timeline of the backup it starts from. The backup is the
-newest one unless `backup=<label>` names another. What later timelines hold is left out, so look
-at `make backup-info` first.
+1. Stop the other one.
+2. If the check says that a gap is open, run `make backup-now type=diff`. It closes the gap, reports a
+   failure because a restore to latest still follows the other server, and prints the restore command.
+   An older backup would stop at the hole.
+3. Run the `make backup-restore` command the check or that backup printed. A full backup alone does
+   not help, because a restore would still follow the other server.
+4. `make backup-now type=full`.
+
+## A lost timeline history
+
+`the repository lacks 0000000N.history` or `cannot read the timeline history`: PostgreSQL finds a
+timeline by that file. Without it a restore to latest stops on an older timeline, and the server then
+opens the lost number again. The repository already holds WAL segments under the same names and
+refuses the new ones with `[045]`, so archiving fails for good.
+
+1. Bring the file back. It lies under a delete marker, or under a newer version if it was overwritten:
+   step 2 of *A stolen bucket key*, with
+   `--prefix pgbackrest/archive/main/<version>-<number>/0000000N.history`. Then run the restore again.
+2. Only if the file is gone, restore without it: `timeline=current` stays on the timeline of the
+   backup it starts from, the newest one unless `backup=<label>` names another. What later timelines
+   hold is left out, so look at `make backup-info` first.
+3. If that restore ends with `opened timeline N, and the repository already holds other WAL`, set a
+   new path in `.env.backup`, such as `PGBACKREST_REPO1_PATH=/pgbackrest-2`, before you deploy. The
+   deploy creates the stanza there. Then `make backup-now type=full`. The old path keeps the old
+   backups: to restore one, set it back.
+
+While the server that opened the lost timeline still runs, nothing needs to be restored:
+`make backup-now type=full` there gives a restore a backup that does not need the file.
+
+The archive check turns red when a segment has failed for over 30 minutes, whatever the cause.
+`pgbackrest check` does not see this one: it looks for a segment by its name and finds the old one.
 
 ## Restore after a bad migration
 
@@ -577,8 +603,8 @@ make backup-restore target="..." backup=<label from make backup-info> CONFIRM=1
 dc exec -T -u postgres postgres pgbackrest --stanza=main stanza-upgrade
 ```
 
-then deploy that commit and take a full backup. Always name a `target`: without one the restore
-compares the end of the replay with the WAL of the new version and reports a hole.
+then deploy that commit and take a full backup. Without a `target` the restore replays to the end of
+the old cluster's WAL.
 
 ## A stolen bucket key
 

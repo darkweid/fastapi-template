@@ -144,7 +144,10 @@ def cluster_problem(
     if not named and backup["database"]["id"] != stanza["db"][-1]["id"]:
         return (
             f"backup {label} is of the cluster before the last stanza-upgrade: the current "
-            f"one has none. Restore it on purpose with backup={label}"
+            f"one has none. Restore it on purpose with backup={label}, then, before the "
+            "deploy, run docker compose --env-file .env -f infra/docker-compose.yml exec -T "
+            "-u postgres postgres pgbackrest --stanza=main stanza-upgrade "
+            "(docs/readme/backups.md, A new major version of PostgreSQL)"
         )
     return None
 
@@ -231,8 +234,14 @@ def start_problem(
         return f"cannot read timeline '{timeline}': it is a number, or '{OWN_TIMELINE}'"
     own_way = (
         f"timeline={OWN_TIMELINE} needs no history: it follows the timeline of backup "
-        f"{label} alone, without what any later one holds (docs/readme/backups.md, A "
-        "backup past a fork)"
+        f"{label} alone, without what any later one holds. The server may then open a "
+        "timeline number the repository already holds; the restore says so at its end, and "
+        "archiving needs a new PGBACKREST_REPO1_PATH (docs/readme/backups.md, A lost "
+        "timeline history)"
+    )
+    bring_back = (
+        "Bring the file back first: a delete marker or a newer version hides it. If it is "
+        f"gone, {own_way}"
     )
     archive = cluster_archive(stanza, backup)
     try:
@@ -242,11 +251,14 @@ def start_problem(
             for other in stanza["backup"]
             if other["database"] == backup["database"]
         ]
-        followed = (
-            int(timeline)
-            if timeline
-            else max([1, *created, *(other[0] for other in ends if other)])
+        # A timeline with no history file and no backup still shows in the WAL.
+        newest_segment = (archive or {}).get("max") or "00000001"
+        newest = max(
+            int(newest_segment[:8], 16),
+            *created,
+            *(other[0] for other in ends if other),
         )
+        followed = int(timeline) if timeline else newest
         history = ""
         if archive and followed in created:
             history = pgbackrest(
@@ -254,28 +266,39 @@ def start_problem(
             )
         branch = Branch(followed, parents_left(history))
     except ValueError as error:
-        return f"cannot read the timeline history: {error}. {own_way}"
-    if timeline and followed != 1 and followed not in created:
-        return f"the repository holds no history of timeline {followed}. {own_way}"
+        return f"cannot read the timeline history: {error}. {bring_back}"
+    if followed > newest:
+        return f"the repository holds no timeline {followed}, the newest is {newest}"
+    # To the newest timeline PostgreSQL probes one number after another, and it stops at the
+    # first file it misses.
+    first = followed if timeline or not end else end[0] + 1
+    for number in range(max(first, 2), followed + 1):
+        if number not in created:
+            return (
+                f"the repository lacks {number:08X}.history, the history of timeline "
+                f"{number}. {bring_back}"
+            )
     if target and history and not timeline:
         problem = fork_problem(history, target, created)
         if problem:
             return problem
     if branch.holds(backup):
         return damage_problem(stanza, backup, branch, named, timeline)
-    if end is None or (followed != 1 and followed not in created):
+    if end is None:
         return (
-            f"cannot tell whether timeline {followed} goes on from backup {label}: the "
-            f"repository lacks the timeline's history or the backup's position. {own_way}"
+            f"cannot tell whether timeline {followed} goes on from backup {label}: it was "
+            f"taken from a stopped server and has no WAL position. {own_way}"
         )
     clean = clean_backup(stanza, backup, branch, timeline)
     way_out = f"start from {clean}" if clean else "there is no clean one before it"
+    # Naming a damaged backup accepts its damage.
+    start = "" if backup.get("error") and not named else f"backup={label} "
     return (
         f"backup {label} is past a fork: a restore follows timeline {followed}, which does "
         f"not hold the end of this backup on timeline {end[0]}. Either this database was "
         "restored to an earlier moment after it, or an old box still writes into this "
         f"repository (then stop it). For timeline {followed}, {way_out}, or take the data "
-        f"of timeline {end[0]} with backup={label} timeline={end[0]} "
+        f"of timeline {end[0]} with {start}timeline={end[0]} "
         "(docs/readme/backups.md, A backup past a fork)"
     )
 
@@ -309,10 +332,11 @@ def damage_problem(
         return None
     label = backup["label"]
     clean = clean_backup(stanza, backup, branch, timeline)
+    of_timeline = " of this timeline" if timeline == OWN_TIMELINE else ""
     way_out = (
         f"Start from {clean}, which replays more WAL"
         if clean
-        else "The repository holds no clean backup before it"
+        else f"The repository holds no clean backup{of_timeline} before it"
     )
     suffix = f" timeline={timeline}" if timeline else ""
     return (
