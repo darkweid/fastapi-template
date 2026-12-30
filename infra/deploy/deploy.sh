@@ -454,11 +454,11 @@ remove_redis_container() {
 report_stanza_failure() {
   local command="$1" status="$2"
   if [ "$status" -ne "$PGBACKREST_OTHER_CLUSTER" ]; then
-    echo "[deploy] pgbackrest $command failed (exit $status, its error is above)"
+    echo "[deploy] pgbackrest $command failed (exit $status, any error is above)"
   elif [ -z "$REVISION_BEFORE" ]; then
-    echo "[deploy] the backup repository belongs to another database, and this one has no migrations yet: on a replacement box restore first (docs/readme/backups.md, Full loss)"
+    echo "[deploy] the backup repository belongs to another database, and no migrations were found in this one: on a replacement box restore first (docs/readme/backups.md, Full loss)"
   else
-    echo "[deploy] the backup repository belongs to another database, and this one holds data: do not restore over it. After a move to a new major version run stanza-upgrade, otherwise set a PGBACKREST_REPO1_PATH of its own (docs/readme/backups.md, A new major version of PostgreSQL, A new database against an existing bucket)"
+    echo "[deploy] the backup repository belongs to another database, and this one has migrations: do not restore over data you need. After a move to a new major version run stanza-upgrade, otherwise set a PGBACKREST_REPO1_PATH of its own (docs/readme/backups.md, A new major version of PostgreSQL, A new database against an existing bucket)"
   fi
 }
 
@@ -638,7 +638,7 @@ if [ "$BACKUP_ENABLED" = "true" ]; then
     sleep "$pause"
   done
   if [ "$stanza_status" -eq "$PGBACKREST_LOCK_HELD" ]; then
-    echo "[deploy] a backup, an expire or archiving holds pgBackRest's lock: stanza-create is skipped, the check below covers the stanza"
+    echo "[deploy] a backup, an expire or archiving holds pgBackRest's lock, or its lock file cannot be opened (see the error above): stanza-create is skipped, the check below covers the stanza"
   elif [ "$stanza_status" -ne 0 ]; then
     report_stanza_failure stanza-create "$stanza_status"
     exit 1

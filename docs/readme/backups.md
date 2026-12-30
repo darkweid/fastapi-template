@@ -528,8 +528,9 @@ done, restore with the `backup=<label>` the refusal names.
 `deploy.sh` fails on a box whose volume holds a cluster other than the one in the bucket's
 stanza: a fresh empty volume against an existing bucket is exactly that, and it is the reason
 to restore first. Do not delete the stanza to get past it. When the database already holds
-migrations the message says not to restore over it: that is a move to a new major version without
-its `stanza-upgrade`, or the bucket path of another project.
+migrations the message says not to restore over data you need: that is a move to a new major
+version without its `stanza-upgrade`, or the bucket path of another project. A replacement box
+first deployed with backups off has migrations and no data: restore there.
 
 ## A new major version of PostgreSQL
 

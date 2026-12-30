@@ -647,7 +647,7 @@ def test_a_missing_stanza_behind_a_held_lock_is_named(running: DeployBox) -> Non
 @pytest.mark.parametrize("busy", [False, True])
 @pytest.mark.parametrize(
     ("revision", "hint"),
-    [("", "restore first"), ("rev1", "do not restore over it")],
+    [("", "restore first"), ("rev1", "do not restore over data you need")],
 )
 def test_a_stanza_of_another_cluster_sends_only_an_empty_database_to_a_restore(
     running: DeployBox, busy: bool, revision: str, hint: str
