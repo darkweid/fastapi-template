@@ -311,6 +311,30 @@ async def test_concurrent_sweeps_take_disjoint_batches(
     assert second_ids == ids - first_ids
 
 
+async def test_a_sweep_tries_each_row_once_across_its_batches(
+    integration_engine: AsyncEngine,
+    make_messages: MakeMessages,
+    publish_spy: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rows of one transaction share `created_at`, so a cursor on the time alone
+    would skip or repeat them; the rows refused here stay PENDING and would come
+    back in every batch without a cursor."""
+    monkeypatch.setattr(outbox_tasks, "SWEEPER_BATCH_SIZE", 2)
+    monkeypatch.setattr(outbox_tasks, "broker", probe_broker)
+    publish_spy.side_effect = RuntimeError("refused")
+    ids = await make_messages(5, OutboxMessageStatus.PENDING, PURGE_AGE)
+
+    async with AsyncSession(integration_engine, expire_on_commit=False) as session:
+        await outbox_tasks.outbox_sweeper(session=session)
+
+    async with AsyncSession(integration_engine) as session:
+        attempts = await session.scalars(
+            select(OutboxMessage.attempts).where(OutboxMessage.id.in_(ids))
+        )
+        assert list(attempts) == [1] * 5
+
+
 @pytest.mark.parametrize(
     "status", [OutboxMessageStatus.PUBLISHED, OutboxMessageStatus.FAILED]
 )

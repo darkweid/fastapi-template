@@ -16,6 +16,7 @@ from src.core.cache.redis_scripts import (
 )
 from src.core.errors.describe import describe_error
 from src.core.redis.degradation import RedisDegradationReporter
+from src.core.redis.outage import UNREACHABLE_ERRORS, is_redis_outage
 from src.core.redis.pool import redis_deadline
 
 logger = get_logger(__name__)
@@ -28,28 +29,6 @@ RESERVATION_TTL_SECONDS = 300
 # How long a request waits for the cache: a read, a reservation or a write that takes
 # longer costs more than computing the value.
 CALL_DEADLINE_SECONDS = 0.5
-
-
-UNREACHABLE_ERRORS = (redis_exc.ConnectionError, redis_exc.TimeoutError)
-OUTAGE_ERRORS = (
-    *UNREACHABLE_ERRORS,
-    redis_exc.OutOfMemoryError,
-    redis_exc.ReadOnlyError,
-)
-
-
-def _is_outage(error: redis_exc.RedisError) -> bool:
-    """
-    True for a Redis that is unreachable, busy or refusing writes: out of memory
-    (`OOM`), unable to persist (`MISCONF`) or demoted to a replica (`READONLY`).
-
-    Any other error, a broken script above all, is a bug: swallowed, it would stay
-    hidden and burn the degradation reporter's cooldown on a fake outage.
-    """
-    if isinstance(error, OUTAGE_ERRORS):
-        return True
-    # redis-py has no class for this one.
-    return str(error).startswith("MISCONF ")
 
 
 def _is_unreachable(error: redis_exc.RedisError) -> bool:
@@ -107,7 +86,7 @@ class RedisCache(BaseCache):
             async with redis_deadline(CALL_DEADLINE_SECONDS):
                 return await self._eval(script, counters, *args)
         except redis_exc.RedisError as error:
-            if not _is_outage(error):
+            if not is_redis_outage(error):
                 raise
             self._on_outage(operation, counters, error)
             raise CacheUnavailableError from None
