@@ -317,21 +317,26 @@ async def test_a_mail_refused_for_good_is_tried_and_reported_once(
 @pytest.mark.parametrize(
     ("replies", "retried"),
     [
-        (["5.1.1 no such user"], False),
-        (["5.1.1 no such user", "5.1.10 null MX"], False),
-        (["5.1.1 no such user", "5.7.1 blocked"], True),
-        (["5.2.2 mailbox full"], True),
-        (["5.7.1 listed by a blocklist"], True),
-        (["5.4.5 daily quota exceeded"], True),
-        (["no such user"], True),
+        (["550 5.1.1 no such user"], False),
+        (["550 5.1.1 no such user", "556 5.1.10 null MX"], False),
+        (["550 5.1.1 no such user", "550 5.7.1 blocked"], True),
+        (["450 5.1.1 no such user yet"], True),
+        (["553 5.1.7 bad sender address syntax"], True),
+        (["550 5.1.8 bad sender domain"], True),
+        (["550 5.1.1 no such user", "550 5.1.8 bad sender domain"], True),
+        (["552 5.2.2 mailbox full"], True),
+        (["550 5.7.1 listed by a blocklist"], True),
+        (["550 5.4.5 daily quota exceeded"], True),
+        (["550 no such user"], True),
     ],
 )
 def test_only_a_wrong_address_ends_the_retries(
     replies: list[str], retried: bool
 ) -> None:
-    """A quota or a blocklist answers 5xx too, and lets the mail through later."""
+    """A quota, a blocklist or our own misconfigured sender answers 5xx too, and
+    the mail may go through later."""
     error = SMTPRecipientsRefused(
-        [SMTPRecipientRefused(550, reply, ADDRESS) for reply in replies]
+        [SMTPRecipientRefused(int(reply[:3]), reply[4:], ADDRESS) for reply in replies]
     )
 
     assert isinstance(tasks.delivery_failure(error), NotRetryableError) is not retried
