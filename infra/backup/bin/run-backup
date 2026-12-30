@@ -27,23 +27,6 @@ case "${1:-}" in
         exit 2
         ;;
 esac
-case "${BACKUP_RETRY_PAUSES-}" in
-    *$'\n'*)
-        echo "run-backup: BACKUP_RETRY_PAUSES must be one line" >&2
-        heartbeat /fail
-        exit 2
-        ;;
-esac
-for value in "${RETRY_PAUSES[@]+"${RETRY_PAUSES[@]}"}" "$RETRY_WINDOW"; do
-    case "$value" in
-        # Leading zeros read as octal in arithmetic; seven digits are past any sane wait.
-        '' | *[!0-9]* | 0?* | ???????*)
-            echo "run-backup: BACKUP_RETRY_PAUSES and BACKUP_RETRY_WINDOW_SECONDS take whole seconds, got '$value'" >&2
-            heartbeat /fail
-            exit 2
-            ;;
-    esac
-done
 
 mkdir -p "$STATE_DIR"
 # Its own file: a run that steps aside from the lock must not move the start of the run

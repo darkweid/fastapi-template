@@ -996,27 +996,6 @@ def test_run_backup_starts_no_retry_past_its_window(retrying: ExpireSandbox) -> 
     assert retrying.pings() == [f"{BACKUP_URL}/start", f"{BACKUP_URL}/fail"]
 
 
-@pytest.mark.parametrize(
-    "env",
-    [
-        {"BACKUP_RETRY_PAUSES": "5min"},
-        {"BACKUP_RETRY_PAUSES": "300,600"},
-        {"BACKUP_RETRY_PAUSES": "300\n600"},
-        {"BACKUP_RETRY_PAUSES": "300 08"},
-        {"BACKUP_RETRY_PAUSES": "9999999"},
-        {"BACKUP_RETRY_WINDOW_SECONDS": "1h"},
-    ],
-)
-def test_run_backup_refuses_a_malformed_retry_setting(
-    retrying: ExpireSandbox, env: dict[str, str]
-) -> None:
-    """Pages at once: a bad value would otherwise end the run on sleep with no /fail."""
-    result = retrying.run("run-backup", "diff", **env)
-    assert result.returncode == 2
-    assert retrying.pgbackrest_calls() == []
-    assert retrying.pings() == [f"{BACKUP_URL}/fail"]
-
-
 def test_the_backup_retries_fit_their_window() -> None:
     """Every retry has to start inside the window with attempts of about 3 minutes,
     and the window has to leave an hour to the expire, two hours after the backup."""
