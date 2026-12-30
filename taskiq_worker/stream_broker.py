@@ -25,6 +25,11 @@ def _is_missing_group(error: RedisError) -> bool:
     return str(error).startswith("NOGROUP ")
 
 
+def _is_interrupted_read(error: RedisError) -> bool:
+    """The answer to a blocked read when Redis is demoted to a replica."""
+    return str(error).startswith("UNBLOCKED ")
+
+
 class ReconnectingStreamBroker(RedisStreamBroker):
     """
     Keeps listening through a Redis outage and reclaims from the whole backlog.
@@ -53,10 +58,13 @@ class ReconnectingStreamBroker(RedisStreamBroker):
             # drop the messages just read.
             for read in (self._read_new, self._reclaim_idle):
                 for message_id, fields in await self._read_or_wait(read):
-                    yield AckableMessage(
-                        data=fields[b"data"],
-                        ack=self._ack_generator(message_id, self.queue_name),
-                    )
+                    ack = self._ack_generator(message_id, self.queue_name)
+                    if b"data" not in fields:
+                        # Left pending, it would come back at every reclaim.
+                        logger.error("Dropping stream entry %s: no task", message_id)
+                        await self._drop(ack)
+                        continue
+                    yield AckableMessage(data=fields[b"data"], ack=ack)
 
     async def _read_or_wait(
         self, read: Callable[[Redis], Awaitable[list[StreamEntry]]]
@@ -69,13 +77,26 @@ class ReconnectingStreamBroker(RedisStreamBroker):
             async with Redis(connection_pool=self.connection_pool) as redis:
                 entries = await read(redis)
         except RedisError as error:
-            if not is_redis_outage(error) and not _is_missing_group(error):
+            if not (
+                is_redis_outage(error)
+                or _is_missing_group(error)
+                or _is_interrupted_read(error)
+            ):
                 raise
             self._on_failed_read(error)
             await asyncio.sleep(RECONNECT_DELAY_SECONDS)
             return []
         self._on_read()
         return entries
+
+    async def _drop(self, ack: Callable[[], Awaitable[None]]) -> None:
+        try:
+            await ack()
+        except RedisError as error:
+            if not is_redis_outage(error):
+                raise
+            # The entry stays pending, and the reclaim brings it back here.
+            self._on_failed_read(error)
 
     async def _read_new(self, redis: Redis) -> list[StreamEntry]:
         streams: Any = await redis.xreadgroup(

@@ -68,6 +68,39 @@ async def test_a_redis_that_lost_its_data_is_listened_to_again(
     await messages.aclose()
 
 
+async def test_a_demoted_redis_is_listened_to_again(
+    broker: ReconnectingStreamBroker, real_redis: Redis
+) -> None:
+    """A blocked read is answered `UNBLOCKED`, not `READONLY`, at a failover."""
+    broker.block = 10_000
+    messages = broker.listen()
+    reading = asyncio.create_task(read(messages))
+    await asyncio.sleep(0.2)
+    try:
+        await real_redis.execute_command("REPLICAOF", "127.0.0.1", "1")
+        await asyncio.sleep(0.2)
+    finally:
+        await real_redis.execute_command("REPLICAOF", "NO", "ONE")
+    await send(broker, b"after the failover")
+
+    assert await reading == b"after the failover"
+    await messages.aclose()
+
+
+async def test_an_entry_without_a_task_is_acked(
+    broker: ReconnectingStreamBroker,
+) -> None:
+    async with Redis(connection_pool=broker.connection_pool) as redis:
+        await redis.xadd(broker.queue_name, {"x": "1"})
+        await send(broker, b"task")
+        messages = broker.listen()
+
+        assert await read(messages) == b"task"
+        pending = await redis.xpending(broker.queue_name, broker.consumer_group_name)
+        assert pending["pending"] == 1
+        await messages.aclose()
+
+
 async def test_an_orphan_behind_a_long_pending_backlog_is_reclaimed(
     broker: ReconnectingStreamBroker,
 ) -> None:

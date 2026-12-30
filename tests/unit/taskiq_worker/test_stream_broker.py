@@ -35,6 +35,7 @@ def entry(data: bytes) -> list[tuple[str, dict[bytes, bytes]]]:
         redis_exc.TimeoutError("Timeout reading from socket"),
         redis_exc.ReadOnlyError("You can't write against a read only replica."),
         redis_exc.ResponseError("NOGROUP No such key 'taskiq' or consumer group"),
+        redis_exc.ResponseError("UNBLOCKED force unblock from blocking operation"),
     ],
     ids=lambda error: str(error).split()[0],
 )
@@ -87,6 +88,21 @@ async def test_messages_read_before_a_failed_reclaim_are_delivered(
     message = await asyncio.wait_for(anext(broker.listen()), timeout=5)
 
     assert message.data == b"task"
+
+
+async def test_an_entry_that_is_not_a_task_is_dropped_once_redis_answers(
+    broker: ReconnectingStreamBroker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Raised or left pending, it ends one worker process after another."""
+    ack = AsyncMock(side_effect=[redis_exc.ConnectionError("lost"), None, None])
+    monkeypatch.setattr(broker, "_ack_generator", MagicMock(return_value=ack))
+    foreign: list[tuple[str, dict[bytes, bytes]]] = [("1-0", {b"x": b"1"})]
+    broker._read_new.side_effect = [foreign, foreign, entry(b"task")]  # type: ignore[attr-defined]  # noqa: SLF001
+
+    message = await asyncio.wait_for(anext(broker.listen()), timeout=5)
+
+    assert message.data == b"task"
+    assert ack.await_count == 2
 
 
 async def test_a_shutdown_does_not_wait_for_the_next_attempt(
