@@ -63,14 +63,14 @@ afford to: the refresh cookie is scoped to the refresh route and never reaches
 logout would leave the client holding a session it can neither use nor clear. The
 token must be the newest access token of a live session: its `jti` must equal the
 session's `user:latest-access:<user_id>:<session_id>` key, which rotation rewrites and
-every wipe deletes. A signature
-outlives its session, and an old token must not be able to order a wipe of the
-sessions its subject opened since. A request whose token is missing, forged or names
+every wipe deletes. A signature outlives its session, and an old token must not be able
+to order a wipe of the sessions its subject opened since. A request whose token is missing, forged or names
 an ended session still gets its cookies expired; it simply revokes nothing
 server-side. The same goes for an access token that is no longer the session's newest
-one: the session stays alive, so a client refreshes before a plain logout. The exception is `terminate_all_sessions`: such a request answers 401 and
-keeps the cookies, because a success would tell the user that their other devices were
-signed out. The client refreshes and sends it again.
+one: the session stays alive, so a client refreshes before a plain logout. The
+exception is `terminate_all_sessions`: such a request answers 401 and keeps the cookies,
+because a success would tell the user that their other devices were signed out. The
+client refreshes and sends it again.
 
 ## CSRF: stateless signed double submit
 
