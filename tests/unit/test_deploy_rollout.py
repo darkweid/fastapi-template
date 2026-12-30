@@ -7,6 +7,8 @@ import fcntl
 import os
 from pathlib import Path
 import re
+import shutil
+import signal
 import subprocess
 
 import pytest
@@ -412,6 +414,18 @@ def test_an_interrupted_trial_of_redis_does_not_block_the_next_one(
     assert len(running.ids("redis")) == 1
 
 
+def test_a_deploy_stopped_during_the_trial_of_redis_removes_it(
+    running: DeployBox,
+) -> None:
+    with (running.root / "infra/redis.conf").open("a") as conf:
+        conf.write("maxclients 500\n")
+    running.plan("kill", "run -d", signal=signal.SIGTERM)
+
+    running.deploy("v2")
+
+    assert len(running.ids("redis")) == 1
+
+
 def test_a_leftover_trial_of_redis_goes_with_an_unchanged_configuration(
     running: DeployBox,
 ) -> None:
@@ -547,11 +561,7 @@ def test_a_stack_left_on_two_versions_is_named(running: DeployBox) -> None:
 def test_backups_are_checked_before_the_migrations(box: DeployBox) -> None:
     """The archive wrapper ships WAL only once the marker exists, and check needs
     it shipped; pgBackRest logs nowhere without its directory."""
-    box.set_env("BACKUP_ENABLED", "on")
-    backup_env = (box.root / ".env.backup.example").read_text()
-    # One value every required key accepts, the passphrase included.
-    backup_env = re.sub(r"^(\w+)=.*$", rf"\1={'a1' * 32}", backup_env, flags=re.M)
-    (box.root / ".env.backup").write_text(backup_env)
+    box.switch_backups_on()
 
     result = box.deploy("v1")
 
@@ -561,12 +571,98 @@ def test_backups_are_checked_before_the_migrations(box: DeployBox) -> None:
         "stanza",
         "marker",
         "check",
+        "archiver",
         "sidecar",
         "migrations",
     ]
     box.set_env("BACKUP_ENABLED", "false")
     assert box.deploy("v2").returncode == 0
     assert box.ids("backup") == []
+
+
+STANZA_CREATE = "pgbackrest --stanza=main stanza-create"
+CHECK = "pgbackrest --stanza=main check"
+OF_ANOTHER_CLUSTER = 28
+LOCK_HELD = 50
+
+
+@pytest.mark.parametrize("step", [STANZA_CREATE, CHECK, "wait-archiver"])
+def test_a_failed_backup_step_migrates_nothing(running: DeployBox, step: str) -> None:
+    running.switch_backups_on()
+    running.plan("fail", step)
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 1
+    assert running.state["revision"] == "rev1"
+    assert running.versions() == _all_on("v1")
+    assert "restore" not in result.stdout
+
+
+def _hold_the_lock(box: DeployBox) -> None:
+    """Through every attempt of the deploy."""
+    for _ in range(3):
+        box.plan("fail", STANZA_CREATE, status=LOCK_HELD)
+
+
+def test_a_running_backup_does_not_fail_the_deploy(running: DeployBox) -> None:
+    """stanza-create needs the lock a backup or an expire holds for hours."""
+    running.switch_backups_on()
+    _hold_the_lock(running)
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 0, result.stdout
+    assert running.versions() == _all_on("v2")
+    assert "restore" not in result.stdout
+
+
+def test_a_segment_being_archived_does_not_cost_a_new_stanza(
+    running: DeployBox,
+) -> None:
+    """archive-push holds the second lock stanza-create needs, for a moment. Skipped on
+    a new repository path, the stanza would be missing and check fail."""
+    running.switch_backups_on()
+    running.plan("fail", STANZA_CREATE, status=LOCK_HELD)
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 0, result.stdout
+    assert "stanza" in running.state["backup"]
+
+
+def test_a_missing_stanza_behind_a_held_lock_is_named(running: DeployBox) -> None:
+    """An expire on the old repository path outlives the switch to a new one."""
+    running.switch_backups_on()
+    _hold_the_lock(running)
+    running.plan("fail", CHECK, status=55)
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 1
+    assert "stanza-create could not run" in result.stdout
+    assert running.state["revision"] == "rev1"
+
+
+@pytest.mark.parametrize("busy", [False, True])
+@pytest.mark.parametrize(
+    ("revision", "hint"),
+    [("", "restore first"), ("rev1", "do not restore over it")],
+)
+def test_a_stanza_of_another_cluster_sends_only_an_empty_database_to_a_restore(
+    running: DeployBox, busy: bool, revision: str, hint: str
+) -> None:
+    running.switch_backups_on()
+    running.set(revision=revision)
+    if busy:
+        _hold_the_lock(running)
+    running.plan("fail", CHECK if busy else STANZA_CREATE, status=OF_ANOTHER_CLUSTER)
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 1
+    assert hint in result.stdout
+    assert running.state["revision"] == revision
 
 
 def test_a_deploy_without_backups_says_so_at_its_end(running: DeployBox) -> None:
@@ -630,7 +726,7 @@ def cd(running: DeployBox) -> tuple[list[str], dict[str, str]]:
 
 
 MANUAL_DEPLOY = ["bash", "infra/deploy/deploy.sh"]
-REFUSAL = "another deploy is running"
+REFUSAL = "another deploy or a restore is running"
 
 
 def test_cd_does_not_wait_for_its_own_lock(
@@ -667,6 +763,24 @@ def test_a_second_manual_deploy_is_refused(running: DeployBox) -> None:
     [[status, output]] = running.state["started"]
     assert status == 1
     assert REFUSAL in output
+
+
+def test_a_restore_and_a_deploy_exclude_each_other(running: DeployBox) -> None:
+    """A deploy started meanwhile would start PostgreSQL on a half-restored directory."""
+    ops = running.root / "scripts/ops"
+    for name in ("backup_restore.sh", "backup_restore_wait.sh", "backup_info.py"):
+        shutil.copy(PROJECT_ROOT / "scripts/ops" / name, ops / name)
+    restore = ["bash", "scripts/ops/backup_restore.sh", "docker", "compose"]
+    lock = os.open(running.root, os.O_RDONLY)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+
+    result = running.run(restore, CONFIRM="1")
+    os.close(lock)
+
+    assert result.returncode == 1
+    assert "a deploy or another restore is running" in result.stdout
+    assert "nothing was stopped or changed" in result.stdout
+    assert running.state["calls"] == []
 
 
 def test_a_deploy_does_not_trust_a_lock_nobody_holds(running: DeployBox) -> None:

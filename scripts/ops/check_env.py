@@ -49,6 +49,11 @@ CORS_ORIGIN_HOST = re.compile(
 RESOURCE_PROFILE_KEY = "RESOURCE_PROFILE"
 REQUIRED_IN_DEPLOY_KEYS = (RESOURCE_PROFILE_KEY, "POSTGRES_PASSWORD", "REDIS_PASSWORD")
 
+# The password stands in the command line of the redis service, which compose splits as
+# a shell would: `a;b` starts Redis with the password `a` and without --maxmemory.
+REDIS_PASSWORD_KEY = "REDIS_PASSWORD"  # nosec B105
+REDIS_PASSWORD_FORBIDDEN = re.compile(r"""[\s"'`\\;&|<>()]""")
+
 # No secrets, so nothing else tells them from a real value. Spelled out rather than
 # read from .env.example, which a fork fills with its own.
 EXAMPLE_MAIL_VALUES = {
@@ -408,6 +413,13 @@ def collect_problems(example: dict[str, str], actual: dict[str, str]) -> list[st
                 else "it set"
             )
             problems.append(f"{key} is empty: a deploy needs {needed}")
+
+        if key == REDIS_PASSWORD_KEY and REDIS_PASSWORD_FORBIDDEN.search(value):
+            problems.append(
+                f"{key} holds whitespace or one of \" ' ` \\ ; & | < > ( ), which compose "
+                "changes in the command line of Redis: Redis would get another password "
+                "than the app"
+            )
 
         if key == BACKUP_FLAG_KEY and not value.strip():
             problems.append(f"{key} is empty: set true or false")

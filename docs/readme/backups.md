@@ -14,8 +14,9 @@ starts no sidecar, and every deploy ends with `BACKUPS ARE OFF`.
 
 ## In an emergency
 
-First stop anything that deploys. A deploy during a restore starts the app on half-restored
-data and applies migrations to it:
+First stop anything that deploys. `make backup-restore` and `deploy.sh` take one lock, so neither
+starts while the other runs. But a deploy that comes between a failed restore and its rerun, or
+before you have checked the data, starts the app on that data and applies migrations to it:
 
 ```bash
 gh run list --workflow prod_deploy.yml --status in_progress   # wait for it, or cancel it
@@ -117,8 +118,9 @@ The passphrase is the one thing the bucket cannot give back. Keep a copy outside
    WAL the box holds while the bucket is unreachable: a whole number with a unit (`MiB`,
    `GiB`, `TiB`), at least `16MiB`. `check_env.py` refuses any other spelling, because
    pgBackRest would reject it at every archive call and nothing would bound the queue.
-8. Deploy. `deploy.sh` runs `stanza-create` and `pgbackrest check`, then starts the sidecar,
-   and refuses to continue when either fails. Take the first full backup right away:
+8. Deploy. `deploy.sh` runs `stanza-create` and `pgbackrest check`, asks PostgreSQL whether
+   archiving works, then starts the sidecar. When one of them fails it stops before the migrations,
+   with the app still serving. Take the first full backup right away:
    `make backup-now type=full`. Until there is one the archive heartbeat is red. Then check that the lock really
    lands on what pgBackRest writes; this must print `COMPLIANCE` and a date about 9 days ahead:
 
@@ -145,9 +147,12 @@ deploy.
 A manual `make backup-now` does not ping the heartbeat, and a failure there pages nobody;
 only the scheduled runs report. It makes one attempt, without the scheduled run's retries.
 
-Do not deploy from 22:00 UTC until the backup has finished: after a failure it retries for up
-to an hour, and the last attempt may run past it. A deploy that recreates the sidecar kills
-the backup running at that moment, and the heartbeat goes red.
+A deploy may run beside a backup or an expire. They hold the lock `stanza-create` needs, so the
+deploy tries for 10 seconds, skips it, and `pgbackrest check`, which takes no lock, covers the
+stanza. Only a deploy that recreates PostgreSQL or the sidecar (a changed `.env.backup`, postgres
+image, configuration or resource profile) kills the backup running at that moment, and the
+heartbeat goes red. Hold such a deploy from 22:00 UTC until the backup has finished: after a failure
+it retries for up to an hour, and the last attempt may run past it.
 
 ## Alerts
 
@@ -227,7 +232,9 @@ backup that is fine, so `expire-auto=n` keeps expire out of it. A failed expire 
 `run-expire` starts at 00:00 UTC and tries again a minute after each failure, for up to 6 hours.
 From 20:00 UTC it starts no new attempt, so the backup at 22:00 finds the lock free; a run stopped
 by either limit is picked up by the next night. While it runs it holds the backup lock, so
-`make backup-now` and the gap's differential step aside (rc=50). To free the lock now, stop it:
+`make backup-now` and the gap's differential step aside (rc=50), and a deploy cannot create the
+stanza of a new `PGBACKREST_REPO1_PATH`: it stops with `stanza-create could not run`. To free the lock now,
+stop the expire:
 `docker compose --env-file .env -f infra/docker-compose.yml --profile backup restart backup`.
 That is safe, the next run goes on from where it stopped.
 
@@ -354,6 +361,12 @@ the container would restart in a loop. The command fails, prints the log tail an
 command that stops the server; run it (or `make down`) and repeat with an earlier target.
 `make backup-info` shows the WAL range.
 
+Without `target` the same failure means that the backup it started from misses its WAL. A backup
+taken while the archive heartbeat was red with `has not been able to archive` is one: the repository
+holds WAL of another history under its segment names. Start from an older one, which
+`make backup-info` lists: `make backup-restore backup=<label> CONFIRM=1`. What was written after
+archiving stopped never reached the repository, so no restore brings it back.
+
 Without `target`, two checks guard against a restore that stops short:
 
 - An open gap marker refuses before anything stops: latest would end before the hole and older
@@ -438,8 +451,9 @@ While the server that opened the lost timeline still runs, nothing needs to be r
 `pgbackrest check` and a backup do not see this one: they look for a segment by its name and find the
 old one. So the archive check and every backup also ask PostgreSQL whether archiving works. While it
 fails they ask again for up to 5 minutes, which covers the end of an outage, then fail and name no
-restore command. Start no restore from such a backup: it may need WAL of the other history. It leaves
-the gap marker, so once archiving works again the hourly check takes another backup.
+restore command. A deploy asks too, and stops before its migrations. Start no restore from such a
+backup: it may need WAL of the other history. It leaves the gap marker, so once archiving works again
+the hourly check takes another backup.
 
 ## Restore after a bad migration
 
@@ -513,7 +527,9 @@ done, restore with the `backup=<label>` the refusal names.
 
 `deploy.sh` fails on a box whose volume holds a cluster other than the one in the bucket's
 stanza: a fresh empty volume against an existing bucket is exactly that, and it is the reason
-to restore first. Do not delete the stanza to get past it.
+to restore first. Do not delete the stanza to get past it. When the database already holds
+migrations the message says not to restore over it: that is a move to a new major version without
+its `stanza-upgrade`, or the bucket path of another project.
 
 ## A new major version of PostgreSQL
 

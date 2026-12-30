@@ -32,7 +32,7 @@ if [ "$(file_identity "/proc/self/fd/$DEPLOY_LOCK_FD" 2>/dev/null)" != "$(file_i
   exit 1
 fi
 if ! flock -n "$DEPLOY_LOCK_FD"; then
-  echo "[deploy] another deploy is running on this box; run this one again once it is done"
+  echo "[deploy] another deploy or a restore is running on this box; run this one again once it is done"
   exit 1
 fi
 
@@ -58,6 +58,10 @@ fi
 # (below); nothing runs compose before that.
 COMPOSE=(docker compose --env-file .env -f infra/docker-compose.yml)
 PROJECT="$(sed -n 's/^name: //p' infra/docker-compose.yml)"
+# pgBackRest's exit codes: the stanza was created by another cluster, and another
+# pgBackRest process holds the lock.
+PGBACKREST_OTHER_CLUSTER=28
+PGBACKREST_LOCK_HELD=50
 RESOURCE_PROFILE_PATTERN='^[a-z0-9][a-z0-9_-]*$'
 
 # A new app container gets this long to turn healthy before it is removed. The
@@ -446,6 +450,18 @@ remove_redis_container() {
   fi
 }
 
+# Says what a failed stanza-create or check means, below pgBackRest's own error.
+report_stanza_failure() {
+  local command="$1" status="$2"
+  if [ "$status" -ne "$PGBACKREST_OTHER_CLUSTER" ]; then
+    echo "[deploy] pgbackrest $command failed (exit $status, its error is above)"
+  elif [ -z "$REVISION_BEFORE" ]; then
+    echo "[deploy] the backup repository belongs to another database, and this one has no migrations yet: on a replacement box restore first (docs/readme/backups.md, Full loss)"
+  else
+    echo "[deploy] the backup repository belongs to another database, and this one holds data: do not restore over it. After a move to a new major version run stanza-upgrade, otherwise set a PGBACKREST_REPO1_PATH of its own (docs/readme/backups.md, A new major version of PostgreSQL, A new database against an existing bucket)"
+  fi
+}
+
 # What a deploy leaves behind, printed on every exit, a failed step's included.
 report_state() {
   local service id images="" image revision
@@ -599,12 +615,10 @@ fi
 REVISION_BEFORE="$(database_revision)"
 
 if [ "$BACKUP_ENABLED" = "true" ]; then
-  # A stanza created by another cluster makes stanza-create and check fail on
-  # purpose (a fresh box with an empty volume): restore first, see
-  # docs/readme/backups.md. The outer timeout bounds the compose CLI only and
-  # killing it leaves pgBackRest running in the container (its db-timeout is
-  # longer), so the inner timeout bounds the process itself. check's has to outlast
-  # archive-timeout in pgbackrest.conf, or a slow bucket reads as a killed check.
+  # The outer timeout bounds the compose CLI only and killing it leaves pgBackRest running
+  # in the container (its db-timeout is longer), so the inner timeout bounds the process
+  # itself. check's has to outlast archive-timeout in pgbackrest.conf, or a slow bucket
+  # reads as a killed check.
   echo "[deploy] creating and checking the pgBackRest stanza"
   # An existing data volume never gets the directories made at image build time,
   # and pgBackRest turns file logging off when its log directory is missing.
@@ -612,16 +626,41 @@ if [ "$BACKUP_ENABLED" = "true" ]; then
     /var/lib/postgresql/pgbackrest/log \
     /var/lib/postgresql/pgbackrest/spool \
     /var/lib/postgresql/pgbackrest/state
-  if ! timeout 300 "${COMPOSE[@]}" exec -T -u postgres postgres timeout 280 pgbackrest --stanza=main stanza-create; then
-    echo "[deploy] pgbackrest stanza-create failed: a stanza of another cluster means restore first (docs/readme/backups.md)"
+  # A segment on its way to the repository holds a lock for a moment, the nightly backup
+  # and expire one for hours. After the attempts check decides: it takes no lock and
+  # fails on a stanza that is missing or of another cluster.
+  for pause in 5 5 ""; do
+    stanza_status=0
+    timeout 300 "${COMPOSE[@]}" exec -T -u postgres postgres timeout 280 pgbackrest --stanza=main stanza-create || stanza_status=$?
+    if [ "$stanza_status" -ne "$PGBACKREST_LOCK_HELD" ] || [ -z "$pause" ]; then
+      break
+    fi
+    sleep "$pause"
+  done
+  if [ "$stanza_status" -eq "$PGBACKREST_LOCK_HELD" ]; then
+    echo "[deploy] a backup, an expire or archiving holds pgBackRest's lock: stanza-create is skipped, the check below covers the stanza"
+  elif [ "$stanza_status" -ne 0 ]; then
+    report_stanza_failure stanza-create "$stanza_status"
     exit 1
   fi
   # The archive wrapper ships WAL only once this marker exists, so the init
   # server of a fresh volume never fails archiving before the stanza is there;
   # check needs the wrapper to ship, hence the marker comes first.
   timeout 60 "${COMPOSE[@]}" exec -T -u postgres postgres touch /var/lib/postgresql/pgbackrest/state/stanza-ready
-  if ! timeout 350 "${COMPOSE[@]}" exec -T -u postgres postgres timeout 330 pgbackrest --stanza=main check; then
-    echo "[deploy] pgbackrest check failed: WAL is not reaching the backup repository"
+  check_status=0
+  timeout 350 "${COMPOSE[@]}" exec -T -u postgres postgres timeout 330 pgbackrest --stanza=main check || check_status=$?
+  if [ "$check_status" -ne 0 ]; then
+    report_stanza_failure check "$check_status"
+    if [ "$stanza_status" -eq "$PGBACKREST_LOCK_HELD" ]; then
+      echo "[deploy] stanza-create could not run: if the repository has no stanza yet, deploy again once the backup or the expire is done (docs/readme/backups.md, Why expire runs on its own, says how to stop an expire)"
+    fi
+    exit 1
+  fi
+  # check passes on a segment name the repository holds from another history while every
+  # push fails. A failure stops the deploy here, with the app still serving: a migration
+  # could not be undone from a backup.
+  if ! timeout 350 "${COMPOSE[@]}" exec -T -u postgres postgres timeout 330 wait-archiver; then
+    echo "[deploy] PostgreSQL does not archive its WAL (see above): no migration was applied and the app was not touched"
     exit 1
   fi
   "${COMPOSE[@]}" up -d --no-deps backup

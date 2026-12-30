@@ -295,6 +295,8 @@ def execute(args: list[str]) -> None:
         state["backup"].append("marker")
     elif service == "postgres" and line.endswith("pgbackrest --stanza=main check"):
         state["backup"].append("check")
+    elif service == "postgres" and line.endswith("wait-archiver"):
+        state["backup"].append("archiver")
     else:
         raise NotImplementedError
 
@@ -418,7 +420,7 @@ def main(argv: list[str]) -> int:
         docker(argv)
     except Failed as error:
         print(error, file=sys.stderr)
-        status = 1
+        status = fail.get("status", 1) if fail else 1
     except NotImplementedError:
         violation(f"unknown command: docker {line}")
         status = 64
@@ -437,7 +439,7 @@ def main(argv: list[str]) -> int:
         state["started"].append([result.returncode, result.stdout + result.stderr])
     STATE_FILE.write_text(json.dumps(state))
     if kill:
-        os.killpg(os.getpgrp(), signal.SIGKILL)
+        os.killpg(os.getpgrp(), kill.get("signal", signal.SIGKILL))
     return status
 
 

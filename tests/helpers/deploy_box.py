@@ -154,6 +154,13 @@ class DeployBox:
         events = [*self.state["events"], {"kind": kind, "on": on, "nth": nth, **event}]
         self.set(events=events)
 
+    def switch_backups_on(self) -> None:
+        self.set_env("BACKUP_ENABLED", "on")
+        backup_env = (self.root / ".env.backup.example").read_text()
+        # One value every required key accepts, the passphrase included.
+        backup_env = re.sub(r"^(\w+)=.*$", rf"\1={'a1' * 32}", backup_env, flags=re.M)
+        (self.root / ".env.backup").write_text(backup_env)
+
     def health(self, version: str, service: str, *results: str) -> None:
         self.set(health={**self.state["health"], f"{version}/{service}": results})
 

@@ -51,6 +51,17 @@ report_failure() {
 }
 trap report_failure EXIT
 
+# The lock of infra/deploy/deploy.sh, held until this script ends: a deploy would start
+# PostgreSQL on a half-restored directory. A Mac has no flock, and deploy.sh does not run
+# there either.
+if command -v flock >/dev/null; then
+  exec 9<"$SCRIPTS/../.."
+  if ! flock -n 9; then
+    echo "[restore] a deploy or another restore is running on this box; run this one again once it is done" >&2
+    exit 1
+  fi
+fi
+
 echo "[restore] checking the repository before stopping anything"
 "${RUN[@]}" mkdir -p "$PGBACKREST_DIR/log" "$PGBACKREST_DIR/spool" "$PGBACKREST_DIR/state"
 # pgBackRest's errors arrive on stdout.
