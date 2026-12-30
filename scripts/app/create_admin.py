@@ -132,6 +132,9 @@ async def ensure_admin(
             await invalidate_all_sessions(
                 str(existing_user.id), redis_client, keys=USER_AUTH_REALM.keys
             )
+            await redis_client.delete(
+                USER_AUTH_REALM.keys.login_failures(normalized_email)
+            )
             challenges = ActiveChallengeRegistry(USER_AUTH_REALM)
             for purpose in (VERIFICATION_PURPOSE, RESET_PASSWORD_PURPOSE):
                 await challenges.invalidate(purpose, normalized_email, redis_client)

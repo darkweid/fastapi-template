@@ -13,6 +13,8 @@ from scripts.app.create_admin import (
 from src.core.cache.memory_cache import InMemoryCache
 from src.core.utils.security import is_password_hash, verify_password
 from src.event_log.actor import Actor
+from src.user.auth.realm import USER_AUTH_REALM
+from src.user.cache_keys import user_cache_keys
 from src.user.enums import UserRole
 from src.user.events import UserRoleGranted
 from src.user.models import User
@@ -115,6 +117,43 @@ async def test_ensure_admin_replaces_the_password_of_an_account_it_promotes(
     assert [actor for actor, _ in uow.published] == [Actor.system()] * 2
     assert uow.published_codes == ["user.password_reset", "user.role_granted"]
     uow.commit.assert_awaited_once()
+
+
+async def test_a_promoted_account_is_not_locked_out_by_earlier_guesses(
+    fake_session: FakeAsyncSession, fake_redis: InMemoryRedis, create: Create
+) -> None:
+    """The window counts guesses at a password that is gone."""
+    failures = USER_AUTH_REALM.keys.login_failures("admin@example.com")
+    await fake_redis.set(failures, "25", ex=600)
+    users_repo = FakeUsersRepository(user=build_user(email="admin@example.com"))
+
+    await create(build_uow(fake_session, users_repo))
+
+    assert await fake_redis.exists(failures) == 0
+
+
+async def test_a_promotion_drops_the_cached_account_before_and_after_its_commit(
+    fake_session: FakeAsyncSession, cache: InMemoryCache, create: Create
+) -> None:
+    """A reader between the two caches the old role again."""
+    existing = build_user(email="admin@example.com")
+    uow = build_uow(fake_session, FakeUsersRepository(user=existing))
+    key = user_cache_keys.summary(existing.id)
+    await cache.set(key, {"role": "old"}, ttl=60)
+    commit = uow.commit
+    seen_at_commit: list[object] = []
+
+    async def commit_beside_a_reader() -> None:
+        seen_at_commit.append(await cache.get(key))
+        await cache.set(key, {"role": "old"}, ttl=60)
+        await commit()
+
+    uow.commit = AsyncMock(side_effect=commit_beside_a_reader)
+
+    await create(uow)
+
+    assert seen_at_commit == [None]
+    assert await cache.get(key) is None
 
 
 async def test_ensure_admin_leaves_an_admin_alone_and_says_so(
