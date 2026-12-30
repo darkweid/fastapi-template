@@ -74,7 +74,6 @@ print(json.dumps(answers))
 """
 
 FAILED_START = """
-import asyncio
 import uvicorn
 from unittest.mock import AsyncMock
 from redis.exceptions import ConnectionError
