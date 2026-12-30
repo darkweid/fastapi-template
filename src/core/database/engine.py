@@ -112,7 +112,7 @@ engine = create_async_engine(
 # Isolated pool for background-task workers. Defaults sum to 20 to match
 # --max-async-tasks 20 on the worker command (infra/docker-compose.yml):
 # even if every concurrent task grabs a session, nobody hits pool_timeout.
-# Migrations build their own engine (migrations/env.py) with no limits at all and
+# Migrations build their own engine (migrations/env.py) with a lock limit only and
 # without the listener below: a command has no 503 to answer, and its operator
 # is served better by the original error.
 tasks_engine = create_async_engine(

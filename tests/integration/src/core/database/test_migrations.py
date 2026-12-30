@@ -5,9 +5,11 @@ whether the models and the migrations still describe the same schema.
 """
 
 import asyncio
+from pathlib import Path
 import subprocess
 import sys
 
+from alembic.script import ScriptDirectory
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -111,3 +113,81 @@ async def test_the_chain_reverses_and_reapplies(
         )
 
     assert EXPECTED_TABLES <= set(tables)
+
+
+NEW_VALUE_MIGRATION = """
+from alembic import op
+
+revision = "aaaaaaaaaaa1"
+down_revision = "{head}"
+
+
+def upgrade() -> None:
+    op.execute("ALTER TYPE userrole ADD VALUE 'TESTER'")
+"""
+
+LOCKING_MIGRATION = """
+from alembic import op
+
+revision = "aaaaaaaaaaa2"
+down_revision = "aaaaaaaaaaa1"
+
+
+def upgrade() -> None:
+    op.execute("UPDATE users SET role = 'TESTER' WHERE false")
+    op.execute("ALTER TABLE notes ADD COLUMN extra integer")
+"""
+
+
+async def test_a_migration_gives_up_on_a_lock_and_keeps_the_ones_before_it(
+    scratch_database: ScratchDatabase, tmp_path: Path
+) -> None:
+    """A migration that waits behind a long transaction blocks every later query
+    on its table. The first revision here also adds an enum value the second one
+    uses, which PostgreSQL refuses within one transaction."""
+    config = (REPO_ROOT / "alembic.ini").read_text()
+    versions = tmp_path / "versions"
+    versions.mkdir()
+    head = ScriptDirectory(str(REPO_ROOT / "migrations")).get_current_head()
+    (versions / "one.py").write_text(NEW_VALUE_MIGRATION.format(head=head))
+    (versions / "two.py").write_text(LOCKING_MIGRATION)
+    (tmp_path / "alembic.ini").write_text(
+        config.replace(
+            "[alembic]",
+            "[alembic]\npath_separator = newline\nversion_locations =\n"
+            f"  {REPO_ROOT / 'migrations' / 'versions'}\n  {versions}",
+            1,
+        )
+    )
+
+    async def upgrade() -> subprocess.CompletedProcess[str]:
+        return await asyncio.to_thread(
+            subprocess.run,
+            [
+                *(sys.executable, "-m", "alembic"),
+                *("-c", str(tmp_path / "alembic.ini"), "upgrade", "head"),
+            ],
+            capture_output=True,
+            text=True,
+            cwd=REPO_ROOT,
+            env=scratch_database.alembic_env,
+            timeout=30,
+        )
+
+    async def revision() -> str:
+        async with scratch_database.engine.connect() as connection:
+            return str(
+                await connection.scalar(text("SELECT version_num FROM alembic_version"))
+            )
+
+    async with scratch_database.engine.connect() as reader:
+        await reader.execute(text("SELECT count(*) FROM notes"))
+        blocked = await upgrade()
+
+    assert "lock timeout" in blocked.stderr
+    assert await revision() == "aaaaaaaaaaa1"
+
+    retried = await upgrade()
+
+    assert retried.returncode == 0, retried.stderr
+    assert await revision() == "aaaaaaaaaaa2"

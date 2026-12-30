@@ -236,7 +236,31 @@ disk. `/etc/rsyslog.d/10-docker-containers.conf` keeps these lines out of
 - `.env` must be filled (ports, DB/Redis credentials). `.env.test` used for local test runs `make test` / `make test-cov`.
 - The integration suite (`make test-integration`) brings up its own throwaway PostgreSQL and Redis from `infra/docker-compose.test.yml` and overrides the connection settings itself — it needs Docker, but not a running dev stack.
 - Use `make logs` or service-specific logs to inspect errors.
-- If migrations fail, check Postgres health first.
+- If migrations fail, check Postgres health first; for `lock timeout` see the next section.
+
+## A Migration That Hit a Lock Timeout
+A migration waits at most 5 seconds for a table lock (`LOCK_TIMEOUT` in `migrations/env.py`).
+While it waits behind a long transaction, for example a `pg_dump`, every later query on that
+table waits behind it, so it gives up with `canceling statement due to lock timeout` instead.
+The deploy stops and the previous containers keep serving.
+
+Each migration commits on its own: the ones before the failed one stay applied and
+`alembic_version` names the last of them. Nothing has to be undone.
+
+1. Find what holds the table, the longest transaction first:
+
+   ```sql
+   SELECT pid, usename, state, now() - xact_start AS age, left(query, 80) AS query
+   FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start;
+   ```
+
+2. Wait for it to end, or end it with `SELECT pg_terminate_backend(<pid>);`.
+3. Run the deploy again (`make migrate` outside a deploy). It continues from the failed migration.
+
+`CREATE INDEX CONCURRENTLY` waits for older transactions without blocking anyone. Give it no
+limit, `op.execute("SET lock_timeout = 0")` before it and `op.execute("SET lock_timeout = '5s'")`
+after it, both inside `op.get_context().autocommit_block()`: cut short, it leaves an `INVALID`
+index that has to be dropped before the next try.
 
 ## Deployment Notes
 - `infra/deploy/deploy.sh` is the single deploy path, run on the server: it validates `.env`, loads the resource profile `RESOURCE_PROFILE` names (see *Resource profiles*), tests the nginx configuration it ships in a throwaway container (`nginx -t` with the new mounts), brings up Postgres and Redis, applies migrations, then rolls the app, then `worker` and `scheduler`. Migrations run before any new code serves traffic, and a failed one aborts the deploy with the previous containers still up; so does a failed nginx test.

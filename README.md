@@ -168,7 +168,8 @@ not. With `DB_STATEMENT_TIMEOUT_SECONDS=0`, as in the worker's pool, a connectio
 dies in the middle of a statement waits with no limit. Opening one takes at most 10
 seconds.
 
-Migrations run with neither.
+Migrations run with none of these, only with a 5-second limit on waiting for a lock
+(*A Migration That Hit a Lock Timeout* in `docs/readme/infra.md`).
 
 ## Response Caching
 `GET /v1/users/{user_id}` (the caller's own record, or any record with the `VIEW_USERS`
