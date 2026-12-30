@@ -276,15 +276,20 @@ def _printed_with(error: BaseException) -> Iterator[BaseException]:
         pending.append(link.__cause__)
 
 
-def _raised_at(error: BaseException) -> str:
+def raised_at(error: BaseException, *, above: Path | None = None) -> str:
     """` at file:line function`: the innermost frame of our own code, or of a
-    library when there is none. Empty for an error that was never raised."""
+    library when there is none. Empty for an error that was never raised.
+
+    Code under `above` counts as a library: the place is then its caller.
+    """
     place = ""
     ours = False
     for frame, line in traceback.walk_tb(error.__traceback__):
         path = Path(frame.f_code.co_filename)
         in_project = (
-            path.is_relative_to(_PROJECT_ROOT) and "site-packages" not in path.parts
+            path.is_relative_to(_PROJECT_ROOT)
+            and "site-packages" not in path.parts
+            and not (above and path.is_relative_to(above))
         )
         if in_project or not ours:
             name = path.relative_to(_PROJECT_ROOT) if in_project else path.name
@@ -307,7 +312,7 @@ def _describe_with_chain(error: BaseException) -> str:
         if isinstance(link, StatementError):
             drivers |= {id(link.orig), id(getattr(link.orig, "__cause__", None))}
         if link is not error and id(link) not in drivers:
-            below.append(describe_error(link) + _raised_at(link))
+            below.append(describe_error(link) + raised_at(link))
     summary = describe_error(error)
     return (
         f"{summary} (from {', '.join(_shortened(iter(below)))})" if below else summary

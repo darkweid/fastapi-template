@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 import logging
+from pathlib import Path
 import re
 import sys
 import time
@@ -22,6 +23,7 @@ from src.core.errors.describe import (
     describe_database_error,
     describe_integrity_error,
     is_database_outage,
+    raised_at,
     reportable,
     sqlstate_of,
 )
@@ -54,6 +56,7 @@ BASE_SECURITY_HEADERS = {
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
 }
+_DATABASE_LAYER = Path(__file__).parent / "database"
 DOCS_PATHS = frozenset({"/openapi.json", "/redoc"})
 
 # A handshake refused with a response is an HTTP answer under names of its own.
@@ -194,7 +197,10 @@ def _answer_database_error(
     failure = scrubbed(summary, exc)
     sentry_sdk.capture_exception(failure)
     if is_database_outage(exc):
-        logger.error(f"Database unavailable at {path}: {summary}")
+        # No traceback: an outage fails every request. The innermost frame is
+        # always the connect listener's or the repository base's.
+        place = raised_at(exc, above=_DATABASE_LAYER)
+        logger.error(f"Database unavailable at {path}: {summary}{place}")
         return JSONResponse(
             status_code=503,
             content=format_error_response(
