@@ -1,4 +1,9 @@
 ---
+- name: Find the operator's address
+  ansible.builtin.import_role:
+    name: base
+    tasks_from: operator_address
+
 # One call with every key: exclusive: true in a loop would keep only the last one.
 - name: Compare the operators' keys with the list
   ansible.posix.authorized_key:
@@ -16,10 +21,8 @@
 # For the address this run comes from, so a Match block counts as it will at the
 # next login.
 - name: Read what the server requires of a key
-  ansible.builtin.shell: >-
-    sudo -n /usr/sbin/sshd -T
-    -C "user=ops,host=${SSH_CONNECTION%% *},addr=${SSH_CONNECTION%% *}"
-  become: false
+  ansible.builtin.command: >-
+    /usr/sbin/sshd -T -C user=ops,host={{ base_operator_address }},addr={{ base_operator_address }}
   register: users_ops_sshd_effective
   changed_when: false
   check_mode: false
@@ -66,12 +69,12 @@
     # own sshd by another way proves nothing here.
     - name: Log in with the listed keys only
       ansible.builtin.command: printenv USERS_OPS_LISTED_KEYS_ONLY
-      become: false
       register: users_ops_login
       changed_when: false
       failed_when: false
       ignore_unreachable: true
       vars:
+        ansible_become: false
         # First on the command line, and ssh keeps the first value it is given: a
         # ProxyJump in ansible_ssh_common_args applies to the inner ssh only. The
         # default of 10 seconds is too short to find and touch a hardware key.

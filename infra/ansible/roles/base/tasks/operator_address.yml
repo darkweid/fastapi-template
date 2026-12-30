@@ -1,0 +1,25 @@
+---
+# sudo drops SSH_CONNECTION, and an ansible_become variable beats the become keyword, so
+# this is a variable too.
+- name: Read the address this run comes from
+  ansible.builtin.command: printenv SSH_CONNECTION
+  vars:
+    ansible_become: false
+  register: base_ssh_connection
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Refuse to go on without that address
+  ansible.builtin.assert:
+    that: base_ssh_connection.stdout is match('[0-9a-fA-F]*[.:][0-9a-fA-F.:]*(%[^ ,]+)? [0-9]+ ')
+    fail_msg: >-
+      The address this run comes from is unknown (SSH_CONNECTION is
+      "{{ base_ssh_connection.stdout }}"), so sshd's settings for it cannot be checked.
+      Run this over SSH, and without -e ansible_become: the playbooks set become
+      themselves.
+    quiet: true
+
+- name: Keep the address
+  ansible.builtin.set_fact:
+    base_operator_address: "{{ base_ssh_connection.stdout.split() | first }}"

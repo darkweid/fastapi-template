@@ -26,6 +26,7 @@ provision_with() {
         -e "ansible_ssh_private_key_file=$keys/$login" \
         -e "ansible_ssh_extra_args='-i $keys/rsa'" \
         -e "ansible_ssh_common_args='${common_args:-}'" \
+        ${extra_var:+-e "$extra_var"} \
         -e "{\"users_ops_authorized_keys\": [\"$options$(cat "$keys/$listed.pub")\"]}"
 }
 
@@ -84,6 +85,11 @@ provision_with ops2 ops2
 ops_login ops2 || fail "ops cannot log in with the listed key"
 if ops_login ops; then fail "a key that left the list still logs in"; fi
 
+# Extra vars beat every task, so sudo hides the address there. No check may be skipped,
+# not even for a list that changes nothing.
+echo "== ansible_become as an extra var"
+extra_var="ansible_become=true" refused_with="address this run comes from is unknown" refuse ops2 ops2
+
 echo "== the operator's own key in authorized_keys2 alone, on a server that still reads it"
 sudo sed -i '/^AuthorizedKeysFile/d' /etc/ssh/sshd_config.d/00-hardening.conf
 sudo systemctl restart ssh.socket ssh.service
@@ -97,10 +103,11 @@ ops_login ops || fail "ops cannot log in with a key added back"
 ops_login ops2 || fail "ops lost a key that is still listed"
 if ops_login rsa; then fail "sshd still reads authorized_keys2"; fi
 
-# The inventory names this machine's key through a template.
+# The inventory names this machine's key through a template, and may set become itself.
 echo "== a change of the list with the key the inventory names"
 sudo sed -i '/ ci-ops2$/d' /home/ops/.ssh/authorized_keys
-.venv/bin/ansible-playbook -i tests/ci/inventory playbooks/site.yml
+printf '[app_servers:vars]\nansible_become=True\n' > "$keys/become.ini"
+.venv/bin/ansible-playbook -i tests/ci/inventory -i "$keys/become.ini" playbooks/site.yml
 ops_login ops2 || fail "the listed key was not added back"
 
 echo "== an authorized_keys2 that sshd no longer reads changes nothing"

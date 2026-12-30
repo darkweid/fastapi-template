@@ -1,4 +1,10 @@
 ---
+# First, so that a refusal changes nothing.
+- name: Find the operator's address
+  ansible.builtin.import_role:
+    name: base
+    tasks_from: operator_address
+
 - name: Install the SSH server
   ansible.builtin.apt:
     name: openssh-server
@@ -97,10 +103,8 @@
 
 # A Match Address block shows only to the address it names.
 - name: Read the effective settings for ops at the operator's address
-  ansible.builtin.shell: >-
-    sudo -n /usr/sbin/sshd -T
-    -C "user=ops,host=${SSH_CONNECTION%% *},addr=${SSH_CONNECTION%% *}"
-  become: false
+  ansible.builtin.command: >-
+    /usr/sbin/sshd -T -C user=ops,host={{ base_operator_address }},addr={{ base_operator_address }}
   register: sshd_effective_operator
   changed_when: false
   check_mode: false

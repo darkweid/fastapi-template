@@ -18,11 +18,14 @@ sshd_started() {
 }
 before="$(sshd_started)"
 
+become="${RUNNER_TEMP:?}/ansible-ci/become.ini"
+printf '[app_servers:vars]\nansible_become=True\n' > "$become"
+
 provision() {
     echo "== $1"
     printf '%b\n' "$1" | sudo tee "$planted" >/dev/null
     .venv/bin/ansible-playbook -i tests/ci/inventory playbooks/site.yml \
-        -e "ansible_ssh_common_args='$from_second_address'" 2>&1
+        -e "ansible_ssh_common_args='$from_second_address'" "${@:2}" 2>&1
 }
 
 ops_login() {
@@ -32,7 +35,7 @@ ops_login() {
 }
 
 refuse() {
-    if output="$(provision "$1")"; then
+    if output="$(provision "$@")"; then
         printf '%s\n' "$output"
         echo "FAIL: the run accepted this provider drop-in" >&2
         exit 1
@@ -52,6 +55,7 @@ refuse 'AllowUsers ubuntu'
 refuse 'Match User ops\n    AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2'
 refuse 'Match User deploy\n    AuthorizedKeysFile /etc/ssh/provider_keys'
 refuse 'Match Address 127.0.0.2\n    PasswordAuthentication yes'
+refuse 'Match Address 127.0.0.2\n    PasswordAuthentication yes' -i "$become"
 
 # This address reads authorized_keys2 alone, so the file must survive the refused run,
 # and the login must work on the configuration that run left behind.
@@ -67,7 +71,7 @@ sudo rm "$planted"
 sudo systemctl restart ssh.socket ssh.service
 sudo rm "$second_file"
 
-provision 'Match Address 127.0.0.2\n    PasswordAuthentication no' || {
+provision 'Match Address 127.0.0.2\n    PasswordAuthentication no' -i "$become" || {
     echo "FAIL: the run refused a block that changes nothing" >&2
     exit 1
 }
