@@ -55,3 +55,10 @@ def test_a_nul_in_the_event_type_is_refused() -> None:
     """Bound into the query it fails in the driver, and the list answers 500."""
     with pytest.raises(ValidationError):
         EventLogListParams(event_type="note\x00")
+
+
+def test_an_unknown_object_type_is_refused() -> None:
+    """The column takes any string, so a misspelled filter would read as "no such
+    events"."""
+    with pytest.raises(ValidationError):
+        EventLogListParams(object_type="usr")

@@ -115,6 +115,53 @@ async def test_the_chain_reverses_and_reapplies(
     assert EXPECTED_TABLES <= set(tables)
 
 
+async def test_event_object_types_survive_the_change_to_text_and_back(
+    scratch_database: ScratchDatabase,
+) -> None:
+    """The enum stored member names and the column stores values: a row kept as
+    `USER` would no longer match the `user` filter."""
+
+    async def alembic(*command: str) -> None:
+        result = await asyncio.to_thread(
+            subprocess.run,
+            [sys.executable, "-m", "alembic", *command],
+            capture_output=True,
+            text=True,
+            cwd=REPO_ROOT,
+            env=scratch_database.alembic_env,
+        )
+        assert result.returncode == 0, result.stderr
+
+    async def stored() -> list[str | None]:
+        async with scratch_database.engine.connect() as connection:
+            rows = await connection.scalars(
+                text("SELECT object_type::text FROM event_logs ORDER BY event_type")
+            )
+            return list(rows)
+
+    await alembic("downgrade", "b7e2d94c60a1")
+    async with scratch_database.engine.begin() as connection:
+        await connection.execute(
+            text(
+                "INSERT INTO event_logs"
+                " (id, actor_type, object_type, event_type, payload, created_at)"
+                " VALUES (gen_random_uuid(), 'SYSTEM', 'USER', 'a', '{}', now()),"
+                " (gen_random_uuid(), 'SYSTEM', 'NOTE', 'b', '{}', now()),"
+                " (gen_random_uuid(), 'SYSTEM', NULL, 'c', '{}', now())"
+            )
+        )
+
+    await alembic("upgrade", "c4a9e1f7b352")
+    assert await stored() == ["user", "note", None]
+    async with scratch_database.engine.connect() as connection:
+        assert not await connection.scalar(
+            text("SELECT count(*) FROM pg_type WHERE typname = 'objecttype'")
+        )
+
+    await alembic("downgrade", "b7e2d94c60a1")
+    assert await stored() == ["USER", "NOTE", None]
+
+
 NEW_VALUE_MIGRATION = """
 from alembic import op
 

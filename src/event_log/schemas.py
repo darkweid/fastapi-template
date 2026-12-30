@@ -16,7 +16,8 @@ class EventLogViewModel(Base):
     # per identity store the project has, and only the project knows how many
     # that is. A fork that needs names adds a use case of its own over this.
     actor_id: UUID | None
-    object_type: ObjectType | None
+    # Not `ObjectType`: a row outlives the type a project has since removed.
+    object_type: str | None
     object_id: UUID | None
     event_type: str
     payload: dict[str, Any]

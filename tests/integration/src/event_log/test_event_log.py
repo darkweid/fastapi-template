@@ -138,6 +138,28 @@ async def test_a_stored_address_survives_response_serialization(
     assert response.model_dump(mode="json")["items"][0]["ip_address"] == "2001:db8::42"
 
 
+async def test_a_type_the_code_does_not_know_is_stored_and_served(
+    db_session: AsyncSession,
+) -> None:
+    """A new object type needs no migration, and a removed one leaves its rows
+    readable."""
+    object_id = uuid4()
+    await db_session.execute(
+        insert(EventLog).values(
+            actor_type=ActorType.SYSTEM,
+            object_type="invoice",
+            object_id=object_id,
+            event_type="invoice.paid",
+        )
+    )
+
+    page = await EventLogService(EventLogRepository(), db_session).get_paginated_list(
+        PaginationParams(page=1, size=50), object_type="invoice", object_id=object_id
+    )
+
+    assert [item.object_type for item in page.items] == ["invoice"]
+
+
 async def test_page_query_needs_no_sort_node(db_session: AsyncSession) -> None:
     """`ix_event_logs_created_at` carries the order `ListQuery` asks for; without
     that, reading the newest fifty rows sorts the whole table first."""
