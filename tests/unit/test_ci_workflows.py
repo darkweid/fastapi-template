@@ -36,7 +36,7 @@ def _steps() -> list[tuple[str, dict[str, Any]]]:
 
 def test_the_deploy_has_time_left_after_it_waited_for_another_one() -> None:
     """Cut off in the middle, it leaves the box between two versions."""
-    [script] = [s["run"] for s in CD["deploy"]["steps"] if s.get("id") == "deploy"]
+    script = _step(CD["deploy"], "Deploy over SSH")["run"]
     [wait] = re.findall(r"flock -w (\d+)", script)
 
     assert CD["deploy"]["timeout-minutes"] * 60 >= int(wait) + 30 * 60
@@ -209,25 +209,28 @@ def test_the_gate_waits_outside_the_deploy_queue() -> None:
     }
 
 
+def _notify(
+    job: str, tmp_path: Path, curl: str, **env: str
+) -> subprocess.CompletedProcess[str]:
+    """Runs the job's Telegram step with this shell line in place of curl."""
+    stub = tmp_path / "curl"
+    stub.write_text(f"#!/bin/sh\n{curl}\n")
+    stub.chmod(0o755)
+    script = _step(CD[job], "Telegram notification")["run"]
+    return subprocess.run(
+        ["bash", "-e", "-c", EXPRESSION.sub("x", script)],
+        cwd=tmp_path,
+        env={"PATH": f"{tmp_path}:{os.environ['PATH']}"} | env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 @pytest.mark.parametrize("job", ["deploy", "gate-alert"])
 def test_a_telegram_failure_does_not_fail_the_run(job: str, tmp_path: Path) -> None:
     """A red run after a deploy that worked sends someone to roll it back."""
-    [script] = [
-        step["run"]
-        for step in CD[job]["steps"]
-        if step.get("name") == "Telegram notification"
-    ]
-    curl = tmp_path / "curl"
-    curl.write_text("#!/bin/sh\nexit 22\n")
-    curl.chmod(0o755)
-
-    result = subprocess.run(
-        ["bash", "-e", "-c", EXPRESSION.sub("x", script)],
-        cwd=tmp_path,
-        env={"PATH": f"{tmp_path}:{os.environ['PATH']}"},
-        capture_output=True,
-        text=True,
-    )
+    result = _notify(job, tmp_path, "exit 22")
 
     assert result.returncode == 0, result.stderr
     assert "::warning::" in result.stdout
@@ -235,19 +238,8 @@ def test_a_telegram_failure_does_not_fail_the_run(job: str, tmp_path: Path) -> N
 
 def _notification(job: str, tmp_path: Path, **env: str) -> str:
     """The message the job's Telegram step hands to curl."""
-    curl = tmp_path / "curl"
-    curl.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
-    curl.chmod(0o755)
-    script = _step(CD[job], "Telegram notification")["run"]
-
-    result = subprocess.run(
-        ["bash", "-e", "-c", EXPRESSION.sub("x", script)],
-        cwd=tmp_path,
-        env={"PATH": f"{tmp_path}:{os.environ['PATH']}"} | env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+    result = _notify(job, tmp_path, 'printf "%s\\n" "$@"', **env)
+    assert result.returncode == 0, result.stderr
     return result.stdout
 
 

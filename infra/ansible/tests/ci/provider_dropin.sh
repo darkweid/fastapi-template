@@ -8,6 +8,11 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 export ANSIBLE_CONFIG="$PWD/ansible.cfg"
 
+fail() {
+    echo "FAIL: $*" >&2
+    exit 1
+}
+
 planted=/etc/ssh/sshd_config.d/10-provider.conf
 second_file=/home/ops/.ssh/authorized_keys2
 trap 'sudo rm -f "$planted" "$second_file"' EXIT
@@ -37,18 +42,11 @@ ops_login() {
 refuse() {
     if output="$(provision "$@")"; then
         printf '%s\n' "$output"
-        echo "FAIL: the run accepted this provider drop-in" >&2
-        exit 1
+        fail "the run accepted this provider drop-in"
     fi
     printf '%s\n' "$output"
-    grep -q "overrides or adds to it" <<<"$output" || {
-        echo "FAIL: the run failed for another reason" >&2
-        exit 1
-    }
-    [ "$(sshd_started)" = "$before" ] || {
-        echo "FAIL: sshd restarted on the configuration the run refused" >&2
-        exit 1
-    }
+    grep -q "overrides or adds to it" <<<"$output" || fail "the run failed for another reason"
+    [ "$(sshd_started)" = "$before" ] || fail "sshd restarted on the configuration the run refused"
 }
 
 refuse 'AllowUsers ubuntu'
@@ -64,18 +62,12 @@ refuse 'Match LocalAddress 127.0.0.1\n    PasswordAuthentication yes'
 sudo cp -p /home/ops/.ssh/authorized_keys "$second_file"
 refuse 'Match Address 127.0.0.2\n    AuthorizedKeysFile .ssh/authorized_keys2'
 sudo systemctl restart ssh.socket ssh.service
-ops_login || {
-    echo "FAIL: the refused run locked ops out" >&2
-    exit 1
-}
+ops_login || fail "the refused run locked ops out"
 # While the file is still there: sshd reads nothing else for this address.
 sudo rm "$planted"
 sudo systemctl restart ssh.socket ssh.service
 sudo rm "$second_file"
 
-provision 'Match Address 127.0.0.2 LocalPort 22022\n    PasswordAuthentication no' -i "$become" || {
-    echo "FAIL: the run refused a block that changes nothing" >&2
-    exit 1
-}
+provision 'Match Address 127.0.0.2 LocalPort 22022\n    PasswordAuthentication no' -i "$become" || fail "the run refused a block that changes nothing"
 
 echo "OK"
