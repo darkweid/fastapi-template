@@ -52,6 +52,7 @@ fi
 # Completed with the box's resource profile once .env has passed check_env
 # (below); nothing runs compose before that.
 COMPOSE=(docker compose --env-file .env -f infra/docker-compose.yml)
+PROJECT="$(sed -n 's/^name: //p' infra/docker-compose.yml)"
 RESOURCE_PROFILE_PATTERN='^[a-z0-9][a-z0-9_-]*$'
 
 # A new app container gets this long to turn healthy before it is removed. The
@@ -378,14 +379,46 @@ database_revision() {
   ' 2>/dev/null || true
 }
 
+# compose does not look into a mounted file, and `git checkout` replaced this one: a
+# running container still holds the previous one.
+redis_runs_shipped_conf() {
+  "${COMPOSE[@]}" exec -T redis cat /etc/redis/redis.conf | cmp -s - infra/redis.conf
+}
+
+# Starts a second Redis on the shipped file, with the command of the service but an
+# empty volume in place of its data. compose publishes no port for it and gives it no
+# service name, so nothing talks to it.
+redis_conf_starts() {
+  local result=0
+  REDIS_TRIAL="${PROJECT}-redis-trial"
+  docker rm -f -v "$REDIS_TRIAL" >/dev/null 2>&1 || true
+  if ! "${COMPOSE[@]}" run -d --no-deps --name "$REDIS_TRIAL" -v /data redis >/dev/null \
+    || ! wait_until_healthy "$REDIS_TRIAL" "$REDIS_TRIAL"; then
+    result=1
+    # Redis quotes the setting it refuses, and the password is one.
+    docker logs --tail 20 "$REDIS_TRIAL" 2>&1 | grep -v requirepass || true
+  fi
+  remove_redis_trial
+  return "$result"
+}
+
+remove_redis_trial() {
+  if [ -n "$REDIS_TRIAL" ]; then
+    docker rm -f -v "$REDIS_TRIAL" >/dev/null || true
+    REDIS_TRIAL=""
+  fi
+}
+
 # What a deploy leaves behind, printed on every exit, a failed step's included.
 report_state() {
   local service id images="" image revision
   echo "[deploy] state:"
-  for service in app worker scheduler; do
+  for service in app worker scheduler redis; do
     for id in $(service_ids "$service"); do
-      image="$(docker inspect -f '{{.Image}}' "$id")"
-      images="${images}${image}"$'\n'
+      if [ "$service" != "redis" ]; then
+        image="$(docker inspect -f '{{.Image}}' "$id")"
+        images="${images}${image}"$'\n'
+      fi
       echo "[deploy]   $(container_names "$id"): $(docker inspect -f '{{.Config.Image}} ({{.Image}}), {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
     done
   done
@@ -406,7 +439,7 @@ report_state() {
 # Every BUILD=0 deploy leaves a tagged sha- image behind, so the disk grows until a
 # pull fails. Only this application's images: the box may hold those of others.
 prune_images() {
-  local ref project
+  local ref
   for ref in $(docker image ls --filter "reference=${APP_IMAGE%:*}" --filter "until=168h" --format '{{.Repository}}:{{.Tag}}'); do
     case "$ref" in
       "$APP_IMAGE" | "$LAST_GOOD_IMAGE" | *:"<none>") ;;
@@ -415,8 +448,7 @@ prune_images() {
     esac
   done
   # What a rebuild on the box left without a tag.
-  project="$(sed -n 's/^name: //p' infra/docker-compose.yml)"
-  docker image prune -f --filter "until=168h" --filter "label=com.docker.compose.project=${project}" || return 1
+  docker image prune -f --filter "until=168h" --filter "label=com.docker.compose.project=${PROJECT}" || return 1
   docker builder prune -f --filter "until=168h"
 }
 
@@ -462,7 +494,8 @@ echo "[deploy] testing the nginx configuration"
 "${COMPOSE[@]}" run --rm --no-deps nginx nginx -t
 
 REVISION_BEFORE=""
-trap 'report_state || true' EXIT
+REDIS_TRIAL=""
+trap 'remove_redis_trial; report_state || true' EXIT
 
 # Until a deploy has succeeded, the version to go back to is the one serving now. It
 # is tagged before the build, which may take its only tag. Empty on a first deploy.
@@ -507,11 +540,18 @@ else
   "${COMPOSE[@]}" pull app
 fi
 
+# Before `up`, which recreates Redis on the new file as well when its service changed.
+if ! redis_runs_shipped_conf; then
+  echo "[deploy] trying infra/redis.conf in a throwaway container"
+  if ! redis_conf_starts; then
+    echo "[deploy] Redis does not start on infra/redis.conf; the running one was not touched"
+    exit 1
+  fi
+fi
+
 echo "[deploy] starting data services"
 "${COMPOSE[@]}" up -d --wait postgres redis
-# compose does not look into a mounted file, and `git checkout` replaced this one: the
-# running container still holds the previous one.
-if ! "${COMPOSE[@]}" exec -T redis cat /etc/redis/redis.conf | cmp -s - infra/redis.conf; then
+if ! redis_runs_shipped_conf; then
   echo "[deploy] infra/redis.conf changed; recreating redis"
   "${COMPOSE[@]}" up -d --no-deps --force-recreate --wait redis
 fi

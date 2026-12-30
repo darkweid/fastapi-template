@@ -294,13 +294,50 @@ def test_redis_restarts_only_on_a_changed_configuration(running: DeployBox) -> N
     [redis] = running.ids("redis")
     assert running.deploy("v2").returncode == 0
     assert running.ids("redis") == [redis]
+    assert not [call for call in running.state["calls"] if "redis-trial" in call]
     with (running.root / "infra/redis.conf").open("a") as conf:
         conf.write("maxclients 500\n")
 
     result = running.deploy("v3")
 
     assert result.returncode == 0, result.stdout
-    assert running.ids("redis") != [redis]
+    [recreated] = running.ids("redis")
+    assert recreated != redis
+
+
+@pytest.mark.parametrize("service_changed", [False, True])
+def test_a_redis_configuration_that_does_not_start_leaves_redis_alone(
+    running: DeployBox, service_changed: bool
+) -> None:
+    """Every session, rate limit and queued task goes through the running one."""
+    [redis] = running.ids("redis")
+    running.set(outdated=["redis"] if service_changed else [])
+    with (running.root / "infra/redis.conf").open("a") as conf:
+        conf.write("no-such-directive yes\n")
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 1
+    assert running.ids("redis") == [redis]
+    assert running.versions() == _all_on("v1")
+    assert "FATAL CONFIG FILE ERROR" in result.stdout
+    assert "the-password" not in result.stdout
+    assert re.search(r"redis-1: redis \(redis\), running healthy", result.stdout)
+
+
+def test_an_interrupted_trial_of_redis_does_not_block_the_next_one(
+    running: DeployBox,
+) -> None:
+    with (running.root / "infra/redis.conf").open("a") as conf:
+        conf.write("maxclients 500\n")
+    running.plan("kill", "run -d")
+    running.deploy("v2")
+    assert len(running.ids("redis")) == 2
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 0, result.stdout
+    assert len(running.ids("redis")) == 1
 
 
 @pytest.mark.parametrize(

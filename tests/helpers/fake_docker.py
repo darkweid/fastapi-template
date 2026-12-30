@@ -207,6 +207,8 @@ def run_one_off(args: list[str]) -> None:
             raise Failed("alembic: migration failed")
         state["revision"] = state["head"]
         state["backup"].append("migrations")
+    elif args[:2] == ["-d", "--name"] and args[3:] == ["-v", "/data", "redis"]:
+        create("redis", name=args[2])
     elif args[:-1] == ["-T", "-u", "postgres", "postgres", "sh", "-c"]:
         POSTGRES_DIR.mkdir(exist_ok=True)
         script = args[-1].replace("/var/lib/postgresql", str(POSTGRES_DIR))
@@ -251,7 +253,7 @@ def up(args: list[str]) -> None:
             c["name"]
             for service in services
             for c in containers(service)
-            if health(c, final=True) != "healthy"
+            if c["status"] != "running" or health(c, final=True) != "healthy"
         ]
         if bad:
             raise Failed(f"container {bad[0]} is unhealthy")
@@ -379,7 +381,10 @@ def docker(argv: list[str]) -> None:
     elif command == "image":
         image(args)
     elif command == "logs":
-        print("app log line")
+        if by_id(args[-1])["service"] == "redis":
+            print("*** FATAL CONFIG FILE ERROR ***\n>>> 'requirepass the-password'")
+        else:
+            print("app log line")
     elif command in ("builder", "login", "logout"):
         pass
     else:
