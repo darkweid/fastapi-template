@@ -329,7 +329,7 @@ jobs:
           workdir="$(mktemp -d)/initialized"
           git clone --quiet "file://$PWD" "$workdir"
           cd "$workdir"
-          "$HOST_PYTHON" scripts/ops/init_project.py --name ci-project --title "CI Project" --subnet 10.42.7.0/24
+          "$HOST_PYTHON" -m scripts.ops.init_project --name ci-project --title "CI Project" --subnet 10.42.7.0/24
           if git grep -n -e 'template-' -e 'name: fastapi-template' -- infra Makefile; then
             echo "init-project left a template name behind" >&2
             exit 1

@@ -607,20 +607,12 @@ def test_main_reports_a_refusal_with_exit_code_1(
     assert "NAME must be" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("start", ["script", "module"])
-def test_both_ways_to_start_reach_the_gate(template_repo: Path, start: str) -> None:
-    """`make init-project` runs the file by path, where `scripts` is not importable."""
-    if start == "script":
-        command = [str(REPO_ROOT / "scripts/ops/init_project.py")]
-        directory = template_repo
-    else:
-        command = ["-m", "scripts.ops.init_project"]
-        directory = REPO_ROOT
-
+def test_the_module_starts_on_its_own_and_reaches_the_gate(template_repo: Path) -> None:
+    """`make init-project` starts it with the host's python3."""
     result = subprocess.run(
-        [sys.executable, "-E", *command]
+        [sys.executable, "-E", "-m", "scripts.ops.init_project"]
         + ["--name", "myapp", "--root", str(template_repo)],
-        cwd=directory,
+        cwd=REPO_ROOT,
         capture_output=True,
         text=True,
         check=False,

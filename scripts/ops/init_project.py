@@ -22,11 +22,7 @@ import sys
 import tempfile
 from typing import Union
 
-try:
-    from scripts.ops import check_env
-except ModuleNotFoundError:
-    # Started by path, as make does: only this directory is importable then.
-    import check_env  # type: ignore[no-redef]
+from scripts.ops import check_env
 
 Network = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
 
