@@ -13,6 +13,7 @@ from sentry_sdk.types import Breadcrumb, BreadcrumbHint, Event, Hint, SpanJSON
 from loggers import get_logger
 from src.core.errors.describe import reportable
 from src.core.errors.log_scrubbing import logged_stand_in
+from src.core.request_context import get_request_id
 from src.main.config import config
 
 if TYPE_CHECKING:
@@ -111,6 +112,9 @@ def _scrubbing(before_send: BeforeSend | None) -> BeforeSend:
         edited = before_send(event, hint) if before_send else event
         if edited is not None:
             _scrub_event(edited, hint)
+            # The task id in a worker, as in the log lines.
+            if request_id := get_request_id():
+                edited.setdefault("tags", {})["request_id"] = request_id
         return edited
 
     return scrub_and_send
@@ -157,7 +161,7 @@ def init_sentry(
         integrations=[
             # `level` sends every record at or above it to Sentry Logs with its
             # arguments and `extra`, past `before_send` and `before_breadcrumb`:
-            # logs ship from stdout, never to Sentry. INFO and up stay scrubbed
+            # logs ship from the container, never to Sentry. INFO and up stay scrubbed
             # breadcrumbs, and only CRITICAL and up become events.
             LoggingIntegration(
                 level=None,

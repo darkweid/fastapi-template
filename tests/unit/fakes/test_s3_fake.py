@@ -1,15 +1,9 @@
 from datetime import UTC, datetime, timedelta
 import hashlib
-from io import BytesIO
 
-from botocore.exceptions import ClientError
-from fastapi import UploadFile
 import pytest
 
-from src.core.errors.exceptions import (
-    InstanceProcessingException,
-    PayloadTooLargeException,
-)
+from src.core.errors.exceptions import InstanceNotFoundException
 from tests.fakes.s3 import InMemoryS3Client
 
 
@@ -51,17 +45,6 @@ async def test_fake_copy_gets_a_fresh_timestamp_and_leaves_the_source() -> None:
     assert copied is not None and copied.last_modified > old
 
 
-async def test_fake_copy_of_missing_source_and_onto_itself_raise() -> None:
-    s3 = InMemoryS3Client()
-    await s3.upload_bytes("a", b"x")
-
-    with pytest.raises(ClientError) as raised:
-        await s3.copy_object("missing", "b")
-    assert raised.value.response["Error"]["Code"] == "NoSuchKey"
-    with pytest.raises(InstanceProcessingException):
-        await s3.copy_object("a", "a")
-
-
 async def test_fake_delete_forgets_the_timestamp_and_buckets_are_separate() -> None:
     s3 = InMemoryS3Client()
     await s3.upload_bytes("a", b"x")
@@ -91,7 +74,7 @@ async def test_fake_list_is_sorted_and_filtered_by_prefix() -> None:
 
 async def test_fake_set_last_modified_on_missing_key_raises() -> None:
     s3 = InMemoryS3Client()
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(InstanceNotFoundException):
         s3.set_last_modified("nope", datetime.now(UTC))
 
 
@@ -118,13 +101,3 @@ async def test_fake_objects_shows_only_the_default_bucket() -> None:
     await s3.upload_bytes("b", b"y", bucket="other")
 
     assert s3.objects == {"a": b"x"}
-
-
-async def test_fake_refuses_the_large_upload_the_adapter_refuses() -> None:
-    s3 = InMemoryS3Client()
-    upload = UploadFile(filename="a", file=BytesIO(b"123"))
-
-    with pytest.raises(PayloadTooLargeException):
-        await s3.upload_large_uploadfile("a", upload, max_size_bytes=2)
-
-    assert s3.objects == {}

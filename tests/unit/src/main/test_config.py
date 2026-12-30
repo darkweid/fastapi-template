@@ -1,4 +1,9 @@
-from pydantic import ValidationError
+from collections.abc import Iterator
+import json
+from pathlib import Path
+from typing import Any, get_args
+
+from pydantic import BaseModel, ValidationError
 import pytest
 from redis.connection import parse_url
 from sqlalchemy.engine import make_url
@@ -6,6 +11,7 @@ from sqlalchemy.engine import make_url
 from src.main.config import (
     AppConfig,
     CacheConfig,
+    Config,
     JWTConfig,
     PostgresConfig,
     RedisConfig,
@@ -44,6 +50,20 @@ def _base_app_config_data() -> dict[str, object]:
     }
 
 
+def test_a_browser_can_read_the_headers_a_client_acts_on() -> None:
+    """With credentials `*` is a literal name, so each header is listed: without its
+    request id a front end cannot say which request failed."""
+    example = Path(__file__).parents[4] / ".env.example"
+    [exposed] = [
+        json.loads(line.partition("=")[2])
+        for line in example.read_text().splitlines()
+        if line.startswith("CORS_EXPOSE_HEADERS=")
+    ]
+
+    assert {"Retry-After", "X-Request-ID"} <= set(exposed)
+    assert AppConfig.model_fields["CORS_EXPOSE_HEADERS"].default == exposed
+
+
 def test_parse_cors_list_json_string() -> None:
     data = _base_app_config_data()
     data["CORS_ALLOWED_ORIGINS"] = '["https://a.com", "https://b.com"]'
@@ -60,6 +80,14 @@ def test_parse_cors_list_semicolon_delimiter() -> None:
     app_config = AppConfig(**data)
 
     assert app_config.CORS_ALLOWED_METHODS == ["GET", "POST", "PUT"]
+
+
+def test_cors_methods_are_read_in_any_case() -> None:
+    """Starlette compares them as text, and a browser sends `GET`."""
+    data = _base_app_config_data()
+    data["CORS_ALLOWED_METHODS"] = "get,Patch,*"
+
+    assert AppConfig(**data).CORS_ALLOWED_METHODS == ["GET", "PATCH", "*"]
 
 
 def test_parse_trust_proxy_hosts_json_string() -> None:
@@ -117,6 +145,129 @@ def test_app_config_allows_wildcard_origin_without_credentials() -> None:
     app_config = AppConfig(**data)
 
     assert app_config.CORS_ALLOWED_ORIGINS == ["*"]
+
+
+@pytest.mark.parametrize("name", ["CORS_ALLOWED_ORIGINS", "TRUST_PROXY_HOSTS"])
+@pytest.mark.parametrize(
+    "value",
+    ["['10.0.0.1']", '["10.0.0.1",]', '["10.0.0.1"', "[10.0.0.1]", "[1]", " [ "],
+)
+def test_a_value_that_only_looks_like_a_json_list_fails_startup(
+    name: str, value: str
+) -> None:
+    """Split at the commas instead, it became entries that match nothing."""
+    data = {**_base_app_config_data(), name: value}
+
+    with pytest.raises(ValidationError, match="is not a JSON list") as caught:
+        AppConfig(**data)
+
+    assert name in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://app.example.com",
+        "http://localhost:3000",
+        "http://[::1]:3000",
+        "https://xn--e1afmkfd.example",
+        "capacitor://localhost",
+    ],
+)
+def test_an_origin_as_a_browser_sends_it_is_accepted(origin: str) -> None:
+    data = {**_base_app_config_data(), "CORS_ALLOWED_ORIGINS": origin}
+
+    assert AppConfig(**data).CORS_ALLOWED_ORIGINS == [origin]
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://app.example.com/",
+        "https://app.example.com/login",
+        "https://app.example.com?x=1",
+        "app.example.com",
+        "https://App.example.com",
+        "https://*.example.com",
+        "https://user:pass@app.example.com",
+        "https://app.example.com:443",
+        "http://app.example.com:80",
+        "http://app.example.com:99999",
+        "https://a.example https://b.example",
+        "https://пример.example",
+        "'https://app.example.com'",
+        "https://app.example.com\n",
+    ],
+)
+@pytest.mark.parametrize("credentials", [True, False])
+def test_an_origin_no_browser_sends_fails_startup(
+    origin: str, credentials: bool
+) -> None:
+    """Starlette compares text, so each of these allowed nobody in silence."""
+    data = _base_app_config_data()
+    data["CORS_ALLOWED_ORIGINS"] = ["https://ok.example.com", origin]
+    data["CORS_ALLOWED_CREDENTIALS"] = credentials
+
+    with pytest.raises(ValidationError, match="entry 2 is not an origin"):
+        AppConfig(**data)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "nginx",
+        "10.0.0.256",
+        "'10.0.0.1'",
+        "::ffff:10.0.0.1",
+        "::ffff:10.0.0.0/104",
+        "::ffff:0:0/96",
+        "10.0.0.5:80",
+        "",
+    ],
+)
+def test_a_proxy_entry_that_matches_nothing_fails_startup(entry: str) -> None:
+    """Every client then shares the proxy's own address, and one rate limit."""
+    data = {**_base_app_config_data(), "TRUST_PROXY_HOSTS": ["127.0.0.1", entry]}
+
+    with pytest.raises(
+        ValidationError, match=r"TRUST_PROXY_HOSTS entries number \[2\]"
+    ):
+        AppConfig(**data)
+
+
+def _sections(annotation: Any) -> Iterator[type[BaseModel]]:
+    """Every model reachable from the fields of `annotation`."""
+    for argument in get_args(annotation):
+        yield from _sections(argument)
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        yield annotation
+        for field in annotation.model_fields.values():
+            yield from _sections(field.annotation)
+
+
+SECTIONS = list(dict.fromkeys(_sections(Config)))
+
+
+@pytest.mark.parametrize("section", SECTIONS, ids=lambda section: section.__name__)
+def test_a_startup_error_names_the_setting_and_never_its_value(
+    section: type[BaseModel],
+) -> None:
+    """It is printed into the deploy log, and a refused value is often a password."""
+    assert section.model_config.get("hide_input_in_errors") is True
+
+    secret = "hunter2"
+    with pytest.raises(ValidationError) as caught:
+        section.model_validate(dict.fromkeys(section.model_fields, [{secret: secret}]))
+
+    named = {str(error["loc"][0]) for error in caught.value.errors()}
+    assert named
+    assert all(name in str(caught.value) for name in named)
+    assert secret not in str(caught.value)
+
+
+def test_every_section_is_walked() -> None:
+    assert {Config, AppConfig, JWTConfig, PostgresConfig, RedisConfig} <= set(SECTIONS)
+    assert len(SECTIONS) == len(Config.model_fields) + 1
 
 
 def test_cache_config_defaults() -> None:
@@ -387,6 +538,11 @@ def test_s3_disabled_needs_no_credentials() -> None:
 def test_s3_enabled_requires_credentials() -> None:
     with pytest.raises(ValidationError, match="S3_ENABLED=true requires"):
         S3Config(S3_ENABLED=True, S3_BUCKET_NAME="b")  # missing the rest
+
+
+def test_a_link_lifetime_s3_cannot_sign_stops_the_start() -> None:
+    with pytest.raises(ValidationError, match="S3_PRE_SIGNED_URL_SECONDS"):
+        S3Config(S3_PRE_SIGNED_URL_SECONDS=604801)
 
 
 def test_redis_dsn_escapes_special_characters_in_password() -> None:

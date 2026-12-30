@@ -1,14 +1,17 @@
 import asyncio
 from collections.abc import AsyncIterator
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
+from fastapi import Response
 import pytest
 from redis.asyncio import Redis
 import redis.exceptions as redis_exc
 
 from src.core.limiter import FastAPILimiter
 from src.core.limiter.depends import RateLimiter
+from src.core.limiter.fallback import InMemoryWindows
 from src.core.redis.degradation import RedisDegradationReporter
+from tests.helpers.requests import build_request
 
 PREFIX = "contract-limiter"
 WINDOW_MS = 60_000
@@ -19,10 +22,10 @@ async def limiter_redis(real_redis: Redis) -> AsyncIterator[Redis]:
     """Initialize the class-level limiter on the real instance and put back what
     was there: `init` rewrites the class prefix for the rest of the session."""
     previous = (FastAPILimiter.redis, FastAPILimiter.lua_sha, FastAPILimiter.prefix)
-    previous_state = (RateLimiter._fallback_windows, RateLimiter._degradation_reporter)
+    previous_state = (RateLimiter._fallback, RateLimiter._degradation_reporter)
     await FastAPILimiter.init(real_redis, prefix=PREFIX)
     # Class-level, so another test's outage would otherwise carry into this one.
-    RateLimiter._fallback_windows = {}
+    RateLimiter._fallback = InMemoryWindows()
     # The quiet window would mask a recovery reported by the wrong operation.
     RateLimiter._degradation_reporter = RedisDegradationReporter(
         "RateLimiter", recovery_quiet_ms=0
@@ -31,9 +34,7 @@ async def limiter_redis(real_redis: Redis) -> AsyncIterator[Redis]:
         yield real_redis
     finally:
         FastAPILimiter.redis, FastAPILimiter.lua_sha, FastAPILimiter.prefix = previous
-        RateLimiter._fallback_windows, RateLimiter._degradation_reporter = (
-            previous_state
-        )
+        RateLimiter._fallback, RateLimiter._degradation_reporter = previous_state
 
 
 async def test_the_window_admits_the_limit_then_answers_the_wait(
@@ -143,3 +144,27 @@ async def test_a_refused_call_never_answers_zero(limiter_redis: Redis) -> None:
 
     assert answers
     assert min(answers) >= 1
+
+
+async def endpoint() -> None:
+    return None
+
+
+async def test_two_limits_on_one_route_keep_windows_of_their_own(
+    limiter_redis: Redis,
+) -> None:
+    """On one key every request counted twice, and the window that came first set
+    the lifetime of both."""
+    refused = AsyncMock()
+    burst = RateLimiter(times=2, seconds=1, callback=refused)
+    hourly = RateLimiter(times=3, hours=1, callback=refused)
+    request = build_request(endpoint=endpoint)
+
+    for _ in range(2):
+        await burst(request, Response())
+        await hourly(request, Response())
+
+    refused.assert_not_awaited()
+    [hourly_key] = await limiter_redis.keys(f"{PREFIX}:*:3/3600000")
+    assert await limiter_redis.get(hourly_key) == "2"
+    assert await limiter_redis.pttl(hourly_key) > WINDOW_MS

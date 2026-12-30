@@ -1,6 +1,7 @@
 from functools import lru_cache
 import json
 import os
+import re
 from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlparse, urlsplit
 
@@ -9,6 +10,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SecretStr,
+    StringConstraints,
     field_validator,
     model_validator,
 )
@@ -18,20 +20,50 @@ from src.core.proxy_headers import (
     MIN_TRUSTED_IPV4_PREFIX,
     MIN_TRUSTED_IPV6_PREFIX,
     too_wide_trusted_networks,
+    unmatchable_trusted_hosts,
 )
 
 # Shortest secret the app accepts anywhere. Matches the HMAC-SHA256 block size,
 # which is the weakest signature the JWT algorithm allowlist permits.
 SECRET_MIN_LENGTH = 32
 
+# An Origin header as a browser writes it, the default port left out. Any scheme:
+# a mobile shell sends `capacitor://localhost`.
+_ORIGIN = re.compile(
+    r"(?P<scheme>[a-z][a-z0-9+.-]*)://"
+    r"(?:[a-z0-9_.-]+|\[[0-9a-f:.]+\])"
+    r"(?::(?P<port>[1-9][0-9]{0,4}))?"
+)
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 
-class S3Config(BaseSettings):
+
+def _is_origin(value: str) -> bool:
+    match = _ORIGIN.fullmatch(value)
+    if match is None:
+        return False
+    port = int(match["port"] or 0)
+    return port <= 65535 and port != _DEFAULT_PORTS.get(match["scheme"])
+
+
+class Section(BaseSettings):
+    """
+    Every section extends this one.
+
+    A failed validation is printed with the setting's name and without its value:
+    the value is often a password, and the error ends up in the deploy log.
+    """
+
+    model_config = SettingsConfigDict(extra="ignore", hide_input_in_errors=True)
+
+
+class S3Config(Section):
     S3_ENABLED: bool = False
     S3_BUCKET_NAME: str | None = None
     S3_ACCESS_KEY_ID: str | None = None
     S3_SECRET_ACCESS_KEY: str | None = None
     S3_REGION_NAME: str | None = None
-    S3_PRE_SIGNED_URL_SECONDS: int = Field(300, gt=0)
+    # At most 7 days, the longest lifetime S3 signs.
+    S3_PRE_SIGNED_URL_SECONDS: int = Field(300, gt=0, le=604800)
     S3_ENDPOINT_URL: str | None = None
     S3_ADDRESSING_STYLE: str | None = None
     S3_SIGNATURE_VERSION: str = "s3v4"
@@ -43,8 +75,6 @@ class S3Config(BaseSettings):
     S3_RETRY_MAX_ATTEMPTS: int = Field(3, gt=0)
     S3_RETRY_MODE: str = "standard"
     S3_MAX_UPLOAD_SIZE_BYTES: int = Field(20 * 1024 * 1024, gt=0)
-
-    model_config = SettingsConfigDict(extra="ignore")
 
     @field_validator(
         "S3_ENDPOINT_URL",
@@ -96,7 +126,7 @@ class S3Config(BaseSettings):
         return self
 
 
-class BroadcastingConfig(BaseSettings):
+class BroadcastingConfig(Section):
     EMAIL_SERVER: str
     EMAIL_PORT: int
     EMAIL_PASSWORD: str
@@ -109,10 +139,8 @@ class BroadcastingConfig(BaseSettings):
     EMAIL_STARTTLS: bool
     VALIDATE_CERTS: bool
 
-    model_config = SettingsConfigDict(extra="ignore")
 
-
-class RedisConfig(BaseSettings):
+class RedisConfig(Section):
     REDIS_HOST: str
     REDIS_PORT: int
     REDIS_PASSWORD: str
@@ -120,8 +148,6 @@ class RedisConfig(BaseSettings):
     REDIS_TASKS_DATABASE: str = "1"
     # Per client and process. A command above it waits for a free connection.
     REDIS_MAX_CONNECTIONS: int = Field(50, gt=0)
-
-    model_config = SettingsConfigDict(extra="ignore")
 
     @property
     def dsn(self) -> str:
@@ -151,7 +177,7 @@ _INVALID_CACHE_REDIS_URL = (
 )
 
 
-class CacheConfig(BaseSettings):
+class CacheConfig(Section):
     CACHE_ENABLED: bool = True
     CACHE_DEFAULT_TTL: int = Field(60, gt=0)
     CACHE_KEY_PREFIX: str = "cache"
@@ -159,10 +185,6 @@ class CacheConfig(BaseSettings):
     # the API and the worker alike, to an instance of its own, which may run an
     # eviction policy. SecretStr because the URL carries that instance's password.
     CACHE_REDIS_URL: SecretStr = SecretStr("")
-
-    # SecretStr masks the value once parsed, but a validation error still echoes
-    # the raw input, password included, into the deploy log.
-    model_config = SettingsConfigDict(extra="ignore", hide_input_in_errors=True)
 
     @field_validator("CACHE_REDIS_URL")
     @classmethod
@@ -205,20 +227,16 @@ class CacheConfig(BaseSettings):
         return url if url and self.CACHE_ENABLED else None
 
 
-class SentryConfig(BaseSettings):
+class SentryConfig(Section):
     SENTRY_DSN: str | None = None
     SENTRY_ENV: str = "development"
     SENTRY_ENABLED: bool = False
 
-    model_config = SettingsConfigDict(extra="ignore")
 
-
-class HttpConfig(BaseSettings):
+class HttpConfig(Section):
     # Sent on every outgoing request (src/core/http). Blank derives
     # "<project-name>/<VERSION>" from PROJECT_NAME and VERSION.
     HTTP_USER_AGENT: str = Field("", max_length=256)
-
-    model_config = SettingsConfigDict(extra="ignore")
 
     @field_validator("HTTP_USER_AGENT")
     @classmethod
@@ -229,15 +247,13 @@ class HttpConfig(BaseSettings):
         return value.strip()
 
 
-class CookieConfig(BaseSettings):
+class CookieConfig(Section):
     """Policy for auth cookies. Applied by TokenCookieResponder."""
 
     COOKIE_SECURE: bool = True
     COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
     COOKIE_DOMAIN: str | None = None
     CSRF_SECRET_KEY: str = Field(min_length=SECRET_MIN_LENGTH)
-
-    model_config = SettingsConfigDict(extra="ignore")
 
     @field_validator("COOKIE_DOMAIN", mode="before")
     @classmethod
@@ -265,7 +281,7 @@ class CookieConfig(BaseSettings):
         return self
 
 
-class JWTConfig(BaseSettings):
+class JWTConfig(Section):
     # A signing key shorter than the HMAC block size weakens HS256 and is almost
     # always a placeholder left over from .env.example.
     JWT_USER_SECRET_KEY: str = Field(min_length=SECRET_MIN_LENGTH)
@@ -295,8 +311,6 @@ class JWTConfig(BaseSettings):
     # bound only shortens the time a thief has after each rotation.
     REFRESH_TOKEN_REUSE_GRACE_SECONDS: int = Field(30, ge=0, le=60)
 
-    model_config = SettingsConfigDict(extra="ignore")
-
     @model_validator(mode="after")
     def reject_shared_secrets(self) -> JWTConfig:
         """A shared signing secret would let a token minted for one realm or one
@@ -314,7 +328,7 @@ class JWTConfig(BaseSettings):
         return self
 
 
-class PostgresConfig(BaseSettings):
+class PostgresConfig(Section):
     DB_ECHO: bool
 
     POSTGRES_USER: str
@@ -340,8 +354,6 @@ class PostgresConfig(BaseSettings):
     # The tasks pool runs batch jobs that cap their own statements, so it only
     # gets the idle-in-transaction limit, and a longer one.
     DB_TASKS_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS: float = Field(300, ge=0)
-
-    model_config = SettingsConfigDict(extra="ignore")
 
     @field_validator("POSTGRES_DB")
     @classmethod
@@ -380,7 +392,7 @@ class PostgresConfig(BaseSettings):
         )
 
 
-class AppConfig(BaseSettings):
+class AppConfig(Section):
     VERSION: str
     DEBUG: bool = False
     TESTING: bool = False
@@ -390,22 +402,26 @@ class AppConfig(BaseSettings):
     LOG_LEVEL: str
 
     # NoDecode: pydantic-settings would otherwise require strict JSON in the
-    # env file; parse_cors_list below accepts a comma/semicolon list too.
+    # env file; parse_list below accepts a comma/semicolon list too.
     CORS_ALLOWED_ORIGINS: Annotated[list[str], NoDecode] = Field([])
     CORS_ALLOWED_CREDENTIALS: bool = True
-    CORS_ALLOWED_METHODS: Annotated[list[str], NoDecode] = Field(["*"])
+    CORS_ALLOWED_METHODS: Annotated[
+        list[Annotated[str, StringConstraints(to_upper=True)]], NoDecode
+    ] = Field(["*"])
     CORS_ALLOWED_HEADERS: Annotated[list[str], NoDecode] = Field(["*"])
     # A browser reads "*" as a literal name on a request with credentials.
-    CORS_EXPOSE_HEADERS: Annotated[list[str], NoDecode] = Field(["*", "Retry-After"])
+    CORS_EXPOSE_HEADERS: Annotated[list[str], NoDecode] = Field(
+        ["*", "Retry-After", "X-Request-ID"]
+    )
 
     TRUST_PROXY_HEADERS: bool
-    # Loopback plus the address range compose hands out on app-network
-    # (infra/docker-compose.yml), which nginx always sits in. The range leaves
-    # out the network's gateway on purpose: Docker forwards every published-port
-    # connection it proxies, each IPv6 client included, from the gateway, so a
-    # trusted gateway lets any such client forge X-Forwarded-For.
+    # Loopback plus the address ranges compose hands out on app-network
+    # (infra/docker-compose.yml), which nginx always sits in. The ranges leave
+    # out the network's gateways on purpose: Docker forwards every published-port
+    # connection it proxies from a gateway, so a trusted gateway lets any such
+    # client forge X-Forwarded-For.
     TRUST_PROXY_HOSTS: Annotated[list[str], NoDecode] = Field(
-        ["127.0.0.1", "::1", "172.30.0.128/25"]
+        ["127.0.0.1", "::1", "172.30.0.128/25", "fd2b:584c:9394:0:8000::/65"]
     )
 
     PROJECT_NAME: str
@@ -422,8 +438,6 @@ class AppConfig(BaseSettings):
     DOCS_USERNAME: str = ""
     DOCS_PASSWORD: str = ""
 
-    model_config = SettingsConfigDict(extra="ignore")
-
     @field_validator(
         "CORS_ALLOWED_ORIGINS",
         "CORS_ALLOWED_METHODS",
@@ -433,18 +447,39 @@ class AppConfig(BaseSettings):
         mode="before",
     )
     @classmethod
-    def parse_cors_list(cls, v: Any) -> list[str]:
+    def parse_list(cls, v: Any) -> list[str]:
+        """A JSON list, or items separated by commas or semicolons."""
         if isinstance(v, list):
             return v
-        if isinstance(v, str) and v.strip().startswith("[") and v.strip().endswith("]"):
+        if v.strip().startswith("["):
             try:
                 parsed = json.loads(v)
-                if isinstance(parsed, list):
-                    return [str(item) for item in parsed]
             except json.JSONDecodeError:
-                pass
+                parsed = None
+            if not isinstance(parsed, list) or not all(
+                isinstance(item, str) for item in parsed
+            ):
+                raise ValueError(
+                    'starts with "[" and is not a JSON list of strings: write '
+                    '["a","b"] with double quotes, or a,b'
+                )
+            return [item.strip() for item in parsed]
         sep = "," if "," in v else ";"
         return [item.strip() for item in v.split(sep) if item.strip()]
+
+    @field_validator("CORS_ALLOWED_ORIGINS")
+    @classmethod
+    def reject_what_no_browser_sends(cls, origins: list[str]) -> list[str]:
+        """Origins are compared as text, so any other spelling allows nobody and
+        nothing says so."""
+        for position, origin in enumerate(origins, start=1):
+            if origin not in ("*", "null") and not _is_origin(origin):
+                raise ValueError(
+                    f"entry {position} is not an origin as a browser sends it: "
+                    "scheme://host or scheme://host:port in lowercase, without a "
+                    "path, a trailing slash, a wildcard or the default port"
+                )
+        return origins
 
     @field_validator("PUBLIC_BASE_URL")
     @classmethod
@@ -502,8 +537,7 @@ class AppConfig(BaseSettings):
         resolver has no honest end to start from and the rate limiter ends up
         keyed by a value the caller writes. `0.0.0.0/0` and `::/0` are that
         wildcard spelled as a range, so a range wider than the prefix floor is
-        refused too. List the edge addresses or ranges instead - for a CDN, the
-        published ranges of that CDN.
+        refused too. List the edge addresses or ranges instead.
         """
         if "*" in [host.strip() for host in self.TRUST_PROXY_HOSTS]:
             raise ValueError(
@@ -517,6 +551,12 @@ class AppConfig(BaseSettings):
                 f"/{MIN_TRUSTED_IPV4_PREFIX} (IPv4) or /{MIN_TRUSTED_IPV6_PREFIX} "
                 "(IPv6) and would trust hops any caller controls: list the "
                 "proxy addresses or narrower ranges instead."
+            )
+        if unmatchable := unmatchable_trusted_hosts(self.TRUST_PROXY_HOSTS):
+            raise ValueError(
+                f"TRUST_PROXY_HOSTS entries number {unmatchable} match no proxy: "
+                "list IP addresses or CIDR ranges without a port, and an "
+                "IPv4 one as 10.0.0.5, not ::ffff:10.0.0.5."
             )
         return self
 
@@ -561,7 +601,7 @@ class Config(BaseModel):
     postgres: PostgresConfig
     broadcasting: BroadcastingConfig
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", hide_input_in_errors=True)
 
 
 @lru_cache

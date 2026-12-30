@@ -7,7 +7,8 @@
 # nginx cannot parse (400, and 494 for oversized headers), a method outside the
 # API's set (405, TRACE included), an overlong URI (414), an oversized body
 # (413), a Host that differs from the TLS name the connection was opened for
-# (421), an app that is down or too slow (502/504), and a probe asked for from
+# (421), a client over the flood limits of main.conf (429), an app that is down or
+# too slow (502/504), and a probe asked for from
 # outside the private networks (403, answered as 404). A malformed request line
 # (`/%00`) is refused before the Host header is read, by whichever server is the
 # default one, which is why that server carries these pages too.
@@ -24,6 +25,7 @@ error_page 405 = @error_method_not_allowed;
 error_page 413 = @error_payload_too_large;
 error_page 414 /__nginx_error/uri_too_long;
 error_page 421 = @error_misdirected_request;
+error_page 429 = @error_rate_limited;
 error_page 502 = @error_bad_gateway;
 error_page 504 = @error_gateway_timeout;
 
@@ -95,6 +97,19 @@ location @error_misdirected_request {
     add_header Vary Origin always;
     add_header X-Request-ID $request_id always;
     return 421 '{"code":"misdirected_request","message":"The request was sent to the wrong host"}';
+}
+
+# One second gives a client back 100 requests (limit_req_zone in main.conf).
+location @error_rate_limited {
+    default_type application/json;
+    include /etc/nginx/conf.d/security_headers.inc;
+    add_header Access-Control-Allow-Origin $http_origin always;
+    add_header Access-Control-Allow-Credentials true always;
+    add_header Access-Control-Expose-Headers "Retry-After, X-Request-ID" always;
+    add_header Vary Origin always;
+    add_header X-Request-ID $request_id always;
+    add_header Retry-After 1 always;
+    return 429 '{"code":"rate_limited","message":"Too many requests","retry_after":1}';
 }
 
 location @error_bad_gateway {

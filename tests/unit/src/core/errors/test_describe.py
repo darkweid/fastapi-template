@@ -1,3 +1,4 @@
+from collections.abc import Callable
 import traceback
 from typing import Any
 
@@ -7,8 +8,10 @@ from asyncpg.exceptions import (
     InterfaceError as AsyncpgInterfaceError,
     UniqueViolationError,
 )
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, EndpointConnectionError
+from fastapi import FastAPI
 from fastapi.exceptions import ResponseValidationError
+from fastapi.testclient import TestClient
 from multidict import CIMultiDict, CIMultiDictProxy
 from pydantic import (
     AliasChoices,
@@ -16,8 +19,11 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    TypeAdapter,
     ValidationError,
+    field_validator,
 )
+from pydantic_core import PydanticCustomError
 import pytest
 from redis.exceptions import ResponseError
 from sqlalchemy.exc import (
@@ -76,6 +82,10 @@ RAW_CLIENT_ERRORS = [
     ),
     UniqueViolationError(f"duplicate key ({SECRET})"),
     AsyncpgInterfaceError(f"cannot use {SECRET}"),
+    EndpointConnectionError(endpoint_url=f"https://bucket.invalid/{SECRET}"),
+    ClientError({"Error": {"Message": SECRET}}, "GetObject"),
+    # The codec quotes a character, and the error holds the whole text.
+    UnicodeError(f"label too long: {SECRET}"),
 ]
 
 ECHOING = [
@@ -184,7 +194,7 @@ def test_an_error_printed_with_an_echoing_one_is_replaced(error: RuntimeError) -
     stand_in = reportable(error)
 
     assert SECRET not in "".join(traceback.format_exception(stand_in))
-    assert str(stand_in) == "RuntimeError (from DBAPIError driver=DriverError)"
+    assert "DBAPIError driver=DriverError" in str(stand_in)
 
 
 @pytest.mark.parametrize(
@@ -193,7 +203,7 @@ def test_an_error_printed_with_an_echoing_one_is_replaced(error: RuntimeError) -
 def test_a_client_error_under_another_one_is_replaced(cause: Exception) -> None:
     stand_in = reportable(wrapping(cause))
 
-    assert str(stand_in) == f"RuntimeError (from {type(cause).__name__})"
+    assert str(stand_in) == f"RuntimeError (from {describe_error(cause)})"
     assert SECRET not in "".join(traceback.format_exception(stand_in))
 
 
@@ -219,8 +229,22 @@ def test_a_chain_longer_than_the_recursion_limit_is_walked_to_its_end() -> None:
         error = outer
 
     assert str(reportable(error)) == (
-        "RuntimeError (from DBAPIError driver=DriverError)"
+        "RuntimeError (from RuntimeError, DBAPIError driver=DriverError)"
     )
+
+
+def test_a_long_chain_keeps_its_two_ends() -> None:
+    error: BaseException = database_error()
+    for number in range(30):
+        outer = type(f"Attempt{number}", (RuntimeError,), {})()
+        outer.__cause__ = error
+        error = outer
+
+    text = str(reportable(error))
+
+    assert "Attempt28, " in text
+    assert "20 more" in text
+    assert text.endswith("Attempt0, DBAPIError driver=DriverError)")
 
 
 def test_a_cycle_through_a_group_ends() -> None:
@@ -253,7 +277,7 @@ def test_a_refusal_by_a_mail_server_is_named_by_its_code() -> None:
         ("a\nb", "ClientError"),
         ("NoSuchKey\n", "ClientError"),
         ("x" * 65, "ClientError"),
-        (404, "ClientError"),
+        (404, "ClientError code=404"),
         (None, "ClientError"),
     ],
 )
@@ -262,11 +286,24 @@ def test_an_s3_refusal_is_named_by_a_safe_code_only(
 ) -> None:
     response: Any = {"Error": {"Code": code, "Message": SECRET}}
 
-    assert describe_error(ClientError(response, "GetObject")) == expected
+    assert describe_error(ClientError(response, SECRET)) == expected
 
 
-def test_an_s3_refusal_without_an_error_part_is_named_by_its_class() -> None:
-    assert describe_error(ClientError({}, "GetObject")) == "ClientError"
+def test_an_s3_refusal_names_its_operation_and_status() -> None:
+    response: Any = {
+        "Error": {"Code": "AccessDenied", "Message": SECRET},
+        "ResponseMetadata": {"HTTPStatusCode": 403},
+    }
+
+    assert describe_error(ClientError(response, "PutObject")) == (
+        "ClientError code=AccessDenied operation=PutObject status=403"
+    )
+
+
+def test_an_s3_refusal_without_an_error_part_is_named_by_its_operation() -> None:
+    assert describe_error(ClientError({}, "GetObject")) == (
+        "ClientError operation=GetObject"
+    )
 
 
 class Line(BaseModel):
@@ -304,3 +341,195 @@ def test_a_location_holds_declared_names_only(payload: Any, expected: str) -> No
         Order.model_validate(payload)
 
     assert describe_error(caught.value) == f"Order: {expected}"
+
+
+def test_an_undeclared_key_at_the_top_is_not_named() -> None:
+    with pytest.raises(ValidationError) as caught:
+        Line.model_validate({SECRET: 1})
+
+    assert describe_error(caught.value) == "Line: *: extra_forbidden"
+
+
+def raised(error: BaseException) -> BaseException:
+    """`error` with the traceback of the place that raised it."""
+    try:
+        raise error
+    except BaseException as caught:  # noqa: B036
+        return caught
+
+
+def echoed_by_the_message(secret: str) -> BaseException:
+    return DBAPIError("SELECT 1", None, ValueError(secret))
+
+
+def echoed_by_the_arguments(secret: str) -> BaseException:
+    return UniqueViolationError("duplicate key", {"email": secret})
+
+
+def echoed_by_the_cause(secret: str) -> BaseException:
+    error = RuntimeError("wrapped")
+    error.__cause__ = raised(UniqueViolationError(secret))
+    return error
+
+
+def echoed_by_the_context(secret: str) -> BaseException:
+    error = RuntimeError("wrapped")
+    error.__context__ = raised(UniqueViolationError(secret))
+    return error
+
+
+def echoed_by_a_group(secret: str) -> BaseException:
+    member = raised(UniqueViolationError(secret))
+    return ExceptionGroup(secret, [ExceptionGroup(secret, [member])])  # type: ignore[list-item]
+
+
+def echoed_by_a_plain_neighbour(secret: str) -> BaseException:
+    return ExceptionGroup(
+        "several", [UniqueViolationError("duplicate"), ValueError(secret)]
+    )
+
+
+def echoed_by_a_note(secret: str) -> BaseException:
+    cause = UniqueViolationError("duplicate key")
+    cause.add_note(secret)
+    error = RuntimeError("wrapped")
+    error.add_note(secret)
+    error.__cause__ = cause
+    return error
+
+
+def echoed_by_the_driver_detail(secret: str) -> BaseException:
+    driver_error = UniqueViolationError("duplicate key")
+    driver_error.detail = f"Key (email)=({secret}) already exists."  # type: ignore[attr-defined]
+    adapted = ValueError(f"DETAIL: {driver_error.detail}")  # type: ignore[attr-defined]
+    adapted.__cause__ = driver_error
+    error = DBAPIError("INSERT", None, adapted)
+    error.__cause__ = adapted
+    return error
+
+
+def echoed_by_pydantic(secret: str) -> BaseException:
+    class Payload(BaseModel):
+        age: int
+        name: str = ""
+
+        @field_validator("name")
+        @classmethod
+        def refuse(cls, value: str) -> str:
+            raise PydanticCustomError("refused", "not {name}", {"name": value})
+
+    with pytest.raises(ValidationError) as caught:
+        Payload.model_validate({"age": secret, "name": secret})
+    return caught.value
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        echoed_by_the_message,
+        echoed_by_the_arguments,
+        echoed_by_the_cause,
+        echoed_by_the_context,
+        echoed_by_a_group,
+        echoed_by_a_plain_neighbour,
+        echoed_by_a_note,
+        echoed_by_the_driver_detail,
+        echoed_by_pydantic,
+    ],
+)
+def test_no_part_of_an_error_carries_the_input_out(
+    build: Callable[[str], BaseException],
+) -> None:
+    # Joined here: a traceback prints source lines, this file's among them.
+    secret = "@".join(("somebody", "example.com"))
+    error = raised(build(secret))
+
+    for stand_in in (scrub(error), reportable(error)):
+        printed = "".join(
+            traceback.TracebackException.from_exception(stand_in).format()
+        )
+        assert secret not in printed
+        assert secret not in repr(stand_in)
+        assert "test_describe.py" in printed
+
+
+def fail_deep_inside() -> None:
+    raise KeyError(SECRET)
+
+
+def fail_in_the_database() -> None:
+    try:
+        fail_deep_inside()
+    except KeyError as error:
+        raise database_error() from error
+
+
+@pytest.mark.parametrize("wrap", ["cause", "group"])
+def test_a_stand_in_says_where_the_fault_was(wrap: str) -> None:
+    """The traceback of a wrapper or a task group ends where the fault was
+    collected; the one of the fault leaves with the chain."""
+    with pytest.raises(DBAPIError) as caught:
+        fail_in_the_database()
+    if wrap == "cause":
+        error: Exception = RuntimeError("wrapped")
+        error.__cause__ = caught.value
+    else:
+        error = ExceptionGroup("several", [caught.value])
+
+    text = str(reportable(error))
+
+    file = "tests/unit/src/core/errors/test_describe.py"
+    database_line = fail_in_the_database.__code__.co_firstlineno + 4
+    root_line = fail_deep_inside.__code__.co_firstlineno + 1
+    assert (
+        f"DBAPIError driver=DriverError at {file}:{database_line} fail_in_the_database"
+        in text
+    )
+    assert f"KeyError at {file}:{root_line} fail_deep_inside" in text
+    assert SECRET not in text
+
+
+def test_an_error_raised_inside_a_library_is_placed_where_we_called_it() -> None:
+    with pytest.raises(ValidationError) as caught:
+        TypeAdapter(int).validate_python(SECRET)
+    with pytest.raises(ValueError) as in_library:
+        URL("http://[" + SECRET)
+    error = ExceptionGroup("several", [caught.value, in_library.value])
+
+    text = str(reportable(error))
+
+    assert text.count("test_describe.py:") == 2, text
+
+
+class Row(BaseModel):
+    amount: int
+    by_email: dict[str, int] = {}
+
+
+def test_a_response_that_does_not_fit_its_model_names_the_fields() -> None:
+    """Its rows come from the database: the values, and the keys of a dict, are
+    user data, the names of the fields are ours."""
+    app = FastAPI()
+
+    @app.get("/rows", response_model=list[Row])
+    async def list_rows() -> Any:
+        return [{"amount": SECRET, "by_email": {SECRET: SECRET}}] * 50
+
+    with pytest.raises(ResponseValidationError) as caught:
+        TestClient(app).get("/rows")
+    assert SECRET in str(caught.value)
+
+    assert str(reportable(caught.value)) == (
+        "ResponseValidationError in list_rows: response.*.amount: int_parsing; "
+        "response.*.by_email.*: int_parsing"
+    )
+
+
+def test_a_scrubbed_error_below_another_keeps_its_summary() -> None:
+    error = wrapping(scrub(database_error("22000")))
+    error.__context__ = database_error()
+    error.__suppress_context__ = False
+
+    assert "ScrubbedError: DBAPIError driver=DriverError sqlstate=22000" in str(
+        reportable(error)
+    )

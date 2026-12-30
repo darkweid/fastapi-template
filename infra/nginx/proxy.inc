@@ -40,7 +40,18 @@ proxy_hide_header Permissions-Policy;
 proxy_next_upstream error timeout;
 proxy_connect_timeout 5s;
 
+# The flood limits of main.conf. They sit in the locations, not on the server, so
+# /ready/ and /health/ below stay out of them.
 location / {
+    limit_req zone=api_requests burst=400 nodelay;
+    limit_conn api_connections 200;
+    proxy_pass http://app_service_upstream;
+}
+
+# A budget of its own: an outside monitor that shares an address with a busy
+# client still gets its answer.
+location = /live/ {
+    limit_req zone=liveness_requests burst=20 nodelay;
     proxy_pass http://app_service_upstream;
 }
 
@@ -49,16 +60,17 @@ location / {
 # outage, so only a caller on a private network reaches them - a load balancer
 # or monitor on the provider's private network, a container on app-network.
 # Everyone else gets the JSON 404 a missing route answers (error_pages.inc).
-# The app-network gateway is denied before the private ranges are allowed:
-# Docker forwards the published-port connections it proxies from there, every
-# IPv6 client included, so allowing it would open the probes to the internet.
-# It is the gateway pinned in infra/docker-compose.yml; change the two together.
+# The app-network gateways are denied before the private ranges are allowed:
+# Docker forwards the published-port connections it proxies from there, so
+# allowing them would open the probes to the internet. They are the gateways
+# pinned in infra/docker-compose.yml; change them together.
 # From the box itself, probe the app container directly instead:
 # `docker compose exec app wget -qO- http://127.0.0.1:8001/ready/`.
 location ~ ^/(health|ready)/$ {
     allow 127.0.0.1;
     allow ::1;
     deny 172.30.0.1;
+    deny fd2b:584c:9394::1;
     allow 10.0.0.0/8;
     allow 172.16.0.0/12;
     allow 192.168.0.0/16;

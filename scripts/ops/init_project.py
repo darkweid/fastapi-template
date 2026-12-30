@@ -1,6 +1,7 @@
 """Turns a fresh copy of the template into a named project: compose project,
-container, image, volume and network names, optionally the pinned subnet with
-the values that move with it, and a `.env` with generated secrets.
+container, image, volume and network names, the pinned IPv6 subnet and, on
+request, the IPv4 one with the values that move with them, and a `.env` with
+generated secrets.
 
 Runs once, on the host, before the virtualenv exists: standard library only,
 and syntax the macOS system python3 (3.9) still reads."""
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import hashlib
 import ipaddress
 import os
 from pathlib import Path
@@ -18,12 +20,15 @@ import shutil
 import subprocess  # nosec B404
 import sys
 import tempfile
+from typing import Union
 
 try:
     from scripts.ops import check_env
 except ModuleNotFoundError:
     # Started by path, as make does: only this directory is importable then.
     import check_env  # type: ignore[no-redef]
+
+Network = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
 
 DEFAULT_SUBNET = ipaddress.IPv4Network("172.30.0.0/24")
 SLUG_PATTERN = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
@@ -56,10 +61,16 @@ NAME_PREFIX_COUNTS = {
     "infra/deploy/deploy.sh": 1,
     "Makefile": 1,
 }
-# Files holding an address of the default subnet: the network itself, the
+# Files holding an address of the default subnets: the network itself, the
 # TRUST_PROXY_HOSTS default and its example, and the gateway nginx denies on
 # the probes. They move together (see the comment on app-network in compose).
 SUBNET_ADDRESS_COUNTS = {
+    COMPOSE_FILE: 3,
+    "src/main/config.py": 1,
+    ENV_EXAMPLE_FILE: 3,
+    "infra/nginx/proxy.inc": 1,
+}
+IPV6_ADDRESS_COUNTS = {
     COMPOSE_FILE: 3,
     "src/main/config.py": 1,
     ENV_EXAMPLE_FILE: 3,
@@ -71,7 +82,12 @@ NETWORK_NAME_LINE = "    name: app-network\n"
 PROJECT_NAME_LINE = re.compile(r"^PROJECT_NAME=.*$", re.MULTILINE)
 # The three addresses of the default subnet, never a prefix of a longer one
 # (172.30.0.1 is a prefix of 172.30.0.128).
-DEFAULT_SUBNET_ADDRESS = re.compile(r"(?<![\d.])172\.30\.0\.(0/24|128/25|1)(?![\d./])")
+DEFAULT_SUBNET_ADDRESS = re.compile(
+    r"(?<![\d.])172\.30\.0\.(?:(?P<subnet>0/24)|(?P<range>128/25)|1)(?![\d./])"
+)
+DEFAULT_IPV6_ADDRESS = re.compile(
+    r"fd2b:584c:9394:(?:(?P<subnet>:/64)|(?P<range>0:8000::/65)|:1)(?![\da-f:./])"
+)
 # Signing secrets, distinct per purpose (docs/readme/bootstrap.md, "Signing
 # secrets"). Matched by suffix, so the keys a new realm adds to .env.example
 # are generated without touching this script.
@@ -81,7 +97,9 @@ SECRET_KEY_SUFFIX = "_SECRET_KEY"  # nosec B105
 PASSWORD_KEYS = ("POSTGRES_PASSWORD", "REDIS_PASSWORD", "DOCS_PASSWORD")
 SECRET_BYTES = 48
 PASSWORD_BYTES = 32
-EDITED_FILES = tuple(sorted(set(NAME_PREFIX_COUNTS) | set(SUBNET_ADDRESS_COUNTS)))
+EDITED_FILES = tuple(
+    sorted({*NAME_PREFIX_COUNTS, *SUBNET_ADDRESS_COUNTS, *IPV6_ADDRESS_COUNTS})
+)
 
 
 class InitError(Exception):
@@ -152,14 +170,22 @@ class Options:
     dry_run: bool
 
 
-def gateway_address(subnet: ipaddress.IPv4Network) -> ipaddress.IPv4Address:
+def ipv6_subnet(name: str) -> ipaddress.IPv6Network:
+    """A private /64 of the project's own. Docker refuses two networks on one
+    subnet, so it comes from the name, which already differs on a shared host."""
+    prefix = b"\xfd" + hashlib.sha256(name.encode()).digest()[:5]
+    return ipaddress.IPv6Network((prefix.ljust(16, b"\0"), 64))
+
+
+def gateway_address(subnet: Network) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
     return subnet.network_address + 1
 
 
-def trusted_proxy_range(subnet: ipaddress.IPv4Network) -> ipaddress.IPv4Network:
+def trusted_proxy_range(subnet: Network) -> Network:
     """The upper half of the subnet: where compose hands out container
     addresses, the gateway left outside it."""
-    return ipaddress.IPv4Network((int(subnet.network_address) + 128, 25))
+    _, upper = subnet.subnets()
+    return upper
 
 
 def _replace_counted(path: str, text: str, old: str, new: str, expected: int) -> str:
@@ -172,20 +198,20 @@ def _replace_counted(path: str, text: str, old: str, new: str, expected: int) ->
     return text.replace(old, new)
 
 
-def _move_subnet(path: str, text: str, subnet: ipaddress.IPv4Network) -> str:
+def _move_subnet(
+    path: str, text: str, default: re.Pattern[str], subnet: Network, expected: int
+) -> str:
     replacements = {
-        "0/24": str(subnet),
-        "128/25": str(trusted_proxy_range(subnet)),
-        "1": str(gateway_address(subnet)),
+        "subnet": str(subnet),
+        "range": str(trusted_proxy_range(subnet)),
+        None: str(gateway_address(subnet)),
     }
-    moved, found = DEFAULT_SUBNET_ADDRESS.subn(
-        lambda match: replacements[match.group(1)], text
-    )
-    expected = SUBNET_ADDRESS_COUNTS[path]
+    moved, found = default.subn(lambda match: replacements[match.lastgroup], text)
     if found != expected:
         raise InitError(
-            f"{path}: expected {expected} address(es) of {DEFAULT_SUBNET}, "
-            f"found {found}; update scripts/ops/init_project.py before running it"
+            f"{path}: expected {expected} IPv{subnet.version} address(es) of the "
+            f"default subnet, found {found}; update scripts/ops/init_project.py "
+            "before running it"
         )
     return moved
 
@@ -222,7 +248,21 @@ def plan_edits(root: Path, options: Options) -> dict[str, str]:
                 path, text, NETWORK_NAME_LINE, f"    name: {options.name}-network\n", 1
             )
         if path in SUBNET_ADDRESS_COUNTS and options.subnet != DEFAULT_SUBNET:
-            text = _move_subnet(path, text, options.subnet)
+            text = _move_subnet(
+                path,
+                text,
+                DEFAULT_SUBNET_ADDRESS,
+                options.subnet,
+                SUBNET_ADDRESS_COUNTS[path],
+            )
+        if path in IPV6_ADDRESS_COUNTS:
+            text = _move_subnet(
+                path,
+                text,
+                DEFAULT_IPV6_ADDRESS,
+                ipv6_subnet(options.name),
+                IPV6_ADDRESS_COUNTS[path],
+            )
         if path == ENV_EXAMPLE_FILE:
             for key in check_env.TOKEN_NAME_KEYS:
                 text = _replace_counted(
@@ -281,10 +321,11 @@ def env_hints(options: Options) -> tuple[str, ...]:
     hints = [f"{key}={options.name}" for key in check_env.TOKEN_NAME_KEYS]
     if options.title is not None:
         hints.append(f'PROJECT_NAME="{options.title}"')
-    if options.subnet != DEFAULT_SUBNET:
-        hints.append(
-            f'TRUST_PROXY_HOSTS=["127.0.0.1","::1","{trusted_proxy_range(options.subnet)}"]'
-        )
+    ranges = (
+        trusted_proxy_range(options.subnet),
+        trusted_proxy_range(ipv6_subnet(options.name)),
+    )
+    hints.append(f'TRUST_PROXY_HOSTS=["127.0.0.1","::1","{ranges[0]}","{ranges[1]}"]')
     return tuple(hints)
 
 

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 from typing import Any
 
 from aiosmtplib import SMTPTimeoutError
@@ -7,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.responses import PlainTextResponse
 from fastapi.testclient import TestClient
 import pytest
+from sqlalchemy import event
 from sqlalchemy.exc import (
     DBAPIError,
     IntegrityError,
@@ -16,9 +18,12 @@ from sqlalchemy.exc import (
     ProgrammingError,
     TimeoutError as PoolTimeoutError,
 )
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
+from src.core.database.engine import connect_or_operational_error
 import src.core.middleware as middleware
 from src.core.request_context import _REQUEST_ID_PATTERN
+from src.system.repositories import SystemRepository
 from tests.helpers.logs import capture_logger
 
 
@@ -375,8 +380,8 @@ def test_response_replaces_invalid_inbound_request_id() -> None:
 
 
 def test_error_response_still_carries_request_id() -> None:
-    # unexpected_error_middleware converts the exception into a response
-    # before request_id_middleware sees it - the header must still be set.
+    # UnexpectedErrorMiddleware answers inside RequestIdMiddleware, so the
+    # header must be on its response too.
     app = _make_app(lambda: RuntimeError("boom"))
     client = TestClient(app)
 
@@ -389,8 +394,8 @@ def test_error_response_still_carries_request_id() -> None:
 def test_timing_log_record_carries_the_response_request_id(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # Pins middleware registration order: request_id_middleware must wrap
-    # request_timing_middleware so the id is still set in the contextvar
+    # Pins middleware registration order: RequestIdMiddleware must wrap
+    # RequestTimingMiddleware so the id is still set in the contextvar
     # when the timing log line is emitted.
     app = _make_app(lambda: None)
     client = TestClient(app)
@@ -523,6 +528,34 @@ def test_a_database_outage_answers_503(error: Exception) -> None:
     resp = TestClient(_make_app(lambda: error)).get("/boom")
 
     assert (resp.status_code, resp.json()["code"]) == (503, "service_unavailable")
+
+
+async def _query_an_unreachable_server() -> None:
+    engine = create_async_engine("postgresql+asyncpg://u:p@127.0.0.1:1/d")
+    event.listen(engine.sync_engine, "do_connect", connect_or_operational_error)
+    async with AsyncSession(engine) as session:
+        await SystemRepository().ping(session)
+
+
+def test_an_outage_names_the_code_that_asked_the_database(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """It has no traceback, and the frame that failed is always the connect
+    listener's: only the caller tells one outage line from another."""
+    app = _make_app(lambda: None)
+    app.add_api_route("/query", _query_an_unreachable_server)
+
+    with capture_logger(caplog, middleware.logger):
+        response = TestClient(app).get("/query")
+
+    assert response.status_code == 503
+    [record] = [item for item in caplog.records if item.name == middleware.logger.name]
+    assert not record.exc_info
+    assert re.fullmatch(
+        r"Database unavailable at /query: OperationalError driver=ConnectionRefusedError"
+        r" at src/system/repositories\.py:\d+ \w+",
+        record.getMessage(),
+    )
 
 
 @pytest.mark.parametrize(

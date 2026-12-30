@@ -204,7 +204,7 @@ async def test_a_refused_connection_never_quotes_the_url() -> None:
         )
 
     error = caught.value
-    assert error.message == "telegram.send: ClientConnectorError"
+    assert str(error) == "telegram.send: ClientConnectorError"
     assert (error.request_sent, error.transient) == (False, True)
     assert error.__cause__ is None
     assert error.__suppress_context__
@@ -296,6 +296,48 @@ async def test_a_chunked_answer_without_a_length_is_capped_too() -> None:
 def test_a_client_without_a_user_agent_cannot_be_built() -> None:
     with pytest.raises(ValueError, match="User-Agent"):
         HttpClient(name="test", base_url="http://x", user_agent=" ")
+
+
+async def test_a_cookie_of_one_answer_is_not_sent_with_the_next_request() -> None:
+    """Two users of one process share the client, and must not share a session."""
+    cookies: list[str | None] = []
+
+    async def handler(request: web.Request) -> web.Response:
+        cookies.append(request.headers.get("Cookie"))
+        response = web.Response()
+        response.set_cookie("sid", "first-user", domain="localhost")
+        return response
+
+    async with serve(handler) as server:
+        url = f"http://localhost:{server.port}"
+        client = HttpClient(name="test", base_url=url, user_agent=USER_AGENT)
+        for _ in range(2):
+            await client.request("GET", "/", operation="test.get")
+
+    assert cookies == [None, None]
+
+
+async def test_an_ordinary_path_with_dots_is_sent() -> None:
+    received: list[str] = []
+
+    async def handler(request: web.Request) -> web.Response:
+        received.append(request.raw_path)
+        return web.Response()
+
+    paths = [
+        "/v1.2/files/a..b.txt",
+        "/.well-known/x",
+        "/a/...",
+        "/a/b.",
+        "/a/100%25",
+        "/a?next=../b",
+    ]
+    async with serve(handler) as server:
+        client = client_for(server)
+        for path in paths:
+            await client.request("GET", path, operation="test.get")
+
+    assert received == paths
 
 
 async def test_a_path_must_be_absolute() -> None:
@@ -462,12 +504,56 @@ def test_a_user_agent_among_the_default_headers_is_refused() -> None:
         "https://api.example/#top",
         "https://api.example/api?",
         "https://api.example/api#",
+        f"https://{'a' * 64}.example",
+        f"https://{'ü' * 60}.example",
+        "https://api..example",
+        "https://.example",
     ],
 )
 def test_a_base_url_that_cannot_prefix_a_path_is_refused(base_url: str) -> None:
     """Caught where the client is built, not on the first send in production."""
     with pytest.raises(ValueError, match="base_url"):
         HttpClient(name="test", base_url=base_url, user_agent=USER_AGENT)
+
+
+@pytest.fixture
+def unencodable_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The error `getaddrinfo` raises for a name the constructor let through."""
+
+    async def resolve(*args: object, **kwargs: object) -> None:
+        "a..example".encode("idna")
+
+    monkeypatch.setattr(aiohttp.DefaultResolver, "resolve", resolve)
+
+
+@pytest.mark.usefixtures("unencodable_host")
+@pytest.mark.parametrize("method", ["request", "ws_connect"])
+async def test_a_host_dns_cannot_carry_is_a_transport_error(method: str) -> None:
+    client = HttpClient(
+        name="test",
+        base_url="http://api.example",
+        user_agent=USER_AGENT,
+        retry=RETRY_CONNECT_ONLY,
+        sleep=Sleeps(),
+    )
+
+    with pytest.raises(HttpTransportError) as caught:
+        if method == "request":
+            await client.request("GET", "/", operation="test.get")
+        else:
+            await client.ws_connect("/", operation="test.get")
+
+    assert str(caught.value) == "test.get: InvalidHost"
+    assert caught.value.request_sent is False
+    assert caught.value.transient is False
+    assert caught.value.__cause__ is None
+
+
+async def test_a_body_that_cannot_be_encoded_is_not_blamed_on_the_host() -> None:
+    with pytest.raises(UnicodeEncodeError, match="surrogates"):
+        await refused_client().request(
+            "POST", "/", operation="test.send", data="\ud800"
+        )
 
 
 async def test_one_failing_close_does_not_keep_the_others_open() -> None:
@@ -809,7 +895,7 @@ async def test_ws_connect_rejected_handshake_raises_http_transport_error() -> No
 
     error = caught.value
     assert error.operation == "test.events"
-    assert error.message == "test.events: WSServerHandshakeError status=401"
+    assert str(error) == "test.events: WSServerHandshakeError status=401"
     assert error.transient is False
     assert error.__cause__ is None
     assert error.__suppress_context__
@@ -838,7 +924,7 @@ async def test_ws_connect_a_refused_connection_never_quotes_the_url(
         )
 
     error = caught.value
-    assert error.message == "test.events: ClientConnectorError"
+    assert str(error) == "test.events: ClientConnectorError"
     assert error.transient is True
     assert error.__cause__ is None
     assert not [line for line in client_log.lines if "secret" in line]
@@ -929,7 +1015,7 @@ async def test_ws_connect_never_follows_a_redirect(cross_origin: bool) -> None:
             await client.aclose()
 
     error = caught.value
-    assert error.message == "test.events: Redirect status=302"
+    assert str(error) == "test.events: Redirect status=302"
     assert error.transient is False
     assert error.__cause__ is None
     assert reached == []
@@ -946,7 +1032,7 @@ async def test_ws_connect_the_handshake_is_bounded_by_the_client_timeout() -> No
             await client.ws_connect("/ari/events", operation="test.events")
         await client.aclose()
 
-    assert caught.value.message == "test.events: TimeoutError"
+    assert str(caught.value) == "test.events: TimeoutError"
     assert caught.value.transient is True
 
 

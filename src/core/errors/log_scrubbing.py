@@ -1,7 +1,10 @@
 from collections.abc import Iterator
 import logging
+import re
 
-from src.core.errors.describe import reportable
+from src.core.errors.describe import describe_error, printed, reportable
+
+_SHORTEST_DISTINCT_TEXT = 4
 
 
 def _arguments(record: logging.LogRecord) -> Iterator[object]:
@@ -38,6 +41,22 @@ def _scrubbed_argument(argument: object) -> object:
     return argument
 
 
+def _take_out_of_the_message(record: logging.LogRecord, error: BaseException) -> None:
+    """asyncio prints the task that failed, and its repr holds the repr of the error."""
+    if not isinstance(record.msg, str):
+        return
+    patterns = []
+    for text in filter(None, (printed(error, repr), printed(error))):
+        pattern = re.escape(text)
+        # Inside other words a text this short is chance, on its own it may be a code.
+        if len(text) < _SHORTEST_DISTINCT_TEXT:
+            pattern = rf"(?<!\w){pattern}(?!\w)"
+        patterns.append(pattern)
+    if patterns:
+        description = describe_error(error)
+        record.msg = re.sub("|".join(patterns), lambda _: description, record.msg)
+
+
 class ScrubbedTracebacks(logging.Filter):
     """
     Keep user data out of the errors a library logs itself, as a traceback or
@@ -49,7 +68,10 @@ class ScrubbedTracebacks(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         if record.exc_info and record.exc_info[1] is not None:
-            error = reportable(record.exc_info[1])
+            raised = record.exc_info[1]
+            error = reportable(raised)
+            if error is not raised:
+                _take_out_of_the_message(record, raised)
             record.exc_info = (type(error), error, error.__traceback__)
         if isinstance(record.args, dict):
             record.args = {
@@ -57,6 +79,19 @@ class ScrubbedTracebacks(logging.Filter):
             }
         elif record.args:
             record.args = tuple(_scrubbed_argument(item) for item in record.args)
+        return True
+
+
+class WebSocketQueries(logging.Filter):
+    """
+    Cut the query off the path uvicorn logs for each WebSocket: a browser cannot
+    set a header there, so the query is where clients put their token.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if '"WebSocket %s"' in str(record.msg) and isinstance(record.args, tuple):
+            client, path, *rest = record.args
+            record.args = (client, str(path).partition("?")[0], *rest)
         return True
 
 

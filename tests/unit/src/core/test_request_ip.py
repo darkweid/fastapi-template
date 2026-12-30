@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from src.core.request_ip import get_client_ip
 
 
@@ -28,3 +30,16 @@ def test_a_non_address_host_yields_none() -> None:
     request = SimpleNamespace(client=SimpleNamespace(host="not-an-ip"))
 
     assert get_client_ip(request) is None
+
+
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [("::ffff:203.0.113.7", "203.0.113.7"), ("fe80::1%en0", "fe80::1")],
+    ids=["ipv4-mapped", "zone"],
+)
+def test_one_client_has_one_address(host: str, expected: str) -> None:
+    """A dual-stack socket names an IPv4 client `::ffff:a.b.c.d`, and an INET
+    column refuses a zone."""
+    request = SimpleNamespace(client=SimpleNamespace(host=host))
+
+    assert get_client_ip(request) == expected

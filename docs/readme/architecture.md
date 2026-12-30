@@ -25,7 +25,7 @@ Implementations:
 - `openapi.py`: Swagger UI parameters.
 - `presentation.py`: API assembly, versioning, exception handlers.
 - `route_logging.py`: logs routes grouped by method/tag for debugging.
-- `sentry.py`: Sentry init; `SENTRY_ENABLED` gates it even if the DSN is set, and it is skipped in DEBUG/TESTING. Called before the application is built. A process whose requests carry secrets passes `disabled_integrations`, `before_send` and `before_send_span` to keep them out of every event. Frame locals, request bodies, query values, cookies, the client IP and proxy headers stay out through `data_collection`, and `LoggingIntegration(level=None)` keeps log records out of Sentry Logs: logs ship from stdout, INFO and up are breadcrumbs, and only CRITICAL records become events.
+- `sentry.py`: Sentry init; `SENTRY_ENABLED` gates it even if the DSN is set, and it is skipped in DEBUG/TESTING. Called before the application is built. A process whose requests carry secrets passes `disabled_integrations`, `before_send` and `before_send_span` to keep them out of every event. Frame locals, request bodies, query values, cookies, the client IP and proxy headers stay out through `data_collection`, and `LoggingIntegration(level=None)` keeps log records out of Sentry Logs: logs ship from the container's output, INFO and up are breadcrumbs, and only CRITICAL records become events.
 - `web.py`: initializes Sentry, then the FastAPI app factory with middleware, CORS, routers.
 
 Benefits:
@@ -155,6 +155,7 @@ the escape hatch for roles that may reach another user's object.
 │   ├── nginx/                           # Nginx configuration
 │   │   ├── app.conf                     # App reverse-proxy server (http)
 │   │   ├── entrypoint.sh                # Writes the app upstream before nginx starts
+│   │   ├── access_log.conf              # Format of the request log
 │   │   ├── main.conf                    # Top-level nginx settings
 │   │   ├── error_pages.inc              # JSON bodies for the errors nginx answers itself
 │   │   ├── proxy.inc                    # Shared proxy settings and allowed methods

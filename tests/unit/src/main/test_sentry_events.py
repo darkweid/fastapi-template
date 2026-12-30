@@ -64,9 +64,29 @@ client = TestClient(app, raise_server_exceptions=False)
 answers = {}
 for path in ("/ready/", "/infrastructure", "/unexpected"):
     events.clear()
-    status = client.get(path).status_code
-    answers[path] = [status, [e["exception"]["values"][-1]["type"] for e in events]]
+    response = client.get(path)
+    answers[path] = [
+        response.status_code,
+        [e["exception"]["values"][-1]["type"] for e in events],
+        [e["tags"]["request_id"] == response.headers["X-Request-ID"] for e in events],
+    ]
 print(json.dumps(answers))
+"""
+
+FAILED_START = """
+import uvicorn
+from unittest.mock import AsyncMock
+from redis.exceptions import ConnectionError
+config = uvicorn.Config("__main__:app", host="127.0.0.1", port=0)
+import src.main.lifespan as steps
+from src.main.web import app
+
+steps.verify_redis_client = AsyncMock(side_effect=ConnectionError("secret@example.com"))
+try:
+    uvicorn.Server(config).run()
+except SystemExit:
+    pass
+print(json.dumps(events))
 """
 
 AIOHTTP_REQUEST = """
@@ -112,6 +132,7 @@ from fastapi import BackgroundTasks, Depends
 from fastapi.responses import StreamingResponse
 from sqlalchemy.exc import DBAPIError
 import uvicorn
+from loggers import RequestIDFilter
 import src.main.web as web
 
 SECRET = "secret@example.com"
@@ -159,7 +180,10 @@ outcome = {}
 for handler in paths:
     events.clear()
     text = io.StringIO()
-    server_log.handlers = [logging.StreamHandler(text)]
+    handler_of_the_log = logging.StreamHandler(text)
+    handler_of_the_log.setFormatter(logging.Formatter("<%(request_id)s> %(message)s"))
+    handler_of_the_log.addFilter(RequestIDFilter())
+    server_log.handlers = [handler_of_the_log]
     server = uvicorn.Server(
         uvicorn.Config(app, port=0, lifespan="off", log_config=None, access_log=False)
     )
@@ -171,6 +195,7 @@ for handler in paths:
     with socket.create_connection(("127.0.0.1", port)) as client:
         client.sendall(
             f"GET /{handler.__name__} HTTP/1.1\\r\\nHost: x\\r\\n"
+            f"X-Request-ID: late-{handler.__name__}\\r\\n"
             "Connection: close\\r\\n\\r\\n".encode()
         )
         answer = b"".join(iter(lambda: client.recv(65536), b""))
@@ -179,6 +204,7 @@ for handler in paths:
     thread.join()
     outcome[handler.__name__] = {
         "status": answer.split()[1].decode(),
+        "complete": answer.endswith(b"\\r\\n0\\r\\n\\r\\n"),
         "log": text.getvalue(),
         "events": list(events),
     }
@@ -331,10 +357,17 @@ def test_the_application_reports_a_fault_once_and_a_probe_never() -> None:
     initialized before it with their defaults, they reported every 5xx on their own,
     a probe's 503 included."""
     assert run(APPLICATION) == {
-        "/ready/": [503, []],
-        "/infrastructure": [500, ["InfrastructureException"]],
-        "/unexpected": [500, ["RuntimeError"]],
+        "/ready/": [503, [], []],
+        "/infrastructure": [500, ["InfrastructureException"], [True]],
+        "/unexpected": [500, ["RuntimeError"], [True]],
     }
+
+
+def test_a_failed_start_is_one_event_without_the_text_of_the_driver() -> None:
+    [event] = run(FAILED_START)
+
+    assert event["exception"]["values"][-1]["value"].startswith("ConnectionError")
+    assert "secret@example.com" not in json.dumps(event)
 
 
 def test_a_third_party_call_leaves_no_token_in_an_event() -> None:
@@ -349,8 +382,10 @@ def test_a_third_party_call_leaves_no_token_in_an_event() -> None:
 
 def test_an_error_raised_after_the_response_started_is_scrubbed() -> None:
     """It is past every middleware: only Sentry's own integration and the server's
-    logger see it."""
+    logger see it, and the client sees a body that never ends properly."""
     outcome = run(LATE_FAILURES)
+
+    assert outcome["stream"]["complete"] is False
 
     for name in ("dependency", "background", "stream", "group"):
         late = outcome[name]
@@ -367,6 +402,8 @@ def test_an_error_raised_after_the_response_started_is_scrubbed() -> None:
         assert "Exception in ASGI application" in late["log"]
         assert "DBAPIError driver=ValueError" in late["log"]
         assert "secret@example.com" not in late["log"]
+        assert f"<late-{name}> Exception in ASGI" in late["log"]
+        assert event["tags"]["request_id"] == f"late-{name}"
 
 
 def test_an_ordinary_error_after_the_response_started_keeps_its_text() -> None:

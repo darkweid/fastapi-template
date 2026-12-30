@@ -20,7 +20,9 @@
 
 server {
     listen 80 default_server;
+    listen [::]:80 default_server;
     server_name _;
+    access_log /var/log/nginx/access.log app;
     server_tokens off;
 
     include /etc/nginx/conf.d/security_headers.inc;
@@ -36,7 +38,9 @@ server {
 # JSON error pages as well.
 server {
     listen 443 ssl default_server;
+    listen [::]:443 ssl default_server;
     server_name _;
+    access_log /var/log/nginx/access.log app;
     ssl_reject_handshake on;
 
     include /etc/nginx/conf.d/security_headers.inc;
@@ -45,7 +49,9 @@ server {
 
 server {
     listen 80;
+    listen [::]:80;
     server_name api.example.com;
+    access_log /var/log/nginx/access.log app;
     server_tokens off;
     include /etc/nginx/conf.d/security_headers.inc;
 
@@ -63,8 +69,10 @@ server {
 
 server {
     listen 443 ssl;
+    listen [::]:443 ssl;
     http2 on;
     server_name api.example.com;
+    access_log /var/log/nginx/access.log app;
     server_tokens off;
     # For uploads: keep in sync with S3_MAX_UPLOAD_SIZE_BYTES (default 20MB). The app
     # itself refuses any other body over 1 MiB (src/core/body_limit.py).

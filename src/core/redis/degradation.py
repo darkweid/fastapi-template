@@ -13,6 +13,14 @@ def _monotonic_ms() -> int:
     return int(time.monotonic() * 1000)
 
 
+def name_redis_problem(error: Exception) -> str:
+    """A full pool needs more connections or fewer callers, not a look at Redis, so
+    it is an issue of its own with its own cooldown."""
+    if isinstance(error, MaxConnectionsError):
+        return "Redis connection pool is full"
+    return "Redis is degraded"
+
+
 class RedisDegradationReporter:
     """
     Report Redis degradation to Sentry with a cooldown and a paired recovery notice.
@@ -47,13 +55,7 @@ class RedisDegradationReporter:
         self._last_report_ms: dict[str, int] = {}
 
     def report_degraded(self, error: Exception) -> None:
-        # A full pool needs more connections or fewer callers, not a look at Redis,
-        # so it is an issue of its own with its own cooldown.
-        problem = (
-            "Redis connection pool is full"
-            if isinstance(error, MaxConnectionsError)
-            else "Redis is degraded"
-        )
+        problem = name_redis_problem(error)
         with self._lock:
             # Read under the lock, or a stale timestamp could overwrite a newer one.
             now_ms = self._clock()

@@ -2,12 +2,13 @@ from collections.abc import Iterator
 import json
 import logging
 
-from fastapi import HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ValidationError
 import pytest
 from redis.exceptions import RedisError
 import sentry_sdk
+from starlette.types import Message
 
 import src.core.auth.errors  # noqa: F401 - register domain subclasses for the walk; every new domain errors module must be imported here the same way
 from src.core.auth.errors import RefreshTokenReuseError
@@ -18,6 +19,7 @@ from src.core.errors.handlers import (
     handle_request_validation_exception,
     handle_validation_error,
 )
+from src.main.presentation import include_exceptions_handlers
 import src.user.auth.errors  # noqa: F401 - register domain subclasses for the walk; every new domain errors module must be imported here the same way
 
 
@@ -104,6 +106,18 @@ def test_format_log_message_masks_a_secret_by_part_of_its_name(key: str) -> None
     assert "hunter2" not in message
 
 
+def test_an_error_in_the_additional_info_is_scrubbed() -> None:
+    message = handlers.format_log_message(
+        make_request(),
+        "error",
+        "boom",
+        {"cause": RedisError("SET secret@example.com"), "other": ValueError("kept")},
+    )
+
+    assert "cause=ScrubbedError('RedisError')" in message
+    assert "other=ValueError('kept')" in message
+
+
 def test_format_log_message_does_not_read_inbound_request_id_header() -> None:
     # A client-supplied X-Request-ID header must never be echoed into the
     # log message text; the id used comes from the contextvar via the
@@ -169,6 +183,128 @@ async def test_generic_handler_captures_sentry_only_when_declared(
 
     await handle_core_exception(make_request(), exc.ServiceUnavailableException("down"))
     assert len(captured) == 1
+
+
+async def test_an_infrastructure_failure_is_told_to_the_log_and_not_to_the_client(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    captured: list[BaseException] = []
+    monkeypatch.setattr(sentry_sdk, "capture_exception", captured.append)
+    try:
+        raise exc.InfrastructureException("S3 is disabled: set S3_ENABLED=true")
+    except exc.InfrastructureException as error:
+        response = await handle_core_exception(make_request(), error)
+
+    assert json.loads(response.body) == {
+        "code": "infrastructure_error",
+        "message": "Unexpected error",
+    }
+    [record] = caplog.records
+    assert "set S3_ENABLED=true" in record.getMessage()
+    assert "test_error_handlers.py" in caplog.text
+    [reported] = captured
+    assert isinstance(reported, exc.InfrastructureException)
+    assert reported.message == "S3 is disabled: set S3_ENABLED=true"
+
+
+async def test_a_refusal_is_logged_without_a_traceback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.DEBUG):
+        await handle_core_exception(
+            make_request(), exc.InstanceNotFoundException("User not found.")
+        )
+
+    [record] = caplog.records
+    assert not record.exc_info
+
+
+@pytest.mark.parametrize(("status_code", "printed"), [(500, True), (503, False)])
+async def test_a_5xx_sentry_never_hears_of_is_logged_with_its_traceback(
+    status_code: int, printed: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The log is then the only place that tells where it happened. A 503 is left
+    out: a probe answers one per poll."""
+
+    class Unreported(exc.CoreException):
+        pass
+
+    error = Unreported("boom")
+    error.status_code = status_code  # type: ignore[misc]
+    with caplog.at_level(logging.INFO):
+        await handle_core_exception(make_request(), error)
+
+    [record] = caplog.records
+    assert bool(record.exc_info) is printed
+
+
+async def test_a_framework_5xx_is_logged_with_its_traceback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    try:
+        raise HTTPException(status_code=502, detail="Bad Gateway")
+    except HTTPException as error:
+        await handlers.handle_http_exception(make_request(), error)
+
+    assert "test_error_handlers.py" in caplog.text
+
+
+async def test_a_framework_5xx_logs_no_text_of_its_cause(
+    _patch_response_logger: logging.Logger, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Past root: the filter of its handler edits the record for everyone after it.
+    _patch_response_logger.propagate = False
+    _patch_response_logger.addHandler(caplog.handler)
+    error = HTTPException(status_code=502, detail="Bad Gateway")
+    # Joined here: the traceback prints the source lines of this file.
+    secret = "@".join(("somebody", "example.com"))
+    error.__cause__ = RedisError(f"unknown command 'SET {secret}'")
+
+    await handlers.handle_http_exception(make_request(), error)
+
+    assert "(from RedisError)" in caplog.text
+    assert secret not in caplog.text
+
+
+def test_the_logged_path_is_read_from_the_scope() -> None:
+    """`request.url` raises on a query that is not UTF-8, and a WebSocket has no
+    method; an error handler that fails turns a 422 into a 500."""
+    http = Request({**make_request().scope, "path": "/x\ny", "query_string": b"\xff"})
+    websocket = Request.__new__(Request)
+    websocket.scope = {"type": "websocket", "path": "/ws"}
+
+    lines = [
+        handlers.format_log_message(request, "error", "boom", include_request_path=True)
+        for request in (http, websocket)
+    ]
+
+    assert lines == ["[Error] GET /x%0Ay | boom", "[Error] WEBSOCKET /ws | boom"]
+
+
+async def test_an_unknown_path_with_a_mangled_query_is_still_a_404(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    app = FastAPI()
+    include_exceptions_handlers(app)
+    # An HTTP client refuses to send such a query.
+    scope = {
+        **make_request().scope,
+        "path": "/no\x1b\x0bpe",
+        "query_string": b"\xff",
+    }
+    sent: list[Message] = []
+
+    async def receive() -> Message:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    with caplog.at_level(logging.DEBUG):
+        await app(scope, receive, send)
+
+    assert sent[0]["status"] == 404
+    assert "GET /no%1B%0Bpe | Not Found" in caplog.text
 
 
 async def test_generic_handler_reports_no_text_of_a_driver_error(
@@ -327,8 +463,10 @@ async def test_backend_validation_error_keeps_the_input_out_of_logs_and_sentry(
     values: `str(exc)` and `errors()` both carry `input`."""
     captured: list[BaseException] = []
     monkeypatch.setattr(sentry_sdk, "capture_exception", captured.append)
+    # Joined here: the traceback prints this source line.
+    secret = "@".join(("secret", "example.com"))
     try:
-        SampleModel.model_validate({"field": "secret@example.com"})
+        SampleModel.model_validate({"field": secret})
     except ValidationError as error:
         validation_error = error
 
@@ -337,6 +475,7 @@ async def test_backend_validation_error_keeps_the_input_out_of_logs_and_sentry(
 
     assert "secret@example.com" not in caplog.text
     assert "SampleModel: field: int_parsing" in caplog.text
+    assert "test_error_handlers.py" in caplog.text
     [reported] = captured
     assert "secret@example.com" not in str(reported)
     assert reported.__cause__ is None

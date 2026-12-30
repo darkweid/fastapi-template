@@ -208,7 +208,8 @@ services:
     container_name: template-scheduler
     image: ${APP_IMAGE:-template-app-image:latest}
     env_file: ../.env
-    command: taskiq scheduler taskiq_worker.scheduler:scheduler
+    # taskiq_worker/app.py sets the logging up, unless the CLI has done it first.
+    command: taskiq scheduler taskiq_worker.scheduler:scheduler --no-configure-logging
     restart: unless-stopped
     logging: *journald
     # The scheduler has a handler for SIGINT alone: as PID 1 it ignores SIGTERM
@@ -248,7 +249,7 @@ services:
       # replaces a changed file with a new inode, and a single-file bind mount
       # stays on the old one, so the deploy's reload would serve the previous
       # configuration while `nginx -t` passed the new one. nginx auto-loads
-      # conf.d/*.conf (main.conf, app.conf); the *.inc files are included by
+      # conf.d/*.conf (access_log.conf, app.conf, main.conf); the *.inc files are included by
       # those, and the mount also hides the image's own default.conf, which
       # would otherwise serve the stock page to Host "localhost".
       - ./nginx:/etc/nginx/conf.d:ro
@@ -327,12 +328,17 @@ networks:
   app-network:
     name: app-network
     driver: bridge
+    # Without an IPv6 subnet Docker hands nginx every IPv6 client from the IPv4
+    # gateway, and all of them share one rate limit. Needs a kernel with IPv6
+    # (docs/readme/infra.md, "IPv6").
+    enable_ipv6: true
     # Pinned so the app can trust exactly its own proxy. Containers, one-off
-    # `compose run` ones included, take addresses from ip_range only; the
+    # `compose run` ones included, take addresses from ip_range only; each
     # gateway sits outside it, and Docker forwards published-port connections it
-    # proxies (every IPv6 client among them) from the gateway. TRUST_PROXY_HOSTS
-    # trusts ip_range and infra/nginx/proxy.inc denies the gateway on the
-    # probes: change the three together (`make init-project SUBNET=` does).
+    # proxies from there. TRUST_PROXY_HOSTS trusts both ranges and
+    # infra/nginx/proxy.inc denies both gateways on the probes: change them
+    # together (`make init-project` moves the IPv6 ones, with SUBNET= the IPv4
+    # ones too).
     # No static address for nginx:
     # `compose run nginx nginx -t` in deploy.sh would collide with the running
     # container's.
@@ -341,3 +347,6 @@ networks:
         - subnet: 172.30.0.0/24
           gateway: 172.30.0.1
           ip_range: 172.30.0.128/25
+        - subnet: fd2b:584c:9394::/64
+          gateway: fd2b:584c:9394::1
+          ip_range: fd2b:584c:9394:0:8000::/65

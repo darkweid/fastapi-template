@@ -6,6 +6,7 @@ import pytest
 
 from src.core.limiter import FastAPILimiter, default_identifier
 from src.core.limiter.depends import RateLimiter
+from src.core.limiter.fallback import InMemoryWindows
 from src.core.redis.degradation import RedisDegradationReporter
 from tests.fakes.redis import InMemoryRedis
 from tests.helpers.requests import build_request
@@ -19,14 +20,14 @@ async def sample_endpoint() -> None:
 def limiter_state() -> Iterator[None]:
     prev_redis = FastAPILimiter.redis
     prev_sha = FastAPILimiter.lua_sha
-    prev_windows = RateLimiter._fallback_windows.copy()
+    prev_fallback = RateLimiter._fallback
     prev_reporter = RateLimiter._degradation_reporter
-    RateLimiter._fallback_windows = {}
+    RateLimiter._fallback = InMemoryWindows()
     RateLimiter._degradation_reporter = RedisDegradationReporter("RateLimiter")
     yield
     FastAPILimiter.redis = prev_redis
     FastAPILimiter.lua_sha = prev_sha
-    RateLimiter._fallback_windows = prev_windows
+    RateLimiter._fallback = prev_fallback
     RateLimiter._degradation_reporter = prev_reporter
 
 
@@ -68,7 +69,7 @@ async def test_unique_forwarded_for_per_request_shares_one_limit_window(
         await limiter(request, response)
 
     endpoint_name = f"{sample_endpoint.__module__}.{sample_endpoint.__qualname__}"
-    assert fake_redis.evalsha_keys == [f"limiter:127.0.0.1:{endpoint_name}"] * 3
+    assert fake_redis.evalsha_keys == [f"limiter:127.0.0.1:{endpoint_name}:2/60000"] * 3
 
 
 async def other_endpoint() -> None:
@@ -110,3 +111,26 @@ async def test_different_endpoints_keep_separate_limit_windows(
     await limiter(build_request(path="/b", endpoint=other_endpoint), response)
 
     assert len(set(fake_redis.evalsha_keys)) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("2001:db8:1:2::1", "2001:db8:1:2::/64"),
+        ("2001:DB8:1:2:ffff:ffff:ffff:ffff", "2001:db8:1:2::/64"),
+        ("2001:db8:1:3::1", "2001:db8:1:3::/64"),
+        ("::ffff:203.0.113.7", "203.0.113.7"),
+        ("203.0.113.7", "203.0.113.7"),
+        ("fe80::1%en0", "fe80::/64"),
+        ("not-an-address", "unknown"),
+        ("2001:db8::1::", "unknown"),
+    ],
+)
+async def test_an_ipv6_client_is_its_64_network(host: str, expected: str) -> None:
+    """One subscriber owns a whole /64: counted by address, they got a fresh
+    budget for every request."""
+    request = build_request(path="/test")
+    request.scope["client"] = (host, 1)
+
+    assert await default_identifier(request) == expected
