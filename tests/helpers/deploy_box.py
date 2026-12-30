@@ -35,6 +35,17 @@ while True:
             sys.exit(1)
         time.sleep(0.05)
 """
+# macOS has no /proc and another stat(1). This one asks the kernel the same question.
+STAT = """
+import os, sys
+path = sys.argv[-1]
+fd = path.removeprefix("/proc/self/fd/")
+try:
+    found = os.stat(path if fd == path else int(fd))
+except (OSError, ValueError):
+    sys.exit(1)
+print(f"{found.st_dev}:{found.st_ino}")
+"""
 
 
 def deployable_env() -> str:
@@ -70,6 +81,9 @@ class DeployBox:
         if shutil.which("flock") is None:
             (root / "flock.py").write_text(FLOCK)
             self.stub("flock", python=root / "flock.py")
+        if not Path("/proc/self/fd").exists():
+            (root / "stat.py").write_text(STAT)
+            self.stub("stat", python=root / "stat.py")
         self.write(
             {
                 "containers": [],

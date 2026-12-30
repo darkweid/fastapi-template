@@ -26,6 +26,11 @@ if [ -z "${DEPLOY_LOCK_FD:-}" ]; then
   exec 9<"$REPO_ROOT"
   DEPLOY_LOCK_FD=9
 fi
+file_identity() { stat -L -c '%d:%i' "$1"; }
+if [ "$(file_identity "/proc/self/fd/$DEPLOY_LOCK_FD" 2>/dev/null)" != "$(file_identity "$REPO_ROOT")" ]; then
+  echo "[deploy] DEPLOY_LOCK_FD=${DEPLOY_LOCK_FD} is not the lock of this checkout; unset it"
+  exit 1
+fi
 if ! flock -n "$DEPLOY_LOCK_FD"; then
   echo "[deploy] another deploy is running on this box; run this one again once it is done"
   exit 1

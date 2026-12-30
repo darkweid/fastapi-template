@@ -595,10 +595,14 @@ def test_a_second_manual_deploy_is_refused(running: DeployBox) -> None:
 
 def test_a_deploy_does_not_trust_a_lock_nobody_holds(running: DeployBox) -> None:
     """DEPLOY_LOCK_FD left in someone's shell must not switch the lock off."""
-    result = running.run(MANUAL_DEPLOY, DEPLOY_LOCK_FD="9")
+    # 0 is open and can be locked, 9 is closed.
+    for descriptor in ("0", "9", "none"):
+        result = running.run(MANUAL_DEPLOY, DEPLOY_LOCK_FD=descriptor)
 
-    assert result.returncode == 1
-    assert running.state["calls"] == []
+        assert result.returncode == 1
+        assert f"DEPLOY_LOCK_FD={descriptor} is not the lock" in result.stdout
+        assert REFUSAL not in result.stdout
+        assert running.state["calls"] == []
 
 
 def test_cd_waits_for_a_manual_deploy_before_it_moves_the_checkout(
