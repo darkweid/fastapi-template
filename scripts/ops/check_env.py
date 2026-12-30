@@ -7,28 +7,21 @@ import re
 import sys
 from urllib.parse import urlparse
 
-# Keys carrying credentials. A value here that still equals the one in
-# .env.example is a secret published in the repository. Anchored at the end on
-# purpose: an unanchored "TOKEN" or "PASSWORD" also matches
-# ACCESS_TOKEN_EXPIRE_MINUTES and RESET_PASSWORD_TOKEN_EXPIRE_MINUTES, whose
-# values are supposed to equal the example. PASS is pgBackRest's spelling
-# (PGBACKREST_REPO1_CIPHER_PASS).
+# Credentials: a value equal to the one in .env.example is published. Anchored at the end,
+# since ACCESS_TOKEN_EXPIRE_MINUTES keeps its example value.
 SECRET_KEY_PATTERN = re.compile(r"(PASSWORD|PASS|SECRET|TOKEN|DSN|KEY|KEY_ID)$")
 
 # A bare address: a display name or a list gives a broken From header.
 EMAIL_ADDRESS_PATTERN = re.compile(r"[^@\s<>,]+@[^@\s<>,]+")
 
-# Placeholder suffix .env.example uses, checked separately so an edited
-# .env.example cannot quietly turn the comparison above into a no-op.
+# Checked apart from equality, which an edited .env.example would defeat.
 PLACEHOLDER_MARKER = "-not-real"
 
-# Every spelling pydantic accepts, not just the obvious ones: DEBUG=on parses
-# as True and would otherwise walk past a check that only knows "true".
+# Every spelling pydantic accepts.
 TRUTHY_VALUES = {"1", "true", "t", "y", "yes", "on"}
 FALSY_VALUES = {"0", "false", "f", "n", "no", "off"}
 
-# Settings whose example value is fine locally but never in a deploy, mapped to
-# the boolean that is forbidden there.
+# Fine locally, never in a deploy: the forbidden boolean of each setting.
 FORBIDDEN_BOOLEANS = {
     "DEBUG": True,
     "TESTING": True,
@@ -36,8 +29,7 @@ FORBIDDEN_BOOLEANS = {
     "COOKIE_SECURE": False,
 }
 
-# URLs that must point somewhere the outside world can reach. A deploy that
-# keeps the example value here mails every user a link to their own machine.
+# A localhost here mails every user a link to their own machine.
 PUBLIC_URL_KEYS = ("PUBLIC_BASE_URL",)
 CORS_ORIGINS_KEY = "CORS_ALLOWED_ORIGINS"
 # The host of each origin, whatever separates them: the app takes a JSON list or one
@@ -55,32 +47,28 @@ DEFAULT_PORTS = {"http": 80, "https": 443}
 PROXY_HOSTS_KEY = "TRUST_PROXY_HOSTS"
 IPV4_MAPPED = IPv6Network("::ffff:0:0/96")
 
-# May not be blank on a deployed box. RESOURCE_PROFILE picks
-# infra/resources/<profile>/; deploy.sh also refuses a name with no profile behind it.
+# May not be blank on a deployed box. deploy.sh refuses a name with no profile behind it.
 RESOURCE_PROFILE_KEY = "RESOURCE_PROFILE"
 REQUIRED_IN_DEPLOY_KEYS = (RESOURCE_PROFILE_KEY, "POSTGRES_PASSWORD", "REDIS_PASSWORD")
 
-# The password stands in the command line of the redis service, which compose splits as
-# a shell would: `a;b` starts Redis with the password `a` and without --maxmemory.
+# compose splits the command line of redis as a shell would: `a;b` starts Redis with the
+# password `a` and without --maxmemory.
 REDIS_PASSWORD_KEY = "REDIS_PASSWORD"  # nosec B105
 REDIS_PASSWORD_FORBIDDEN = re.compile(r"""[\s"'`\\;&|<>()]""")
 
-# No secrets, so nothing else tells them from a real value. Spelled out rather than
-# read from .env.example, which a fork fills with its own.
+# No secrets, so nothing else tells them from a real value. Not read from .env.example,
+# which a fork fills with its own.
 EXAMPLE_MAIL_VALUES = {
     "EMAIL_USER": "user@gmail.com",
     "EMAIL_FROM_ADDRESS": "user@gmail.com",
     "EMAIL_FROM_NAME": "string",
 }
 
-# `make init-project` renames these to the project; a box still carrying the
-# template's name accepts tokens of every other fork that skipped it too.
+# A box with the template's name accepts the tokens of every fork that kept it.
 TOKEN_NAME_KEYS = ("JWT_ISSUER", "JWT_AUDIENCE")
 TEMPLATE_PROJECT_NAME = "fastapi-template"
 
-# get_s3_adapter refuses to build a client at all while S3 is disabled, so a
-# placeholder credential sitting under this prefix costs nothing and should
-# not fail the gate - only S3_ENABLED itself is checked in that state.
+# Unused while S3 is disabled, so only S3_ENABLED itself is checked then.
 S3_KEY_PREFIX = "S3_"
 S3_VERIFY_SSL_KEY = "S3_VERIFY_SSL"
 EMAIL_TLS_KEYS = ("EMAIL_USE_TLS", "EMAIL_STARTTLS")
@@ -92,27 +80,22 @@ TOKEN_LIFETIME_KEYS = (
     "VERIFICATION_TOKEN_EXPIRE_MINUTES",
     "RESET_PASSWORD_TOKEN_EXPIRE_MINUTES",
 )
-# What pydantic reads as an int from a string: single underscores between
-# digits and a fraction of zeros are fine, an exponent is not.
+# What pydantic reads as an int: single underscores and a fraction of zeros, no exponent.
 WHOLE_NUMBER_PATTERN = re.compile(r"\+?([0-9]+(?:_[0-9]+)*)(?:\.0+)?")
-# The literals below are hostnames to match, not addresses to bind to, which is
-# what the linters read them as.
+# Hostnames to match, not addresses to bind to.
 LOCAL_HOSTNAMES = {"localhost", "::1", "::", "0.0.0.0"}  # noqa: S104 # nosec B104
 
 ENV_FILE = Path(".env")
 ENV_EXAMPLE_FILE = Path(".env.example")
-# pgBackRest credentials, kept out of .env so the app, worker and scheduler
-# never receive them: compose loads this file only into postgres and the backup
-# sidecar. Read only while BACKUP_ENABLED is true.
+# Apart from .env, so only postgres and the backup sidecar receive the credentials.
 BACKUP_ENV_FILE = Path(".env.backup")
 BACKUP_ENV_EXAMPLE_FILE = Path(".env.backup.example")
 BACKUP_FLAG_KEY = "BACKUP_ENABLED"
 # Stays in .env: compose hands it to pgBackRest as archive-push-queue-max.
 BACKUP_QUEUE_MAX_KEY = "BACKUP_ARCHIVE_QUEUE_MAX"
-# The subset of pgBackRest 2.60's size syntax a person writes: digits, then an
-# optional unit, case ignored, every unit binary (KB is KiB). pgBackRest refuses
-# anything else at option parsing, so archive-push fails before its async process
-# starts and nothing bounds the queue.
+# The part of pgBackRest 2.60's size syntax a person writes; every unit is binary. On any
+# other value archive-push fails before its async process starts, and nothing bounds the
+# queue.
 BACKUP_QUEUE_MAX_PATTERN = re.compile(
     r"^([0-9]+)(?:([kmgtp])(?:ib|b)?|b)?$", re.IGNORECASE
 )
@@ -130,22 +113,16 @@ BACKUP_FILE_REQUIRED_KEYS = (
     "BACKUP_ARCHIVE_HEARTBEAT_URL",
     "BACKUP_EXPIRE_HEARTBEAT_URL",
 )
-# compose env_file, `docker run --env-file` and parse_value disagree on quotes,
-# "$" interpolation and "#" comments, so a value carrying one of them would
-# reach pgBackRest differently depending on who started it.
+# compose, `docker run --env-file` and parse_value read these characters differently.
 BACKUP_FORBIDDEN_CHARACTERS = "\"'$#"
 BACKUP_ENDPOINT_KEY = "PGBACKREST_REPO1_S3_ENDPOINT"
 BACKUP_CIPHER_PASS_KEY = "PGBACKREST_REPO1_CIPHER_PASS"  # nosec B105
-# The runbook generates it with `openssl rand -hex 32`; a short or hand-typed
-# passphrase is what encrypts every backup in the bucket.
+# `openssl rand -hex 32` gives 64 characters; a hand-typed passphrase would be weaker.
 BACKUP_CIPHER_PASS_PATTERN = re.compile(r"^[A-Za-z0-9]{32,}$")
 
 
-# Compose's dotenv reader: a quoted value is what lies between its quotes, with
-# nothing but a comment allowed after them; an unquoted value ends at the
-# first "#" that follows whitespace. Reading it any other way lets
-# `DEBUG=true # temp` reach as_bool as "true # temp", parse as neither boolean,
-# and pass the gate while the container runs with DEBUG on.
+# As compose reads .env: a quoted value ends at its quote, an unquoted one at the first "#"
+# after whitespace. Otherwise `DEBUG=true # temp` would pass as a value that is no boolean.
 DOUBLE_QUOTED_VALUE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 SINGLE_QUOTED_VALUE = re.compile(r"'((?:[^'\\]|\\.)*)'")
 ESCAPED_CHARACTER = re.compile(r"\\(.)")
@@ -201,8 +178,8 @@ def parse_env(path: Path) -> dict[str, str]:
 
 
 def collect_quoting_problems(raw_env: dict[str, str]) -> list[str]:
-    """Checks raw values (parse_raw_env): the containers would get another value than
-    the one written, or compose would refuse the file and print the value."""
+    """Checks raw values (parse_raw_env) that the containers would read differently, or over
+    which compose would refuse the file and print the value."""
     problems = []
     for key, raw in sorted(raw_env.items()):
         value = raw.strip()
@@ -238,7 +215,7 @@ def collect_quoting_problems(raw_env: dict[str, str]) -> list[str]:
 
 
 def as_bool(value: str) -> bool | None:
-    """Parses a value the way pydantic would, or None when it is not a boolean."""
+    """None when pydantic would not read the value as a boolean."""
     normalized = value.strip().lower()
     if normalized in TRUTHY_VALUES:
         return True
@@ -248,7 +225,7 @@ def as_bool(value: str) -> bool | None:
 
 
 def as_positive_int(value: str) -> int | None:
-    """Parses a value the way pydantic would, or None when it is not a positive int."""
+    """None when pydantic would not read the value as a positive int."""
     match = WHOLE_NUMBER_PATTERN.fullmatch(value.strip())
     return int(match.group(1)) or None if match else None
 
@@ -301,10 +278,8 @@ def is_trustable_proxy(value: str) -> bool:
 
 
 def find_list_problem(key: str, value: str, credentials: bool) -> str | None:
-    """
-    Why the app would refuse this origin or proxy list at startup, which a deploy
-    reaches only after it has migrated the database.
-    """
+    """Why the app would refuse this origin or proxy list at startup, after the deploy has
+    migrated the database."""
     items = parse_app_list(value)
     if items is None:
         return (
@@ -351,7 +326,6 @@ def parse_queue_max(value: str) -> int | None:
 
 
 def is_dormant_s3_key(key: str, s3_enabled: bool) -> bool:
-    """S3 keys other than the flag itself are optional while S3 is disabled."""
     return key.startswith(S3_KEY_PREFIX) and key != "S3_ENABLED" and not s3_enabled
 
 
@@ -362,10 +336,7 @@ def is_backup_enabled(env: dict[str, str]) -> bool:
 def collect_backup_problems(
     example: dict[str, str], actual: dict[str, str] | None
 ) -> list[str]:
-    """
-    Checks raw .env.backup values (parse_raw_env) against .env.backup.example;
-    `actual` is None when the file does not exist.
-    """
+    """Takes raw values (parse_raw_env); `actual` is None when the file does not exist."""
     if actual is None:
         return [
             f"{BACKUP_ENV_FILE}: file not found next to .env, "
@@ -399,8 +370,7 @@ def collect_backup_problems(
                 f"from {BACKUP_ENV_EXAMPLE_FILE}"
             )
         elif key == BACKUP_ENDPOINT_KEY and "/" in value:
-            # pgBackRest takes a bare host; a scheme or a path fails only at
-            # stanza-create, after PostgreSQL already archives into the spool.
+            # A scheme or a path fails only at stanza-create, with PostgreSQL already archiving.
             problems.append(
                 f"{BACKUP_ENV_FILE}: {key} must be a host without scheme or path "
                 "(nbg1.your-objectstorage.com)"
@@ -430,8 +400,7 @@ def collect_problems(example: dict[str, str], actual: dict[str, str]) -> list[st
     if missing_keys:
         problems.append(f"Missing keys in .env: {', '.join(missing_keys)}")
 
-    # One of the two is always false, so neither can be forbidden on its own: both
-    # false sends mail in the clear, both true is a handshake no server accepts.
+    # Both false sends mail in the clear, both true is a handshake no server accepts.
     email_tls = [as_bool(actual.get(key, "")) for key in EMAIL_TLS_KEYS]
     if email_tls in ([True, True], [False, False]):
         problems.append(f"Exactly one of {' and '.join(EMAIL_TLS_KEYS)} must be true")
@@ -443,8 +412,7 @@ def collect_problems(example: dict[str, str], actual: dict[str, str]) -> list[st
             "address"
         )
 
-    # The app refuses these at startup, which a deploy reaches only after it has
-    # migrated the database.
+    # The app refuses these at startup, after the deploy has migrated the database.
     lifetimes = {
         key: as_positive_int(actual[key])
         for key in TOKEN_LIFETIME_KEYS
@@ -554,10 +522,7 @@ def collect_problems(example: dict[str, str], actual: dict[str, str]) -> list[st
 
 
 def check_env_file() -> None:
-    """
-    Checks that .env carries every key from .env.example and no placeholder values,
-    and with BACKUP_ENABLED true does the same for .env.backup.
-    """
+    """Checks .env against .env.example and, with BACKUP_ENABLED true, .env.backup too."""
     try:
         example = parse_env(ENV_EXAMPLE_FILE)
         actual = parse_env(ENV_FILE)
@@ -586,15 +551,12 @@ def check_env_file() -> None:
 
 
 def print_env_value(key: str) -> None:
-    """Prints one value of .env as compose reads it, empty when the key is absent,
-    so shell callers (deploy.sh, the Makefile) need no dotenv parser of their own."""
+    """Prints the value as compose reads it, empty when the key is absent."""
     print(read_env_value(key))
 
 
 def print_env_flag(key: str) -> None:
-    """Prints `true` or `false` for a boolean in .env, parsed the way pydantic
-    and the gate parse it, so a shell caller never compares spellings itself.
-    Exits 1 on anything else, an absent key included."""
+    """Prints `true` or `false`; exits 1 on anything else, an absent key included."""
     value = read_env_value(key)
     parsed = as_bool(value)
     if parsed is None:

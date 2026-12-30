@@ -7,8 +7,7 @@ SECURITY_REQUIREMENTS_PATH = Path("infra/requirements/security.txt")
 MYPY_REPO_MARKER = "- repo: https://github.com/pre-commit/mirrors-mypy"
 BANDIT_REPO_MARKER = "- repo: https://github.com/PyCQA/bandit"
 ADDITIONAL_DEPS_MARKER = "additional_dependencies:"
-# pip-compile keeps requested extras in the lockfile line (taskiq[reload]==...);
-# the version pins the base package, so the extras group is matched and dropped.
+# The lockfile line keeps extras (taskiq[reload]==...), the pin is of the base package.
 REQ_PIN_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?==([^#\s]+)")
 SPEC_SPLIT_RE = re.compile(r"(==|>=|<=|~=|!=|>|<)")
 
@@ -35,8 +34,8 @@ def parse_requirements_versions(requirements_text: str) -> dict[str, str]:
 
 
 def extract_dep_package(dep_spec: str) -> tuple[str, str]:
-    """Split a dependency into the token as written in the pre-commit config,
-    extras included, and the normalized name the lockfile is keyed by."""
+    """The token as written in the pre-commit config, extras included, and the normalized name
+    the lockfile is keyed by."""
     dep_spec = dep_spec.strip()
     if not dep_spec:
         return "", ""
@@ -56,14 +55,9 @@ def sync_hook_rev(
     requirements_path: Path,
     tag_prefix: str,
 ) -> str:
-    """Pin one hook's rev to the version the lockfile pins for `package`.
-
-    A rev drifting from the lockfile means pre-commit and CI run different
-    releases of the same tool, which shows up as a finding that reproduces in
-    one place and not the other. `tag_prefix` is the repository's own tagging
-    habit - the mypy mirror tags v<version>, bandit tags <version> - and
-    getting it wrong pins a tag that does not exist.
-    """
+    """Pins a hook's rev to the lockfile's version of `package`, so pre-commit and CI run one
+    release of a tool. `tag_prefix` is how its repository tags: the mypy mirror v<version>,
+    bandit <version>."""
     version = versions.get(normalize_package_name(package))
     if version is None:
         raise RuntimeError(f"{package} is not pinned in {requirements_path}")
