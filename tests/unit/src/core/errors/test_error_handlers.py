@@ -207,6 +207,25 @@ async def test_a_refusal_is_logged_without_a_traceback(
     assert not record.exc_info
 
 
+@pytest.mark.parametrize(("status_code", "printed"), [(500, True), (503, False)])
+async def test_a_5xx_sentry_never_hears_of_is_logged_with_its_traceback(
+    status_code: int, printed: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The log is then the only place that tells where it happened. A 503 is left
+    out: a probe answers one per poll."""
+
+    class Unreported(exc.CoreException):
+        pass
+
+    error = Unreported("boom")
+    error.status_code = status_code  # type: ignore[misc]
+    with caplog.at_level(logging.INFO):
+        await handle_core_exception(make_request(), error)
+
+    [record] = caplog.records
+    assert bool(record.exc_info) is printed
+
+
 async def test_a_framework_5xx_is_logged_with_its_traceback(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

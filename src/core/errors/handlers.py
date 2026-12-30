@@ -106,9 +106,13 @@ async def handle_core_exception(request: Request, exc: CoreException) -> JSONRes
     log_message = format_log_message(
         request, exc.error_code, exc.message, exc.additional_info
     )
-    failure = reportable(exc) if exc.capture_to_sentry else None
-    getattr(response_logger, exc.log_level)(log_message, exc_info=failure)
-    if failure is not None:
+    # A probe answers a 503 per poll.
+    is_fault = exc.status_code >= 500 and exc.status_code != 503
+    failure = reportable(exc) if is_fault or exc.capture_to_sentry else None
+    getattr(response_logger, exc.log_level)(
+        log_message, exc_info=failure if is_fault else None
+    )
+    if exc.capture_to_sentry:
         sentry_sdk.capture_exception(failure)
     message = (
         UNEXPECTED_ERROR_DETAIL
