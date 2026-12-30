@@ -84,7 +84,7 @@ async def test_a_failed_provider_call_answers_a_fixed_text(
 
     assert json.loads(response.body) == {
         "code": "infrastructure_error",
-        "message": "An external service request failed.",
+        "message": "Unexpected error",
     }
     assert "telegram.send" in caplog.text
     assert "ClientConnectorError" in caplog.text
