@@ -421,7 +421,7 @@ enforce, instead of every call site assembling its own key string.
 
 **`CacheScope.PRIVATE` vs `CacheScope.PUBLIC`:** `@cached_route` requires an explicit
 `scope`, and the two are not interchangeable safety-wise.
-- `PRIVATE` requires an `identity` callback and emits `Cache-Control: private`. Use
+- `PRIVATE` requires an `identity` callback and emits `Cache-Control: private, no-cache`. Use
   it whenever the response body differs by caller — the response for user A must
   never satisfy a request from user B's browser or a shared proxy sitting between
   them. If the identity callback returns `None` for a given request (caller cannot
@@ -429,16 +429,17 @@ enforce, instead of every call site assembling its own key string.
   than risk collapsing distinct callers onto one entry. The identity is appended to
   the cache key by the decorator itself, not by the key builder — a builder is free
   to ignore who is asking, and a `PRIVATE` entry is still per-caller.
-- `PUBLIC` emits `Cache-Control: public, max-age=<ttl>`. Under RFC 9111 §3.5, a
+- `PUBLIC` emits `Cache-Control: public, no-cache`. Under RFC 9111 §3.5, a
   shared cache (a CDN, a corporate proxy, any intermediary between the client and
   this API) is normally forbidden from storing a response to a request that carried
   an `Authorization` header — unless the response explicitly says `public`. Setting
   `PUBLIC` on an authenticated endpoint is exactly that override: it tells every
   intermediary on the path that it is allowed to cache and replay this
-  authorization-gated response to other clients. Every `PUBLIC` response therefore
-  also carries `Vary: Authorization`, so a shared cache must key its entry by the
-  credential that produced it and cannot serve a stored response to a request that
-  arrived with a different `Authorization` header, or with none at all.
+  authorization-gated response to other clients. Two headers narrow that. `no-cache`
+  makes a cache ask the API before each reuse, so the permission check runs again;
+  `client_max_age` gives that up for as long as it says. `Vary: Authorization`, which
+  `PRIVATE` responses carry too because a browser outlives a sign-in, keys the stored
+  entry by the credential that produced it.
 
   `Vary` narrows the blast radius; it does not make `PUBLIC` safe by itself. It
   says nothing about callers who share one token, and it does not apply to this

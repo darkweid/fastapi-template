@@ -1,7 +1,7 @@
 from collections.abc import Awaitable, Callable
 from typing import Annotated
 
-from fastapi import FastAPI, Request, Response
+from fastapi import Depends, FastAPI, Request, Response
 import httpx2
 from pydantic import ConfigDict, Field, ValidationError, field_serializer
 import pytest
@@ -211,23 +211,65 @@ async def test_etag_is_stable_across_hits_and_304_matches_last_200() -> None:
     assert third.headers["X-Cache-Status"] == second.headers["X-Cache-Status"] == "HIT"
 
 
-async def test_public_scope_sets_cache_control_and_varies_on_authorization() -> None:
-    async with await _client(build_app([])) as client:
+@pytest.mark.parametrize("scope", list(CacheScope))
+async def test_a_browser_revalidates_every_time_and_varies_on_authorization(
+    scope: CacheScope,
+) -> None:
+    """Under a max-age a browser keeps showing the old body after an invalidation.
+    Without Vary it may replay one account's body, or its 304, after a switch to
+    another; PRIVATE keeps out shared caches only."""
+    headers = {"X-Test-User": "alice"}
+    async with await _client(build_app([], scope)) as client:
+        full = await client.get("/users/1", headers=headers)
+        unchanged = await client.get(
+            "/users/1", headers={**headers, "If-None-Match": full.headers["ETag"]}
+        )
+
+    assert (full.status_code, unchanged.status_code) == (200, 304)
+    for response in (full, unchanged):
+        assert response.headers["Cache-Control"] == f"{scope.value}, no-cache"
+        assert response.headers["Vary"] == "Authorization"
+
+
+async def test_a_route_may_let_the_client_skip_revalidation() -> None:
+    app = FastAPI()
+
+    @app.get("/users/{user_id}", response_model=Summary)
+    @cached_route(
+        key_builder=route_key, ttl=60, scope=CacheScope.PUBLIC, client_max_age=15
+    )
+    async def read_user(user_id: str, request: Request, response: Response) -> Summary:
+        return Summary(name="ada")
+
+    async with await _client(app) as client:
         response = await client.get("/users/1")
 
-    assert response.headers["Cache-Control"] == "public, max-age=60"
-    # Without this a shared cache may replay an authorization-gated response to a
-    # caller who presented different credentials, or none.
-    assert response.headers["Vary"] == "Authorization"
+    assert response.headers["Cache-Control"] == "public, max-age=15"
 
 
-async def test_private_scope_does_not_advertise_a_vary_header() -> None:
-    app = build_identity_aware_app([], identity=constant_identity)
+async def test_a_vary_the_route_already_set_is_kept() -> None:
+    def vary_on_language(response: Response) -> None:
+        response.headers["Vary"] = "Accept-Language"
+
+    app = FastAPI()
+
+    @app.get(
+        "/users/{user_id}",
+        response_model=Summary,
+        dependencies=[Depends(vary_on_language)],
+    )
+    @cached_route(key_builder=route_key, ttl=60, scope=CacheScope.PUBLIC)
+    async def read_user(user_id: str, request: Request, response: Response) -> Summary:
+        return Summary(name="ada")
+
     async with await _client(app) as client:
-        response = await client.get("/users/1", headers={"X-Test-User": "alice"})
+        full = await client.get("/users/1")
+        unchanged = await client.get(
+            "/users/1", headers={"If-None-Match": full.headers["ETag"]}
+        )
 
-    assert response.headers["Cache-Control"] == "private, max-age=60"
-    assert "Vary" not in response.headers
+    for response in (full, unchanged):
+        assert response.headers["Vary"] == "Accept-Language, Authorization"
 
 
 async def test_private_scope_keys_by_identity_when_the_builder_ignores_it() -> None:
@@ -261,7 +303,7 @@ async def test_private_scope_separates_users_and_marks_response_private() -> Non
         alice = await client.get("/users/1", headers={"X-Test-User": "alice"})
         bob = await client.get("/users/1", headers={"X-Test-User": "bob"})
 
-    assert alice.headers["Cache-Control"] == "private, max-age=60"
+    assert alice.headers["Cache-Control"] == "private, no-cache"
     assert alice.headers["X-Cache-Status"] == "MISS"
     assert alice.json() == {"name": "user-1-as-alice"}
 

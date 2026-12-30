@@ -110,6 +110,7 @@ def cached_route(
     ttl: int,
     scope: CacheScope,
     identity: Callable[[Request], Awaitable[str | None]] | None = None,
+    client_max_age: int | None = None,
 ) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
     """
     Cache an endpoint response with ETag and 304 support.
@@ -120,6 +121,10 @@ def cached_route(
     key_builder, so a builder cannot forget it. If the callback resolves to None
     for a given request, the cache is bypassed entirely for that call rather than
     risk collapsing distinct, unidentifiable callers onto one shared entry.
+
+    The client revalidates its copy on every request (`no-cache`), so an invalidation
+    reaches it at once. `client_max_age` lets it reuse the copy unasked for that many
+    seconds, which no invalidation can cut short.
 
     A hit is decoded into the endpoint's return annotation, which must be the route's
     `response_model`. A payload an older release stored under another shape is a miss
@@ -137,6 +142,7 @@ def cached_route(
     """
     if scope is CacheScope.PRIVATE and identity is None:
         raise ValueError("CacheScope.PRIVATE requires an identity callback.")
+    freshness = "no-cache" if client_max_age is None else f"max-age={client_max_age}"
 
     def wrapper(func: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
         request_param = _find_parameter(func, Request)
@@ -180,17 +186,15 @@ def cached_route(
             # Hashed as sent, not as stored: a release that renames an alias changes
             # the body and leaves the payload alone.
             etag = _build_etag(type_adapter(model).dump_json(value, by_alias=True))
+            # A proxy, or a browser that switched accounts, must not replay this body
+            # to another credential.
+            response.headers.add_vary_header("Authorization")
             headers = {
-                CACHE_CONTROL_HEADER: f"{scope.value}, max-age={ttl}",
+                CACHE_CONTROL_HEADER: f"{scope.value}, {freshness}",
                 ETAG_HEADER: etag,
                 CACHE_STATUS_HEADER: "HIT" if found.is_hit else "MISS",
+                VARY_HEADER: response.headers[VARY_HEADER],
             }
-            if scope is CacheScope.PUBLIC:
-                # A PUBLIC response of an authorization-gated route is still keyed
-                # by credentials for any shared cache on the path: without this a
-                # CDN may replay it to a caller who sent a different Authorization
-                # header, or none at all.
-                headers[VARY_HEADER] = "Authorization"
             response.headers.update(headers)
 
             if _matches_if_none_match(request.headers.get(IF_NONE_MATCH_HEADER), etag):
