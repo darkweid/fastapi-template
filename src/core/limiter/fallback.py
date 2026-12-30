@@ -7,7 +7,7 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# Around 20-25 MB.
+# Around 35 MB per process with IPv6 keys.
 MAX_WINDOWS: Final = 100_000
 # A call adds one window at most, so removing more than that empties the table in
 # time, while a crowd of windows that expire at once never stalls one request.

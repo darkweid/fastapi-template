@@ -164,6 +164,14 @@ def test_the_request_id_reaches_the_handler_the_stream_and_the_background_task(
         "stream": REQUEST_ID,
         "task": REQUEST_ID,
     }
+
+
+async def test_the_request_id_is_dropped_when_the_request_ends() -> None:
+    # Called in the test's own task: a client's thread has a context of its own.
+    scope = _http_scope(headers=[(b"x-request-id", REQUEST_ID.encode())])
+
+    await _call(_app(), scope)
+
     assert middleware.request_id_var.get() is None
 
 
@@ -181,6 +189,25 @@ async def test_the_request_id_outlives_an_error_the_server_still_has_to_log() ->
     # A task of its own, as the server gives every request.
     assert await asyncio.create_task(serve()) == REQUEST_ID
     assert middleware.request_id_var.get() is None
+
+
+async def test_a_socket_closed_before_accept_gets_no_response(captured: Mock) -> None:
+    """The close is the answer: a response sent after it breaks the protocol."""
+    error = RuntimeError("boom")
+
+    async def closed(scope: Scope, receive: Receive, send: Send) -> None:
+        await send({"type": "websocket.close"})
+        raise error
+
+    app = FastAPI()
+    middleware.register_middlewares(app)
+    app.mount("/closed", closed)
+
+    sent, raised = await _call(app, _http_scope("/closed/", type="websocket"))
+
+    assert raised is error
+    assert [message["type"] for message in sent] == ["websocket.close"]
+    captured.assert_not_called()
 
 
 async def test_a_path_or_query_the_client_mangled_is_still_answered_and_timed(
