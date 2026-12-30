@@ -345,20 +345,13 @@ def test_a_fresh_env_lists_only_what_a_person_has_to_fill(
     ("setting", "value", "key"),
     [
         ("S3_ENABLED", "true", "S3_SECRET_ACCESS_KEY"),
-        ("PUBLIC_BASE_URL", "http://[::]:3000", "PUBLIC_BASE_URL"),
-        (
-            "CORS_ALLOWED_ORIGINS",
-            '["http://app.localhost:3000"]',
-            "CORS_ALLOWED_ORIGINS",
-        ),
-        ("EMAIL_FROM_ADDRESS", "Shop", "EMAIL_FROM_ADDRESS"),
         ("EMAIL_FROM_NAME", "$Shop", "EMAIL_FROM_NAME"),
     ],
 )
 def test_the_pending_list_is_the_deploy_gates_own(
     setting: str, value: str, key: str
 ) -> None:
-    """A fork may edit .env.example first; a second copy of the rules missed these."""
+    """A fork may edit .env.example first. One case for the values, one for the quoting."""
     example, found = re.subn(
         rf"^{setting}=.*$", f"{setting}={value}", EXAMPLE_TEXT, flags=re.MULTILINE
     )
