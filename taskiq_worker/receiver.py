@@ -22,6 +22,7 @@ from taskiq.result import TaskiqResult
 from loggers import get_logger
 from src.core.request_context import request_id_var
 from taskiq_worker.dependencies import get_marker_redis_singleton
+from taskiq_worker.worker_heartbeat import keep_heartbeat
 
 logger = get_logger(__name__)
 
@@ -84,6 +85,17 @@ class IdempotencyReceiver(Receiver):
         super().__init__(*args, **kwargs)
         self._marker_client = get_marker_redis_singleton()
         self._reported_unknown_tasks: set[str] = set()
+
+    async def prefetcher(
+        self, queue: asyncio.Queue[Any], finish_event: asyncio.Event
+    ) -> None:
+        # Runs from the end of the startup until this process stops taking
+        # messages, which is as long as it may call itself alive.
+        heartbeat = asyncio.create_task(keep_heartbeat())
+        try:
+            await super().prefetcher(queue, finish_event)
+        finally:
+            heartbeat.cancel()
 
     async def callback(
         self, message: bytes | AckableMessage, raise_err: bool = False

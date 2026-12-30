@@ -9,6 +9,7 @@ import yaml
 
 from scripts.ops.check_env import parse_env
 from src.main.config import AppConfig
+from taskiq_worker.worker_heartbeat import MIN_UPTIME_SECONDS
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -155,15 +156,38 @@ def test_a_profile_keeps_the_base_redis_command() -> None:
         ), profile.name
 
 
-def _worker_processes() -> int:
-    argv = shlex.split(_compose()["services"]["worker"]["command"])
-    return int(argv[argv.index("--workers") + 1])
+def _worker_argv() -> list[str]:
+    shell, flag, script = shlex.split(_compose()["services"]["worker"]["command"])
+    assert (shell, flag) == ("sh", "-c")
+    return shlex.split(script)
 
 
-def test_the_worker_pins_its_process_count() -> None:
-    """Every worker process holds its own pools, so max_connections is sized
-    for a count taskiq's default could change under it."""
-    assert _worker_processes() >= 1
+def _worker_processes(profile: Path) -> int:
+    environment = {
+        **_compose()["services"]["worker"]["environment"],
+        **_profile_compose(profile)["services"]["worker"].get("environment", {}),
+    }
+    return int(environment["WORKER_PROCESSES"])
+
+
+def test_the_worker_and_its_healthcheck_read_one_process_count() -> None:
+    """A count written in the command as well would leave the healthcheck waiting
+    for processes that do not exist, or blind to some that do."""
+    argv = _worker_argv()
+
+    assert argv[0] == "exec"  # or the shell, not taskiq, gets the stop signal
+    assert argv[argv.index("--workers") + 1] == "$$WORKER_PROCESSES"
+    worker = _compose()["services"]["worker"]
+    assert worker["healthcheck"]["test"][-1] == "taskiq_worker.worker_heartbeat"
+
+
+def test_a_worker_has_time_for_its_first_heartbeat() -> None:
+    """A deploy rolls back a worker that turns unhealthy, so a slow start must not
+    reach the first counted failure."""
+    healthcheck = _compose()["services"]["worker"]["healthcheck"]
+
+    assert int(healthcheck["start_period"].removesuffix("s")) >= 3 * MIN_UPTIME_SECONDS
+    assert int(healthcheck["start_interval"].removesuffix("s")) < MIN_UPTIME_SECONDS
 
 
 def test_a_profile_has_connections_for_a_rolling_deploy() -> None:
@@ -175,7 +199,6 @@ def test_a_profile_has_connections_for_a_rolling_deploy() -> None:
     tasks_pool = int(example["DB_TASKS_POOL_SIZE"]) + int(
         example["DB_TASKS_MAX_OVERFLOW"]
     )
-    worker_processes = _worker_processes()
     for profile in _profiles():
         web_workers = int(
             _profile_compose(profile)["services"]["app"]["environment"][
@@ -184,7 +207,7 @@ def test_a_profile_has_connections_for_a_rolling_deploy() -> None:
         )
         sizing = _settings(profile / "postgres/sizing.conf")
         app_containers = 2 * web_workers * api_pool
-        worker = worker_processes * (tasks_pool + api_pool)
+        worker = _worker_processes(profile) * (tasks_pool + api_pool)
         scheduler = tasks_pool + api_pool
         migration, psql = 1, 1
         needed = app_containers + worker + scheduler + migration + psql
@@ -365,12 +388,26 @@ _OverrideLoader.add_constructor(
 )
 
 
-def test_the_dev_override_drops_the_journald_driver() -> None:
-    """Docker Desktop has no journald: a container with that driver does not start."""
+def _override_services() -> dict[str, Any]:
     text = (PROJECT_ROOT / "infra/docker-compose.override.yml").read_text(
         encoding="utf-8"
     )
-    override = yaml.load(text, Loader=_OverrideLoader)["services"]  # nosec B506
+    services: dict[str, Any] = yaml.load(text, Loader=_OverrideLoader)[  # nosec B506
+        "services"
+    ]
+    return services
+
+
+def test_the_reloading_dev_worker_is_checked_for_one_process() -> None:
+    worker = _override_services()["worker"]
+
+    assert "--reload" in worker["command"]
+    assert worker["environment"]["WORKER_PROCESSES"] == "1"
+
+
+def test_the_dev_override_drops_the_journald_driver() -> None:
+    """Docker Desktop has no journald: a container with that driver does not start."""
+    override = _override_services()
     for name, service in _compose()["services"].items():
         if "logging" in service:
             assert "logging" in override[name]
