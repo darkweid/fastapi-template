@@ -176,6 +176,29 @@ def test_the_example_login_as_the_sender_is_reported() -> None:
     ]
 
 
+@pytest.mark.parametrize("character", [*"\"'`\\;&|<>()", " ", "\t"])
+def test_a_redis_password_compose_would_change_is_refused(character: str) -> None:
+    """Redis would start with a shorter password or without its memory limit, and the
+    app sends the one written."""
+    actual = {**_deployable_env(), "REDIS_PASSWORD": f"ab{character}cd"}
+
+    [problem] = collect_problems(EXAMPLE, actual)
+
+    assert problem.startswith("REDIS_PASSWORD holds")
+    assert actual["REDIS_PASSWORD"] not in problem
+
+
+def test_other_passwords_are_taken_as_they_are() -> None:
+    """compose hands PostgreSQL its password in the environment, which nothing splits."""
+    actual = {
+        **_deployable_env(),
+        "REDIS_PASSWORD": "--aZ9!#$%*+,-./:=?@[]^_{}~",
+        "POSTGRES_PASSWORD": "a b\"'`\\;&|<>()",
+    }
+
+    assert collect_problems(EXAMPLE, actual) == []
+
+
 @pytest.mark.parametrize("key", ["POSTGRES_PASSWORD", "REDIS_PASSWORD"])
 def test_a_blank_password_is_reported(key: str) -> None:
     """Redis does not start on `--requirepass` with nothing after it."""
@@ -309,8 +332,8 @@ def test_a_dollar_compose_expands_is_reported(
 ) -> None:
     """`pa$word1` reaches the containers as `pa`: a password nobody chose, and a
     short one."""
-    (tmp_path / ".env.example").write_text("REDIS_PASSWORD=\n")
-    (tmp_path / ".env").write_text(f"REDIS_PASSWORD={raw}\n")
+    (tmp_path / ".env.example").write_text("POSTGRES_PASSWORD=\n")
+    (tmp_path / ".env").write_text(f"POSTGRES_PASSWORD={raw}\n")
     monkeypatch.chdir(tmp_path)
 
     if expanded:
@@ -320,7 +343,7 @@ def test_a_dollar_compose_expands_is_reported(
         main([])
 
     output = capsys.readouterr().out
-    assert ("REDIS_PASSWORD holds a $" in output) is expanded
+    assert ("POSTGRES_PASSWORD holds a $" in output) is expanded
     assert "word" not in output
 
 

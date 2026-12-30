@@ -185,7 +185,8 @@ changing either later signs every session out and voids every emailed link.
 and the example `EMAIL_USER` and `EMAIL_FROM_NAME`.
 
 - `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`
-- `REDIS_PASSWORD`
+- `REDIS_PASSWORD` — no whitespace and none of ``" ' ` \ ; & | < > ( )``: it stands in the
+  command line of the redis service, which compose splits there. `check_env.py` refuses it.
 - `EMAIL_SERVER` / `EMAIL_PORT` / `EMAIL_USER` / `EMAIL_PASSWORD` / `EMAIL_FROM_NAME`
 - `DOCS_PASSWORD` — 32 characters minimum and **ASCII only**; HTTP Basic reaches
   FastAPI as ASCII, so a non-ASCII password locks the operator out with a bare
