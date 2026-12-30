@@ -16,6 +16,7 @@ from taskiq_worker.worker_heartbeat import (
     MIN_UPTIME_SECONDS,
     heartbeat_file,
     keep_heartbeat,
+    main,
     silent_processes,
 )
 from tests.fakes.redis import InMemoryRedis
@@ -133,6 +134,17 @@ async def test_the_receiver_beats_only_while_it_takes_messages(
     await asyncio.wait_for(receiver.listen(asyncio.Event()), timeout=5)
 
     assert events == ["startup", "beating", "listening", "stopped"]
+
+
+@pytest.mark.parametrize("count", ["0", "-1"])
+def test_a_worker_without_processes_is_unhealthy(
+    count: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """taskiq accepts the number and takes no task."""
+    monkeypatch.setenv("WORKER_PROCESSES", count)
+
+    with pytest.raises(SystemExit, match="no process takes tasks"):
+        main()
 
 
 @pytest.mark.parametrize("beating", [True, False])

@@ -4,9 +4,9 @@ taskiq restarts a dead worker process for ever, so a worker that crashes on ever
 start keeps its container running. `python -m taskiq_worker.worker_heartbeat` exits
 0 while every one of the `WORKER_PROCESSES` processes has a fresh heartbeat.
 
-The heartbeat is a file and not a Redis key: a Redis that is briefly away or full
-says nothing about this container. It is written from the event loop, so a loop
-that hangs stops it.
+The heartbeat is a file and not a Redis key: a Redis that is away or full says
+nothing about this container, whose processes wait for it. It is written from the
+event loop, so a loop that hangs stops it.
 """
 
 import asyncio
@@ -66,7 +66,11 @@ def _is_beating(process_name: str) -> bool:
 
 
 def main() -> None:
-    silent = silent_processes(int(os.environ["WORKER_PROCESSES"]))
+    count = int(os.environ["WORKER_PROCESSES"])
+    if count < 1:
+        # taskiq starts with no process at all, and nothing is silent among none.
+        sys.exit(f"WORKER_PROCESSES is {count}: no process takes tasks")
+    silent = silent_processes(count)
     if silent:
         sys.exit(f"no fresh heartbeat from {', '.join(silent)}")
 
