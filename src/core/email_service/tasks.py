@@ -30,10 +30,8 @@ DELIVERY_ECHOING_ERRORS = (
     ClientError,
 )
 
-
 # 5.1.7 and 5.1.8 refuse the sender's address: our setting, not the recipient.
 WRONG_RECIPIENT_STATUS = re.compile(r"5\.1\.(?![78]\b)")
-
 
 # `max_retries` counts the first run: 8 attempts over about 90 minutes, so a mail
 # outlives an outage of the SMTP server.
@@ -50,9 +48,8 @@ def delivery_failure(error: Exception) -> BaseException:
 
     An SMTP error quotes the recipients, and taskiq logs whatever leaves the
     task; an error that echoes nothing is answered as it is. Only a wrong address
-    of every recipient (a 5xx code with enhanced status 5.1.x, except 5.1.7 and
-    5.1.8) ends the retries: a quota or a blocklist answers 5xx as well and may
-    let the mail through later.
+    of every recipient ends the retries: a quota or a blocklist answers 5xx as
+    well and may let the mail through later.
     """
     if isinstance(error, SMTPRecipientsRefused):
         if all(

@@ -53,13 +53,12 @@ class LoginUserUseCase:
     Log in a user and issue an access and refresh token pair.
 
     The attempt takes a slot of the per-email window before any database or
-    password hash work, so a flood of guesses costs one Redis call each and
-    parallel ones cannot pass the limit together. An unknown email is still
-    verified against a dummy hash, so timing does not reveal whether the account
-    exists. A refused password keeps the slot and a sign-in clears the window.
-    Every other failure gives the slot back: an admission failure proved the
-    password, an outage judged none. A cancelled attempt keeps it, since its
-    hash may still be running.
+    password hash work, so a flood of guesses costs one Redis call each. An
+    unknown email is still verified against a dummy hash, so timing does not
+    reveal whether the account exists. A refused password keeps the slot and a
+    sign-in clears the window. Every other failure gives the slot back: an
+    admission failure proved the password, an outage judged none. A cancelled
+    attempt keeps it, since its hash may still be running.
 
     Wrong credentials, an unverified account and a blocked account all answer
     InvalidCredentialsError under one code, by design - the client learns that

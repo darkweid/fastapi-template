@@ -98,17 +98,10 @@ async def _deliver_tokenized_email(
     A failed run takes back only what it holds itself: the throttle slot is
     free again by the time the retry runs, so the address may have a newer send
     with a slot and a challenge of its own. A retry that finds a challenge live
-    sends nothing for the same reason - the newer link reaches the same mailbox.
-    One exception: if the failed run could not retire its own challenge (Redis
-    unreachable), the retry stops at that one and the user asks for a new link.
-    The retry cannot tell the two apart, hence the warning. A retry also sends
-    nothing once the account no longer needs the mail. Every mail counts against
-    the address as it goes out, or the next request would retire its link at once.
-
-    Token creation happens inside the cleanup scope on purpose: if it fails
-    (for example a transient Redis error), the throttle slot must be released
-    just as when the send itself fails, or the user waits out the interval with
-    no mail sent.
+    sends nothing: the newer link reaches the same mailbox. It may also be the
+    failed run's own, left behind by an unreachable Redis, hence the warning.
+    Every mail counts against the address as it goes out, or the next request
+    would retire its link at once.
 
     The `link` field on `template_body` is a placeholder: it is only known
     once the token is turned into a public URL here, so callers pass the rest

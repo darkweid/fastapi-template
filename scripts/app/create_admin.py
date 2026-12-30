@@ -92,12 +92,8 @@ async def ensure_admin(
     resets a password. Any other account with this email gets `password` and
     loses its sessions and mailed links: whoever registered the address first,
     even with a click on the verification mail, is not proved to be the operator.
-    The profile arguments apply to a new account only, and are validated for one
-    only, with the rules of self-registration.
-
-    Email and password are validated with those rules before any repository call:
-    an address that login would reject must not become an account nobody can sign
-    into.
+    The profile arguments apply to a new account only, which must satisfy the
+    rules of self-registration.
     """
     credentials = _AdminCredentialsModel(email=email, password=password)
     normalized_email = credentials.email

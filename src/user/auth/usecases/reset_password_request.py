@@ -92,9 +92,6 @@ class ResetPasswordRequestUseCase:
                 )
                 await uow.commit()
             except BaseException:
-                # The rollback discards the outbox row, but the throttle slot in
-                # Redis survives it: release it so a retry does not wait out the
-                # interval with no email queued.
                 if slot:
                     await self.notifier.release_throttle(slot)
                 raise

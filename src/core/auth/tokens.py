@@ -126,13 +126,9 @@ async def _issue_session_token(
         realm.keys.session_key(mode, sub, session_id), jti, ex=ttl_minutes * 60
     )
 
-    # Register the session in the per-user index so a wipe can find every
-    # session without a keyspace SCAN. Members are scored by the moment
-    # their refresh lifetime ends and stale ones are pruned here, on
-    # issuance - nothing else removes a session whose refresh token
-    # silently expired, so without the prune the index would only grow.
-    # The index TTL always covers the refresh lifetime - the
-    # longest-lived credential of any session.
+    # The per-user index lets a wipe find every session without a keyspace SCAN.
+    # Members are scored by the end of their refresh lifetime and pruned here:
+    # nothing else removes a session whose refresh token silently expired.
     index_key = realm.keys.sessions(sub)
     index_ttl_seconds = realm.refresh_ttl_minutes() * 60
     redis_now_seconds, _ = await redis_client.time()
@@ -170,8 +166,6 @@ async def create_access_token(
         ttl_minutes=realm.access_ttl_minutes(),
         redis_client=redis_client,
     )
-    # As long as the session can live: logout still names it by this access
-    # token after the token expires.
     await redis_client.set(
         realm.keys.latest_access(data["sub"], session_id),
         jti,

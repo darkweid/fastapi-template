@@ -131,7 +131,6 @@ class VerifyEmailUseCase:
             except UnauthorizedException:
                 logger.info("[VerifyEmail] Token was spent or superseded meanwhile.")
                 return SuccessResponse(success=False)
-            # No link is live from here on, whatever happens to this verification.
             await self.redis_client.delete(
                 USER_AUTH_REALM.keys.link_sends(VERIFICATION_PURPOSE, email)
             )

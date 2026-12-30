@@ -100,8 +100,6 @@ class EmailNotifier:
                 **request_time,
             )
         except BaseException as error:
-            # The outbox insert failed or was cancelled with the transaction still
-            # open: release the throttle so the user can retry immediately.
             if slot:
                 await self.release_throttle(slot)
             if not isinstance(error, asyncio.CancelledError):

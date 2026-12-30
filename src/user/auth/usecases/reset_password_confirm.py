@@ -90,7 +90,6 @@ class ResetPasswordConfirmUseCase:
             logger.info("[ResetPasswordConfirm] Token is invalid.")
             return SuccessResponse(success=False)
 
-        # No link is live from here on, whatever happens to this reset.
         await self.redis_client.delete(
             USER_AUTH_REALM.keys.link_sends(RESET_PASSWORD_PURPOSE, normalized_email)
         )

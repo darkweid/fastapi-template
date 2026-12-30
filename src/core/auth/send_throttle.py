@@ -33,10 +33,8 @@ async def claim_send_slot(
     lifetime of its live link instead of being refused for the day. The wait
     never exceeds a day.
 
-    That holds only while the link works, so a flow that spends or retires it
-    deletes the key (`AuthRedisKeyBuilder.link_sends`). Only the holder of the
-    link or of the account may cause that: a request, or a link that did not
-    decode, must never reset the count.
+    Only the holder of the link or of the account may cause the count to be
+    deleted: a request, or a link that did not decode, must never reset it.
     """
     slot = ThrottleSlot(key, uuid4().hex)
     try:
@@ -54,10 +52,9 @@ async def claim_send_slot(
 
 
 async def recount_send(slot: ThrottleSlot, redis_client: Redis) -> None:
-    """Count a send that is about to be mailed, whose claim may be gone: a failed
-    run or a cancelled request released it, or the previous link was spent. A
-    claim still there is not counted twice. No wait applies: it is for new
-    requests."""
+    """Count a send that is about to be mailed. Its claim may be gone: a failed
+    run or a cancelled request released it, or the previous link was spent. One
+    still there is not counted twice."""
     await _count(slot, redis_client, interval_seconds=0, busy_interval_seconds=0)
 
 
