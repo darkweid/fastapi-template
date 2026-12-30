@@ -1,19 +1,21 @@
 ---
 # One call with every key: exclusive: true in a loop would keep only the last one.
-- name: Look for keys that are no longer listed
+- name: Compare the operators' keys with the list
   ansible.posix.authorized_key:
     user: ops
     key: "{{ users_ops_authorized_keys | join('\n') }}"
     exclusive: true
   check_mode: true
-  register: users_ops_unlisted_keys
+  register: users_ops_keys_difference
 
-# The operator may hold both an old and a new key, and the old one opens every
-# ordinary login. So this login goes to an sshd of its own, started through the
-# connection that already works, which accepts the listed keys and nothing else.
+# Before the first write: authorized_key replaces an entry whose options differ, so
+# even adding a listed key can break the one in use. The operator may also hold both
+# an old and a new key, and the old one opens every ordinary login. So this login goes
+# to an sshd of its own, started through the connection that already works, which
+# accepts the listed keys and nothing else.
 - name: Prove a login with a listed key
   when:
-    - users_ops_unlisted_keys is changed
+    - users_ops_keys_difference is changed
     - not ansible_check_mode
   block:
     - name: Write the listed keys to a file of their own
@@ -39,16 +41,17 @@
         ansible_ssh_args: >-
           -o ControlPath=none -o {{ ('ProxyCommand=' ~ users_ops_listed_keys_sshd) | quote }}
 
-    - name: Keep every key when no listed one can log in
+    - name: Change nothing when no listed key can log in
       ansible.builtin.assert:
         that: users_ops_login.stdout | default('') == 'yes'
         fail_msg: >-
-          No key this machine logs in with is in users_ops_authorized_keys. The
-          listed keys were added and none was removed, so your current key still
-          works. Put your public key on the list and run this again.
+          No key this machine logs in with is in users_ops_authorized_keys, or its
+          options there (from=, command=) refuse this login. The keys on the server
+          were not changed, so your current key still works. Correct the list and run
+          this again.
         quiet: true
 
-- name: Remove the keys that are no longer listed
+- name: Authorise the listed keys and no others
   ansible.posix.authorized_key:
     user: ops
     key: "{{ users_ops_authorized_keys | join('\n') }}"

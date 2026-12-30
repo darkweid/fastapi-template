@@ -99,6 +99,7 @@
     owner: root
     group: root
     mode: "0755"
+  notify: Restart the DOCKER-USER rules
 
 - name: Write the DOCKER-USER settings
   ansible.builtin.template:
@@ -107,6 +108,7 @@
     owner: root
     group: root
     mode: "0644"
+  notify: Restart the DOCKER-USER rules
 
 - name: Install the DOCKER-USER unit
   ansible.builtin.copy:
@@ -115,6 +117,7 @@
     owner: root
     group: root
     mode: "0644"
+  notify: Restart the DOCKER-USER rules
 
 - name: Create the Docker unit drop-in directory
   ansible.builtin.file:
@@ -139,17 +142,17 @@
     state: started
     daemon_reload: true
 
-# Asks the files, not whether this run wrote them: a run stopped before its restart
-# leaves the next one nothing to change and a daemon on the old settings.
-- name: Look for DOCKER-USER settings newer than the applied rules
-  ansible.builtin.shell: >-
-    find /usr/local/sbin/docker-user-rules.sh /etc/default/docker-user-firewall
-    /etc/systemd/system/docker-user-firewall.service
-    -newermt "$(systemctl show --timestamp=us+utc --property=InactiveExitTimestamp --value docker-user-firewall.service)"
-  register: firewall_newer_files
-  changed_when: firewall_newer_files.stdout | length > 0
-  check_mode: false
-  notify: Restart the DOCKER-USER rules
+- name: Restart the DOCKER-USER rules if a stopped run left them outdated
+  ansible.builtin.import_role:
+    name: base
+    tasks_from: restart_outdated
+  vars:
+    base_outdated_units: [docker-user-firewall.service]
+    base_outdated_paths:
+      - /usr/local/sbin/docker-user-rules.sh
+      - /etc/default/docker-user-firewall
+      - /etc/systemd/system/docker-user-firewall.service
+    base_outdated_handler: Restart the DOCKER-USER rules
 
 - name: Apply changed DOCKER-USER rules now
   ansible.builtin.meta: flush_handlers

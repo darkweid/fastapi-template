@@ -32,3 +32,20 @@ argument_specs:
         type: list
         elements: str
         default: ["24.04", "26.04"]
+  restart_outdated:
+    short_description: Notify a handler when a unit started before its files were written
+    options:
+      base_outdated_units:
+        type: list
+        elements: str
+        required: true
+      base_outdated_paths:
+        type: list
+        elements: str
+        required: true
+      base_outdated_handler:
+        type: str
+        required: true
+      base_outdated_written:
+        type: bool
+        default: false

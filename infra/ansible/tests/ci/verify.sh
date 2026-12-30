@@ -109,6 +109,9 @@ $actual"
 check_chain "provisioning"
 sudo systemctl restart docker-user-firewall
 check_chain "a second apply"
+# The provisioning may have started Docker less than a minute ago, and the crash below
+# must not hit the start limit.
+sudo systemctl reset-failed docker.service
 sudo systemctl restart docker
 check_chain "systemctl restart docker"
 sudo pkill -9 -x dockerd

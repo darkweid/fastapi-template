@@ -16,3 +16,5 @@ base_swap_file: /swapfile
 base_journald_max_use: 2G
 base_journald_max_retention: 30day
 base_journald_rate_limit_burst: 50000
+# Whether this run wrote one of the files, for a caller whose writing tasks do not notify.
+base_outdated_written: false
