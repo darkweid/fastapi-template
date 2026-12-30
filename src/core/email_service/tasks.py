@@ -142,19 +142,23 @@ async def send_email_with_s3_attachments_task(
             # Deleting only after a confirmed send keeps a failed attempt (or a
             # retry) able to re-download the same keys and try again.
             if cleanup:
-                failed_keys: list[str] = []
+                failures: list[Exception] = []
                 for key in attachment_keys:
                     # Delivery already succeeded above; a delete failure must never
                     # propagate here, or RetryMiddleware would rerun the whole
                     # task and resend the email that already went out.
                     try:
                         await s3.delete_object(key)
-                    except Exception:
-                        failed_keys.append(key)
-                if failed_keys:
+                    except Exception as error:
+                        failures.append(error)
+                if failures:
+                    # Without the keys: one may hold a file name or a user's id.
                     logger.warning(
-                        "Failed to delete S3 attachment(s) after send: %s",
-                        failed_keys,
+                        "S3 attachments not deleted after the send: %d of %d, "
+                        "last error: %s",
+                        len(failures),
+                        len(attachment_keys),
+                        describe_error(failures[-1]),
                     )
         logger.info(
             "Email with S3 attachments handed to the SMTP server for %s",

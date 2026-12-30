@@ -165,7 +165,9 @@ async def test_send_email_with_s3_attachments_task_cleanup_failure_does_not_rese
     assert len(mock_mailer.sent_attachment_bytes) == 1
     assert await fake_s3.object_exists("outbox/report.pdf")
     warnings = [r.message for r in caplog.records if r.levelno == logging.WARNING]
-    assert any("outbox/report.pdf" in message for message in warnings)
+    assert warnings == [
+        "S3 attachments not deleted after the send: 1 of 1, last error: RuntimeError"
+    ]
 
 
 @pytest.mark.asyncio
