@@ -31,12 +31,14 @@ class AuthRealm:
 
     def __post_init__(self) -> None:
         """The session index expires with the refresh lifetime, so an access key
-        living longer would outlast the index every session wipe walks."""
+        living longer would outlast the index every session wipe walks. Redis
+        refuses an expiry of 0 or less."""
         access, refresh = self.access_ttl_minutes(), self.refresh_ttl_minutes()
-        if access > refresh:
+        if not 0 < access <= refresh:
             raise ValueError(
                 f"Realm '{self.name}': the access token lifetime ({access} min) "
-                f"must not exceed the refresh token lifetime ({refresh} min)"
+                "must be positive and not exceed the refresh token lifetime "
+                f"({refresh} min)"
             )
 
     @cached_property

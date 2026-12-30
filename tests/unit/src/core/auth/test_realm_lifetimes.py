@@ -12,11 +12,19 @@ from tests.fakes.redis import InMemoryRedis
 from tests.helpers.realm import build_test_realm
 
 
-def test_an_access_token_outliving_the_refresh_token_is_rejected() -> None:
+@pytest.mark.parametrize(
+    ("access", "refresh"), [(61, 60), (0, 60), (-1, 60), (0, 0), (-2, -1)]
+)
+def test_lifetimes_no_session_can_live_with_are_rejected(
+    access: int, refresh: int
+) -> None:
     """The session index expires with the refresh lifetime; a longer access
-    lifetime would leave access keys no session wipe can find."""
-    with pytest.raises(ValueError, match="'staff'.*must not exceed"):
-        build_test_realm("staff", access_ttl_minutes=61, refresh_ttl_minutes=60)
+    lifetime would leave access keys no session wipe can find. Redis refuses an
+    expiry of 0 or less, so every sign-in of such a realm would fail."""
+    with pytest.raises(ValueError, match="'staff'.*must be positive and not exceed"):
+        build_test_realm(
+            "staff", access_ttl_minutes=access, refresh_ttl_minutes=refresh
+        )
 
 
 def test_an_access_token_as_long_as_the_refresh_token_is_accepted() -> None:
