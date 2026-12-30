@@ -118,7 +118,7 @@ process; the cache clients count against the cache instance only. The
 application, tasks, deduplication and cache clients come from `create_redis_client`
 and hold at most `REDIS_MAX_CONNECTIONS` (50) connections each per process. The
 broker, the retry source and the scheduler's heartbeat client have pools of their
-own, and the worker and scheduler healthchecks open one connection per probe.
+own, and the scheduler healthcheck opens one connection per probe.
 
 A command that finds no free connection waits up to 5 seconds. The queue is not
 fair: a caller that has just arrived may take a freed connection before one that
