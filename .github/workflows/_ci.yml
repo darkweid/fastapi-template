@@ -277,6 +277,20 @@ jobs:
             check "$(basename "$dir")" "${dir}postgres/sizing.conf"
           done
 
+      # The other jobs run Redis on its own defaults.
+      - name: Check that Redis starts on the shipped configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          for overlay in infra/resources/*/compose.yml; do
+            compose=(docker compose --env-file .env -f infra/docker-compose.yml -f "$overlay")
+            "${compose[@]}" up -d --wait --wait-timeout 60 redis || {
+              "${compose[@]}" logs redis
+              exit 1
+            }
+          done
+          "${compose[@]}" down -v
+
       # Host scripts run before any virtualenv, under whatever python3 is
       # there, and macOS still ships 3.9. Not put on PATH: only the steps below
       # call it, by path.
