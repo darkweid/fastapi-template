@@ -537,8 +537,7 @@ class AppConfig(Section):
         resolver has no honest end to start from and the rate limiter ends up
         keyed by a value the caller writes. `0.0.0.0/0` and `::/0` are that
         wildcard spelled as a range, so a range wider than the prefix floor is
-        refused too. List the edge addresses or ranges instead - for a CDN, the
-        published ranges of that CDN.
+        refused too. List the edge addresses or ranges instead.
         """
         if "*" in [host.strip() for host in self.TRUST_PROXY_HOSTS]:
             raise ValueError(

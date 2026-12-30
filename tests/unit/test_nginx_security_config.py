@@ -1,4 +1,5 @@
-from ipaddress import ip_address, ip_network
+from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
+import json
 from pathlib import Path
 import re
 
@@ -261,6 +262,74 @@ def test_every_server_listens_on_both_address_families(name: str) -> None:
 
         assert ipv4
         assert ipv6 == [f"[::]:{listen}" for listen in ipv4], block
+
+
+def _limit_key(address: IPv4Address | IPv6Address) -> bytes:
+    """The key nginx counts by, from the map in main.conf over $binary_remote_addr."""
+    network_map = re.search(
+        r"^map \$binary_remote_addr \$client_network \{\n"
+        r"    default\s+\$binary_remote_addr;\n"
+        r'    "~(?P<pattern>[^"]+)"\s+\$1;\n\}$',
+        _read("main.conf"),
+        re.M,
+    )
+    assert network_map is not None
+    match = re.search(network_map["pattern"].encode(), address.packed)
+    return match[1] if match else address.packed
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "shared"),
+    [
+        ("203.0.113.7", "203.0.113.7", True),
+        ("203.0.113.7", "203.0.113.8", False),
+        ("2001:db8::1", "2001:db8:0:0:ffff:ffff:ffff:ffff", True),
+        ("2001:db8::1", "2001:db8:0:1::1", False),
+        # 0x0a is a newline, which a bare dot does not match.
+        ("2001:db8:a0a:a0a::1", "2001:db8:a0a:a0a:a0a:a0a:a0a:a0a", True),
+        ("2001:db8:a0a:a0a::1", "2001:db8:a0a:a0b::1", False),
+    ],
+)
+def test_nginx_counts_an_ipv6_client_by_its_64(
+    first: str, second: str, shared: bool
+) -> None:
+    """One subscriber holds a whole /64, so a limit per address limits nobody."""
+    keys = [_limit_key(ip_address(address)) for address in (first, second)]
+
+    assert (keys[0] == keys[1]) is shared
+
+
+def test_the_flood_limits_cover_the_api_and_leave_the_private_probes_alone() -> None:
+    """A monitor on the private network must read /ready/ in the middle of a flood."""
+    zones = re.findall(
+        r"^limit_(?:req|conn)_zone (\S+) zone=(\w+):", _read("main.conf"), re.M
+    )
+    limited = {
+        zone
+        for location in _location_blocks(_read("proxy.inc"))
+        for zone in re.findall(r"^\s*limit_(?:req zone=|conn )(\w+)", location, re.M)
+    }
+
+    assert {key for key, _ in zones} == {"$client_network"}
+    assert limited == {zone for _, zone in zones}
+    assert "limit_" not in _probe_location()
+
+
+def test_a_request_over_the_flood_limit_gets_the_json_429_of_the_api() -> None:
+    main_conf = _read("main.conf")
+    error_pages = _read("error_pages.inc")
+    page = next(
+        location
+        for location in _location_blocks(error_pages)
+        if "return 429" in location
+    )
+    body = json.loads(re.search(r"return 429 '(.+)';", page)[1])  # type: ignore[index]
+
+    assert "limit_req_status 429;" in main_conf
+    assert "limit_conn_status 429;" in main_conf
+    assert "error_page 429 = @error_rate_limited;" in error_pages
+    assert body["code"] == ErrorCode.RATE_LIMITED
+    assert f'add_header Retry-After {body["retry_after"]} always;' in page
 
 
 def test_a_denied_probe_answers_the_json_404_of_a_missing_route() -> None:

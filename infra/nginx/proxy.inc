@@ -40,7 +40,18 @@ proxy_hide_header Permissions-Policy;
 proxy_next_upstream error timeout;
 proxy_connect_timeout 5s;
 
+# The flood limits of main.conf. They sit in the locations, not on the server, so
+# /ready/ and /health/ below stay out of them.
 location / {
+    limit_req zone=api_requests burst=400 nodelay;
+    limit_conn api_connections 200;
+    proxy_pass http://app_service_upstream;
+}
+
+# A budget of its own: an outside monitor that shares an address with a busy
+# client still gets its answer.
+location = /live/ {
+    limit_req zone=liveness_requests burst=20 nodelay;
     proxy_pass http://app_service_upstream;
 }
 

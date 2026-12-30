@@ -46,7 +46,8 @@ Every error, from the application and from nginx alike, has one flat shape:
   after that. A body that does not arrive in full within 10 seconds, or 60 for an
   upload, answers 408.
 - Rate-limit errors (429) additionally carry `"retry_after"` (seconds) in the
-  body and the `Retry-After` header.
+  body and the `Retry-After` header. Nginx answers the same for a client over its
+  flood limits (`docs/readme/security.md` → *Nginx Hardening*).
 - `token_expired` (401) from the refresh endpoint means the session is over —
   send the user to login; retrying the refresh would loop.
 - Login answers a single `invalid_credentials` code for every failure reason —

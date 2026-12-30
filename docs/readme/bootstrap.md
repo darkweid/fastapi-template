@@ -224,6 +224,8 @@ and the example `EMAIL_USER` and `EMAIL_FROM_NAME`.
   stay outside them: Docker forwards published-port connections it proxies from
   there. These are the defaults: `make init-project` moves the IPv6 values, and with
   `SUBNET=` the `172.30.0.x` ones become that `/24`'s `.1` and upper `/25`.
+  Behind a CDN or a load balancer, name its ranges to nginx instead
+  ([security.md](security.md#nginx-hardening)).
 - `DEBUG=false`, `TESTING=false`, `VALIDATE_CERTS=true`, `COOKIE_SECURE=true`
   outside local development; `check_env.py` hard-blocks the other way round in a
   deploy. It also refuses `EMAIL_USE_TLS` and `EMAIL_STARTTLS` both true or both
