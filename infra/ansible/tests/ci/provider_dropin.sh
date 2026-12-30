@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# A provider file that adds itself to AllowUsers, or keys of its own for ops, must fail
-# the run instead of leaving them admitted. A drop-in rewritten by the same run must not
-# restart sshd either, since it would load the refused file. The runs come from 127.0.0.2,
-# so that a Match block for the operator's address differs from one for 127.0.0.1.
+# A provider file that adds itself to AllowUsers, or keys of its own for ops, must fail the
+# run, and a drop-in rewritten by that run must not restart sshd, which would load the
+# refused file. The runs come from 127.0.0.2, so that a Match block can name it alone.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -57,8 +56,7 @@ refuse 'Match Address 127.0.0.2\n    PasswordAuthentication yes' -i "$become"
 refuse 'Match LocalPort 22022\n    PasswordAuthentication yes'
 refuse 'Match LocalAddress 127.0.0.1\n    PasswordAuthentication yes'
 
-# This address reads authorized_keys2 alone, so the file must survive the refused run,
-# and the login must work on the configuration that run left behind.
+# This address reads authorized_keys2 alone, so the file must survive the refused run.
 sudo cp -p /home/ops/.ssh/authorized_keys "$second_file"
 refuse 'Match Address 127.0.0.2\n    AuthorizedKeysFile .ssh/authorized_keys2'
 sudo systemctl restart ssh.socket ssh.service

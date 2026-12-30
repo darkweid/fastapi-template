@@ -5,8 +5,7 @@
 - name: Replace the operators' keys
   ansible.builtin.import_tasks: replace_ops_keys.yml
 
-# Created here rather than by the Docker package, so this role does not depend
-# on the docker role having run first.
+# The docker role runs later.
 - name: Create the docker group
   ansible.builtin.group:
     name: docker
@@ -20,7 +19,7 @@
     append: true
     create_home: true
 
-# restrict = no pty, no forwarding: CD runs `ssh ... bash -s` and needs neither.
+# restrict: CD runs `ssh ... bash -s` and needs neither a pty nor forwarding.
 - name: Authorise the CD key for deploy
   ansible.posix.authorized_key:
     user: deploy
@@ -29,8 +28,8 @@
       restrict{{ (',from="' ~ users_deploy_allowed_from ~ '"') if users_deploy_allowed_from else '' }}
     exclusive: true
 
-# authorized_key leaves both alone when the keys already match the list, and sshd ignores
-# a file that its account cannot read or that others can write to.
+# authorized_key leaves both alone when the keys already match, and sshd ignores a file its
+# account cannot read or others can write to.
 - name: Keep the key files readable by sshd
   ansible.builtin.file:
     path: "~{{ item }}/.ssh/authorized_keys"

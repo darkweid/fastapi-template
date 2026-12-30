@@ -18,8 +18,8 @@
     path: ~ops/.ssh/authorized_keys2
   register: users_ops_second_file
 
-# For this connection's addresses, so a Match block counts as it will at the next login.
-# A port move logs in on both ports: on the current one until sshd listens on the new one.
+# For this connection's addresses, so that Match blocks count. A port move logs in on both
+# ports.
 - name: Read what the server requires of a key
   ansible.builtin.command: >-
     /usr/sbin/sshd -T
@@ -33,14 +33,10 @@
     or (users_ops_key_settings + ['authorizedkeysfile'])
     | difference(users_ops_sshd_effective.stdout_lines | map('split') | map('first')) != []
 
-# Before the first write: authorized_key replaces an entry whose options differ, so
-# even adding a listed key can break the one in use. The operator may also hold both
-# an old and a new key, and the old one opens every ordinary login. So this login goes
-# to an sshd of its own, started through the connection that already works, which
-# accepts the listed keys and nothing else. The sshd role leaves authorized_keys as the
-# only file sshd reads, so a key that is in another one needs the same proof.
-# The file that passed becomes authorized_keys itself: one written after the proof could
-# still differ from it in its owner, its mode or a flag, and sshd would refuse it.
+# Before the first write: even adding a listed key can break the one in use, since
+# authorized_key replaces an entry whose options differ. An ordinary login may use an old
+# key, so this one goes to a separate sshd that accepts the listed keys alone. The file that
+# passed becomes authorized_keys itself, with the owner and mode the proof covered.
 - name: Prove a login with a listed key
   when:
     - users_ops_keys_difference is changed or users_ops_other_key_files != []
@@ -51,7 +47,7 @@
          | select('match', 'authorizedkeysfile ') | map('split') | flatten
          | difference(['authorizedkeysfile', '.ssh/authorized_keys'] + ([] if users_ops_second_file.stat.exists else ['.ssh/authorized_keys2'])) }}
   block:
-    # sshd judges the directory as well as the file, in the login below and in every later one.
+    # sshd judges the directory as well as the file.
     - name: Make the key directory belong to ops
       ansible.builtin.file:
         path: ~ops/.ssh
@@ -61,8 +57,8 @@
         mode: "0700"
         follow: false
 
-    # ops owns the directory and could leave a link here, so nothing is written to this
-    # path as root, and whatever is there goes first.
+    # ops owns the directory and could leave a link here, so root writes nothing to this path
+    # before it is removed.
     - name: Remove what an interrupted run left
       ansible.builtin.file:
         path: "~ops/{{ users_ops_listed_keys_file }}"
@@ -93,8 +89,7 @@
       vars:
         users_ops_key_settings_line: "({{ users_ops_key_settings | join('|') }}) "
 
-    # The variable is set by that sshd alone, so a login that reached the server's
-    # own sshd by another way proves nothing here.
+    # Only that sshd sets the variable, so a login through the server's own sshd proves nothing.
     - name: Log in with the listed keys only
       ansible.builtin.command: printenv USERS_OPS_LISTED_KEYS_ONLY
       loop: "{{ users_ops_sshd_effective.results }}"
@@ -106,10 +101,9 @@
       ignore_unreachable: true
       vars:
         ansible_become: false
-        # First on the command line, and ssh keeps the first value it is given: a
-        # ProxyJump in ansible_ssh_common_args applies to the inner ssh only. The
-        # default of 10 seconds is too short to find and touch a hardware key.
-        # This ssh expands % in a ProxyCommand; the inner one must receive it as written.
+        # ssh keeps the first value it is given, so a ProxyJump in ansible_ssh_common_args applies
+        # to the inner ssh only, which must receive % as written. The default timeout of 10 seconds
+        # is too short to touch a hardware key.
         ansible_ssh_args: >-
           -o ControlPath=none -o ConnectTimeout=60 -o {{ ('ProxyCommand=' ~ (users_ops_listed_keys_sshd | replace('%', '%%'))) | quote }}
 

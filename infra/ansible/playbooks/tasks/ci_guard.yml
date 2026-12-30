@@ -1,6 +1,6 @@
 ---
-# CI converges the runner it runs on. On a self-hosted runner that would lock out
-# root, replace Docker and enable ufw on a machine other jobs share.
+# CI converges its own runner. A self-hosted one would lose root login, its Docker and its
+# open ports, with other jobs on it.
 - name: Refuse CI mode outside a GitHub-hosted runner
   ansible.builtin.assert:
     that:

@@ -1,6 +1,6 @@
 ---
-# Not exercised in CI (a hosted runner cannot reboot); the manual checklist in
-# infra/ansible/README.md covers it.
+# Not run in CI, where a hosted runner cannot reboot: see the checklist in
+# infra/ansible/README.md.
 - name: Reboot the application servers one at a time
   hosts: app_servers
   become: true

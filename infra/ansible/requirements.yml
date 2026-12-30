@@ -1,6 +1,6 @@
 ---
-# Exact versions: a version pin is not an integrity pin (Galaxy does not sign
-# community collections), but it keeps every operator on the same code.
+# Exact versions keep every operator on the same code. They prove no integrity: Galaxy does
+# not sign community collections.
 collections:
   - name: ansible.posix
     version: "2.2.2"
