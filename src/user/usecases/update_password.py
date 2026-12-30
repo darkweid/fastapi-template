@@ -53,7 +53,8 @@ class UpdateUserPasswordUseCase:
       queued issues its link later, and a confirm already past its link check
       runs on; neither is stopped here. The count of reset mails to the address
       goes with the link.
-    - Bumps the user:{id} cache namespace version twice, pre- and post-commit.
+    - Bumps the user:{id} cache namespace version twice, before the sessions
+      are deleted and after the commit.
     """
 
     def __init__(
@@ -114,6 +115,15 @@ class UpdateUserPasswordUseCase:
             if not updated_user:
                 raise InstanceNotFoundException("User not found.")
             await uow.flush()
+            # Before the first change in Redis: a refused invalidation then changes
+            # nothing there. The second one retires what a reader stored until the
+            # commit.
+            await self.cache.invalidate(user_cache_keys.namespace(updated_user.id))
+            uow.add_after_commit_hook(
+                partial(
+                    self.cache.invalidate, user_cache_keys.namespace(updated_user.id)
+                )
+            )
             await invalidate_all_sessions(
                 str(updated_user.id), self.redis_client, keys=USER_AUTH_REALM.keys
             )
@@ -122,12 +132,6 @@ class UpdateUserPasswordUseCase:
                 RESET_PASSWORD_PURPOSE,
                 locked_user.email,
                 self.redis_client,
-            )
-            await self.cache.invalidate(user_cache_keys.namespace(updated_user.id))
-            uow.add_after_commit_hook(
-                partial(
-                    self.cache.invalidate, user_cache_keys.namespace(updated_user.id)
-                )
             )
             # No payload: the only thing that changed is a secret, and an audit
             # row outlives the account it describes.

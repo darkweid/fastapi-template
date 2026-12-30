@@ -393,9 +393,12 @@ deadline. A Redis that only refuses writes keeps serving hits.
 
 `invalidate`, `invalidate_tags` and `delete` swallow only an unreachable Redis.
 While Redis answers, the value they failed to retire is still being served, so they
-raise: called before the commit, that fails the mutation and changes nothing. They
-have the client's own timeouts instead of the deadline. `OOM` never refuses a
-deletion.
+raise. A flow therefore invalidates before its commit and before it ends a session or
+spends a link, so a refusal leaves both the row and Redis as they were, and once more
+after the commit, for what a reader stored in between. The password reset is the
+exception: its link names the account only once it is spent, so a refused
+invalidation costs the link and the user asks for another. Deletions have the
+client's own timeouts instead of the deadline. `OOM` never refuses one.
 
 The outage is reported once per cooldown. The recovery is reported only at a stored
 value, since a Redis that refuses writes still answers reads, and only after a

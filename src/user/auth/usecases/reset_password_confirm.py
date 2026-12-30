@@ -47,12 +47,15 @@ class ResetPasswordConfirmUseCase:
       after: with Redis unavailable the change then fails as a whole, instead
       of leaving a new password alongside sessions that still hold the old one.
       The reset token itself is already spent by then - decoding consumes it,
-      so two concurrent submissions of one link cannot both set a password.
+      so two concurrent submissions of one link cannot both set a password. A
+      reset that fails later, on a refused cache invalidation too, therefore
+      costs the link, and the user asks for another.
     - Clears the count of reset mails to the address as the link is spent, so
       the next request is mailed even when this reset fails.
     - Clears the per-email login-failure counter. The reset proves mailbox
       ownership, so a throttled address must not stay locked out of login.
-    - Bumps the user:{id} cache namespace version twice, pre- and post-commit.
+    - Bumps the user:{id} cache namespace version twice, before the sessions
+      are deleted and after the commit.
     """
 
     def __init__(
@@ -117,6 +120,13 @@ class ResetPasswordConfirmUseCase:
             if not user:
                 return SuccessResponse(success=False)
             await uow.flush()
+            # Before the first change in Redis: a refused invalidation then changes
+            # nothing there. The second one retires what a reader stored until the
+            # commit.
+            await self.cache.invalidate(user_cache_keys.namespace(user.id))
+            uow.add_after_commit_hook(
+                partial(self.cache.invalidate, user_cache_keys.namespace(user.id))
+            )
             await invalidate_all_sessions(
                 str(user.id), self.redis_client, keys=USER_AUTH_REALM.keys
             )
@@ -125,10 +135,6 @@ class ResetPasswordConfirmUseCase:
             # with wrong passwords cannot keep the real owner locked out.
             await self.redis_client.delete(
                 USER_AUTH_REALM.keys.login_failures(normalized_email)
-            )
-            await self.cache.invalidate(user_cache_keys.namespace(user.id))
-            uow.add_after_commit_hook(
-                partial(self.cache.invalidate, user_cache_keys.namespace(user.id))
             )
             # Attributed to the account: the spent token proved the caller
             # reads its mailbox. Whether that caller is the owner is what
