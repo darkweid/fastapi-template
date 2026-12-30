@@ -7,6 +7,7 @@ from scripts.ops.check_env import (
     SECRET_KEY_PATTERN,
     collect_backup_problems,
     collect_problems,
+    collect_quoting_problems,
     main,
     parse_env,
     parse_raw_env,
@@ -113,6 +114,34 @@ def test_a_blank_password_is_reported(key: str) -> None:
     assert collect_problems(EXAMPLE, actual) == [
         f"{key} is empty: a deploy needs it set"
     ]
+
+
+@pytest.mark.parametrize("key", ["REDIS_PASSWORD", "SENTRY_DSN"])
+@pytest.mark.parametrize("raw", [" # note", "# note", "\t# note"])
+def test_a_comment_in_place_of_a_value_is_reported(key: str, raw: str) -> None:
+    """compose hands the container the comment, so a required password would pass
+    the blank check while being a published line of text."""
+    assert collect_quoting_problems({key: raw}) == [
+        f"{key} has a comment where its value goes, and compose reads it as the "
+        "value: move it to a line of its own, or quote a value that starts with #"
+    ]
+
+
+@pytest.mark.parametrize("escape", ["a", "b", "f", "n", "r", "t", "v", "0101"])
+def test_an_escape_compose_turns_into_another_character_is_reported(
+    escape: str,
+) -> None:
+    [problem] = collect_quoting_problems({"REDIS_PASSWORD": f'"s3cr\\{escape}t"'})
+
+    assert problem.startswith("REDIS_PASSWORD holds a backslash escape")
+    assert "s3cr" not in problem
+
+
+@pytest.mark.parametrize(
+    "raw", [r"'a\nb'", r"a\nb", r'"a\\nb"', r'"a\x41b"', '"a\\"b"', "'# x'"]
+)
+def test_a_backslash_compose_keeps_is_allowed(raw: str) -> None:
+    assert collect_quoting_problems({"KEY": raw}) == []
 
 
 @pytest.mark.parametrize(
@@ -503,7 +532,10 @@ def test_parse_env_reads_quotes_comments_and_embedded_equals(tmp_path: Path) -> 
         ('QUOTED="a # b" # note', "a # b"),
         ("SINGLE='a # b' # note", "a # b"),
         ('ESCAPED="say \\"hi\\"" # note', 'say "hi"'),
-        ("EMPTY= # nothing", ""),
+        ("COMMENT= # nothing", "# nothing"),
+        ("COMMENT=# nothing", "# nothing"),
+        ("COMMENT=  # nothing # more", "# nothing"),
+        ("EMPTY=   ", ""),
     ],
 )
 def test_parse_env_strips_inline_comments_the_way_compose_does(

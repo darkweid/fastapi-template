@@ -115,6 +115,9 @@ ESCAPED_CHARACTER = re.compile(r"\\(.)")
 INLINE_COMMENT = re.compile(r"\s#")
 # `$name` and `${name}` become that variable, usually nothing, and `$$` becomes `$`.
 COMPOSE_EXPANSION = re.compile(r"\$[A-Za-z_{$]")
+# What follows a backslash that compose rewrites in double quotes: the control
+# characters, and `\0` with an octal code.
+COMPOSE_REWRITTEN_ESCAPES = set("abfnrtv0")
 
 
 def match_quoted(raw: str) -> tuple[re.Match[str] | None, str]:
@@ -132,9 +135,8 @@ def parse_value(raw: str) -> str:
         return ESCAPED_CHARACTER.sub(
             lambda escape: escape[1] if escape[1] in escapable else escape[0], match[1]
         )
-    # Split before stripping: in `KEY= # note` the whitespace ahead of "#" is
-    # what makes it a comment.
-    return INLINE_COMMENT.split(raw, maxsplit=1)[0].strip()
+    # Stripped before the split: in `KEY= # note` compose reads `# note` as the value.
+    return INLINE_COMMENT.split(raw.strip(), maxsplit=1)[0].strip()
 
 
 def parse_raw_env(path: Path) -> dict[str, str]:
@@ -167,6 +169,19 @@ def collect_quoting_problems(raw_env: dict[str, str]) -> list[str]:
             )
         elif value.startswith("'"):
             continue
+        elif not match and value.startswith("#"):
+            problems.append(
+                f"{key} has a comment where its value goes, and compose reads it as "
+                "the value: move it to a line of its own, or quote a value that "
+                "starts with #"
+            )
+        elif match and COMPOSE_REWRITTEN_ESCAPES.intersection(
+            ESCAPED_CHARACTER.findall(match[1])
+        ):
+            problems.append(
+                f"{key} holds a backslash escape that compose turns into another "
+                "character: put the value in single quotes"
+            )
         # A backslash protects a $ in double quotes only.
         elif COMPOSE_EXPANSION.search(
             ESCAPED_CHARACTER.sub("_", match[1]) if match else parse_value(raw)
