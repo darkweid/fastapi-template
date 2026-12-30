@@ -20,6 +20,7 @@ from taskiq.receiver import Receiver
 from taskiq.result import TaskiqResult
 
 from loggers import get_logger
+from src.core.request_context import request_id_var
 from taskiq_worker.dependencies import get_marker_redis_singleton
 
 logger = get_logger(__name__)
@@ -88,11 +89,19 @@ class IdempotencyReceiver(Receiver):
         self, message: bytes | AckableMessage, raise_err: bool = False
     ) -> None:
         task = self._parse(message)
-        if task is None or self.broker.find_task(task.task_name) is not None:
+        if task is None:
             await super().callback(message, raise_err)
             return
-        ack = message.ack if isinstance(message, AckableMessage) else None
-        await self._postpone_unknown_task(task, AckController(ack))
+        # Every line logged from here on, taskiq's own included, carries the task id.
+        token = request_id_var.set(task.task_id)
+        try:
+            if self.broker.find_task(task.task_name) is None:
+                ack = message.ack if isinstance(message, AckableMessage) else None
+                await self._postpone_unknown_task(task, AckController(ack))
+            else:
+                await super().callback(message, raise_err)
+        finally:
+            request_id_var.reset(token)
 
     def _parse(self, message: bytes | AckableMessage) -> TaskiqMessage | None:
         """None for a message taskiq cannot parse either: it logs and acks that one."""

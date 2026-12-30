@@ -8,6 +8,7 @@ from taskiq.acks import AckController
 from taskiq.receiver import Receiver
 from taskiq.result import TaskiqResult
 
+from src.core.request_context import get_request_id
 from taskiq_worker import receiver as receiver_module
 from taskiq_worker.broker import STREAM_IDLE_TIMEOUT_SECONDS
 from taskiq_worker.receiver import (
@@ -392,3 +393,18 @@ async def test_an_unknown_task_nobody_could_count_stays_in_the_stream(
 def test_the_unknown_task_counter_outlives_its_deliveries() -> None:
     """A counter that lapsed between two reclaims would never reach the bound."""
     assert UNKNOWN_TASK_COUNTER_TTL_SECONDS > 2 * STREAM_IDLE_TIMEOUT_SECONDS
+
+
+async def test_a_log_line_of_a_task_carries_its_id() -> None:
+    """Twenty tasks of one process interleave in its log."""
+    receiver = make_receiver(InMemoryRedis())  # type: ignore[arg-type]
+    seen: list[str | None] = []
+
+    async def record_id(_address: str) -> None:
+        seen.append(get_request_id())
+
+    receiver.broker.register_task(record_id, task_name="probe")
+    await receiver.callback(delivery(receiver, AsyncMock(), task_name="probe"))
+
+    assert seen == ["row-uuid"]
+    assert get_request_id() is None

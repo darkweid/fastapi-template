@@ -208,6 +208,7 @@ it exists. The other services keep Docker's default driver (`local`, rotated, se
 ```bash
 sudo journalctl COM_DOCKER_COMPOSE_SERVICE=app --since "2 hours ago"   # every app container, before and after a roll
 sudo journalctl COM_DOCKER_COMPOSE_SERVICE=worker --since today -f
+sudo journalctl COM_DOCKER_COMPOSE_SERVICE=worker --since today -g <task-id>   # every line of one task
 sudo journalctl COM_DOCKER_COMPOSE_SERVICE=scheduler -p err --since "2026-01-10 14:00" --until "2026-01-10 15:00"
 sudo journalctl CONTAINER_NAME=fastapi-template-app-2 -n 50          # one container
 sudo journalctl -o json COM_DOCKER_COMPOSE_SERVICE=worker -n 1        # every field
