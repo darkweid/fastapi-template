@@ -21,11 +21,6 @@ class TokenTransport(StrEnum):
 async def get_token_transport(
     x_token_transport: Annotated[TokenTransport | None, Header()] = None,
 ) -> TokenTransport:
-    """
-    Resolve the response transport from the X-Token-Transport header.
-
-    Defaults to COOKIE. A native client that forgets the header fails loudly at
-    integration time; the reverse default would silently downgrade browser security.
-    An unknown value is rejected by FastAPI validation with 422.
-    """
+    """A native client that forgets the header fails at integration time; the reverse
+    default would silently downgrade browser security."""
     return x_token_transport or TokenTransport.COOKIE

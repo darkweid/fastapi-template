@@ -16,17 +16,10 @@ from src.user.events import UserSignedOut
 
 
 class UserLogoutUseCase:
-    """
-    End the caller's session, or all of them, and record it in the event log.
+    """End the caller's session, or all of them, and record it in the event log.
 
-    The realm-agnostic `LogoutUseCase` stays free of any module's event
-    catalog, so the realm wraps it here instead: the sessions are invalidated
-    first, because that is the part a caller is owed even if the audit row
-    cannot be written.
-
-    The identity comes from a token this realm signed, so the row is attributed
-    to its subject; logout accepts an expired access token, which proves the
-    same thing a live one does about who issued it.
+    The sessions go first: the caller is owed that even if the audit row cannot be
+    written.
     """
 
     def __init__(self, uow: ApplicationUnitOfWork, logout: LogoutUseCase) -> None:

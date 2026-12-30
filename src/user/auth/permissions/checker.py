@@ -13,8 +13,6 @@ from src.user.models import User
 def require_permission(
     required_permission: Permission,
 ) -> Callable[[Annotated[User, Depends(get_current_user)]], User]:
-    # Account admission (active + verified) is enforced by get_current_user;
-    # this checker only decides RBAC.
     def checker(
         current_user: Annotated[User, Depends(get_current_user)],
     ) -> User:

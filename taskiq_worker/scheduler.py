@@ -1,9 +1,4 @@
-"""Scheduler entrypoint: `taskiq scheduler taskiq_worker.scheduler:scheduler`.
-
-Run exactly one instance: taskiq has no duplicate-fire protection, N
-schedulers fire every cron N times. Delayed retries also flow through this
-process (RetryMiddleware writes them to retry_schedule_source).
-"""
+"""Run exactly one instance: N schedulers fire every cron N times."""
 
 from taskiq import TaskiqScheduler
 from taskiq.abc.schedule_source import ScheduleSource

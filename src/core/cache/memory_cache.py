@@ -17,15 +17,7 @@ class _Entry:
 
 
 class InMemoryCache(BaseCache):
-    """
-    Process-local cache with the same version-counter semantics as RedisCache.
-
-    A missing counter is a miss, a reservation starts every missing counter with a
-    generation never handed out before, a write lands only while each counter still
-    holds its reserved generation, and invalidation deletes counters. The process
-    never evicts or expires a counter, but keeping the rules identical is what lets
-    the shared cache contract run against both implementations.
-    """
+    """Process-local cache with the same version-counter rules as RedisCache."""
 
     def __init__(
         self,

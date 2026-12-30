@@ -31,22 +31,16 @@ class SuccessResponse(Base):
 
 class TokenModel(Base):
     access_token: str
-    # None when the refresh token was delivered as an httponly cookie instead.
-    # Use cases always populate it; TokenCookieResponder strips it at the HTTP edge.
+    # None once TokenCookieResponder moved it into an httponly cookie.
     refresh_token: str | None = None
-    # Populated by TokenCookieResponder only under the cookie transport, so that a
-    # cross-origin SPA - which cannot read the API-origin csrf_token cookie from JS -
-    # still has a way to obtain the value it must echo in X-CSRF-Token. None under
-    # the body transport, where no cookies are written and no CSRF check applies.
+    # Set only under the cookie transport: a cross-origin SPA cannot read the
+    # API-origin csrf_token cookie, but must echo its value in X-CSRF-Token.
     csrf_token: str | None = None
 
 
 class EmailNormalizationMixin(BaseModel):
-    # The validator binds to these literal names. A model that calls its field
-    # anything else inherits the mixin and gets no normalization at all, with
-    # nothing to notice: the address reaches the database in whatever case it
-    # arrived, so a uniqueness check and every later lookup miss each other.
-    # Add the name here rather than writing a second validator downstream.
+    # Only a field under one of these names is normalized; a model that calls it
+    # anything else silently gets nothing, so add the name here.
     @field_validator("email", "new_email", mode="before", check_fields=False)
     @classmethod
     def _normalize_email(cls, v: str | EmailStr) -> str:
@@ -54,13 +48,9 @@ class EmailNormalizationMixin(BaseModel):
 
 
 Password = Annotated[str, Field(max_length=PASSWORD_MAX_LENGTH)]
-"""Any password a client sends, the sign-in one included: the strong-password
-rule never lets a longer one be set, so the same ceiling refuses an oversized
-body before it reaches the hasher."""
+"""Any password a client sends: the ceiling keeps an oversized one from the hasher."""
 
-# A signed one-time token (password reset, email confirmation) is a few
-# hundred characters; the ceiling only keeps an oversized body away from the
-# decoder.
+# A signed token is a few hundred characters.
 ONE_TIME_TOKEN_MAX_LENGTH: Final[int] = 2048
 OneTimeToken = Annotated[str, Field(max_length=ONE_TIME_TOKEN_MAX_LENGTH)]
 
@@ -92,16 +82,10 @@ PatchField = Annotated[T | None, Field(json_schema_extra=_hide_null_from_schema)
 """A PATCH field that may be omitted but must not be null.
 
 Declare it as `name: PatchField[X] = None`, with constraints inside:
-`PatchField[Annotated[str, Field(min_length=2)]]`. The `None` default is what
-makes the field omittable; the model still needs a validator that refuses an
-explicit null, since this alias changes only the published schema.
-
-Pydantic builds a nullable schema from `X | None`, so an error is reported
-under the bare field name. `X | SkipJsonSchema[None]` hides null as well, but
-it is a real union: every error is reported once per branch, with pydantic's
-branch tag in the path (`first_name.constrained-str` next to a bogus
-`first_name.none`). The alias owns the field's `json_schema_extra`; a field
-that needs one of its own writes both steps into a single callable.
+`PatchField[Annotated[str, Field(min_length=2)]]`. The model still needs a
+validator that refuses an explicit null: this alias changes only the published
+schema. `X | SkipJsonSchema[None]` hides null as well, but as a real union it
+reports every error once per branch.
 """
 
 
@@ -115,15 +99,11 @@ TrimmedStr = Annotated[
 ]
 """Free text a person types: stripped, not blank, no control characters.
 
-A NUL fails PostgreSQL's text input with a 500, and a line break or an escape
-sequence inside a name corrupts whatever prints it. C1 controls (U+0080 to
-U+009F) are refused for the same reason, and the bidi embedding, override and
-isolate controls (U+202A to U+202E, U+2066 to U+2069) and the bidi marks
-(U+061C, U+200E, U+200F) because they make a name render in an order other
-than the one stored. Add limits outside it,
-`Annotated[TrimmedStr, Field(max_length=100)]`: they merge into the same
-string schema, so lengths are measured after stripping. An outer `pattern=` or
-`min_length=0` replaces the built-in one and drops that guard with it.
+A NUL fails PostgreSQL's text input with a 500, a line break or an escape sequence
+corrupts whatever prints it, and a bidi control makes a name render in another
+order than the one stored. Limits go outside, `Annotated[TrimmedStr,
+Field(max_length=100)]`; an outer `pattern=` or `min_length=0` replaces the
+built-in one and drops that guard.
 """
 
 
@@ -137,14 +117,10 @@ TrimmedText = Annotated[
         ),
     ),
 ]
-"""`TrimmedStr` for text that may span lines: a comment, a message, a
-description. Tab, line feed and carriage return pass; every other control
-character is refused for the reasons `TrimmedStr` gives. Limits compose the
-same way."""
+"""`TrimmedStr` for text that may span lines: tab, line feed and carriage return
+pass."""
 
 
 NulFreeStr = Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")]
-"""Text kept exactly as sent, blank included, that PostgreSQL can hold: a NUL
-fails its text input with a 500. For free text with layout of its own (a note
-body) and for filter values; a name or a title is `TrimmedStr`. Limits compose
-as with `TrimmedStr`."""
+"""Text kept exactly as sent, blank included, but for the NUL PostgreSQL refuses: a
+note body, a filter value. A name or a title is `TrimmedStr`."""

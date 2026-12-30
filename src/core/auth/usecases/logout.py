@@ -9,13 +9,6 @@ logger = get_logger(__name__)
 
 
 class LogoutUseCase:
-    """
-    Invalidate one realm's current session, or every session of one subject.
-
-    `terminate_all_sessions` picks between the two. Both go through the realm's
-    key builder, so nothing here names a concrete realm.
-    """
-
     def __init__(self, redis_client: Redis, realm: AuthRealm) -> None:
         self.redis_client = redis_client
         self.realm = realm

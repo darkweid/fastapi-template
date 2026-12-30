@@ -24,7 +24,6 @@ DEFAULT_ATTACHMENT_MIME_TYPE = "application/octet-stream"
 
 
 def build_template_environment(directory: Path = TEMPLATES_DIRECTORY) -> Environment:
-    """Build the Jinja2 environment used to render email bodies."""
     return Environment(
         loader=FileSystemLoader(directory),
         autoescape=select_autoescape(["html", "htm", "xml"]),
@@ -32,7 +31,7 @@ def build_template_environment(directory: Path = TEMPLATES_DIRECTORY) -> Environ
 
 
 class SmtpMailer(AbstractMailer):
-    """Renders Jinja2 templates and delivers them over SMTP via aiosmtplib."""
+    """Renders Jinja2 templates and delivers them over SMTP."""
 
     def __init__(
         self,
@@ -131,9 +130,8 @@ class SmtpMailer(AbstractMailer):
         )
 
     async def _send(self, message: EmailMessage, recipients: list[str]) -> None:
-        # An empty password means the target relay takes no authentication (local
-        # catchers such as Mailpit); passing blank credentials would fail the AUTH
-        # handshake instead of skipping it.
+        # An empty password means a relay without authentication (Mailpit):
+        # blank credentials would fail AUTH instead of skipping it.
         authenticated = bool(self._config.EMAIL_USER and self._config.EMAIL_PASSWORD)
 
         refused, _ = await aiosmtplib.send(
@@ -157,8 +155,8 @@ class SmtpMailer(AbstractMailer):
     def _report_refused(
         self, refused: dict[str, aiosmtplib.SMTPResponse], recipient_count: int
     ) -> None:
-        # Not raised: a retry would mail the accepted recipients again. The server's
-        # text quotes the address, so only the codes are reported.
+        # Not raised: a retry would mail the accepted recipients again. The
+        # server's text quotes the address, so only the codes are reported.
         codes = sorted({response.code for response in refused.values()})
         logger.error(
             "SMTP server refused %d of %d recipients, codes %s",

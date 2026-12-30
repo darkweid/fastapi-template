@@ -16,8 +16,7 @@ DAY_SECONDS = 24 * 60 * 60
 
 
 class ThrottleSlot(NamedTuple):
-    """One claimed send. `owner` is what makes a release safe: the address may
-    have been mailed by a newer send since."""
+    """One claimed send. `owner` keeps a release off a newer send to the same address."""
 
     key: str
     owner: str
@@ -26,16 +25,11 @@ class ThrottleSlot(NamedTuple):
 async def claim_send_slot(
     key: str, redis_client: Redis, *, link_ttl_seconds: int
 ) -> ThrottleSlot | None:
-    """
-    Count one mailed link against its address, or answer None when it must wait.
+    """Count one mailed link against its address, or answer None when it must wait.
 
-    Every new link retires the previous one, so whoever keeps asking for them
-    could keep the owner from using any. A busy address therefore waits out the
-    lifetime of its live link instead of being refused for the day. The wait
-    never exceeds a day.
-
-    Only the holder of the link or of the account may cause the count to be
-    deleted: a request, or a link that did not decode, must never reset it.
+    Every new link retires the previous one, so whoever keeps asking could keep the
+    owner from using any: a busy address waits out its live link, at most a day.
+    Only the holder of the link or of the account may cause the count to be deleted.
     """
     slot = ThrottleSlot(key, uuid4().hex)
     try:
@@ -53,9 +47,8 @@ async def claim_send_slot(
 
 
 async def recount_send(slot: ThrottleSlot, redis_client: Redis) -> None:
-    """Count a send that is about to be mailed. Its claim may be gone: a failed
-    run or a cancelled request released it, or the previous link was spent. One
-    still there is not counted twice."""
+    """Count a send about to be mailed: a failed run, a cancelled request or a spent
+    link may have released its claim. One still there is not counted twice."""
     await _count(slot, redis_client, interval_seconds=0, busy_interval_seconds=0)
 
 
@@ -70,7 +63,7 @@ async def _count(
         Awaitable[int],
         redis_client.eval(
             CLAIM_SEND_SLOT_SCRIPT,
-            1,  # Number of keys
+            1,
             slot.key,
             slot.owner,
             str(interval_seconds),
@@ -82,10 +75,10 @@ async def _count(
 
 
 async def release_send_slot(slot: ThrottleSlot, redis_client: Redis) -> None:
-    """Uncount a send that failed. Newer claims of the address stay.
+    """Uncount a send that failed; newer claims of the address stay.
 
-    Never raises for Redis, and runs on when the caller is cancelled: a lost
-    release keeps the address waiting for a mail nobody sends.
+    Never raises for Redis and runs on when the caller is cancelled: a lost release
+    keeps the address waiting for a mail nobody sends.
     """
     await asyncio.shield(_release(slot, redis_client))
 
@@ -93,8 +86,8 @@ async def release_send_slot(slot: ThrottleSlot, redis_client: Redis) -> None:
 async def retire_mailed_link(
     realm: AuthRealm, purpose: str, identifier: str, redis_client: Redis
 ) -> None:
-    """End the live link of an address together with the count of its mails, in
-    one command: a count left alone makes the address wait for a dead link."""
+    """End the live link of an address and the count of its mails in one command: a
+    count left alone makes the address wait for a dead link."""
     await redis_client.delete(
         realm.keys.one_time(purpose, identifier),
         realm.keys.link_sends(purpose, identifier),

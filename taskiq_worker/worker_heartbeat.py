@@ -1,12 +1,9 @@
 """Worker liveness: a heartbeat each worker process writes and the healthcheck reads.
 
-taskiq restarts a dead worker process for ever, so a worker that crashes on every
-start keeps its container running. `python -m taskiq_worker.worker_heartbeat` exits
-0 while every one of the `WORKER_PROCESSES` processes has a fresh heartbeat.
-
-The heartbeat is a file and not a Redis key: a Redis that is away or full says
-nothing about this container, whose processes wait for it. It is written from the
-event loop, so a loop that hangs stops it.
+taskiq restarts a dead process for ever, so a worker that crashes on every start
+keeps its container running. `python -m taskiq_worker.worker_heartbeat` exits 0
+while every one of the `WORKER_PROCESSES` processes has a fresh heartbeat. A file
+and not a Redis key: a Redis that is away says nothing about this container.
 """
 
 import asyncio
@@ -29,8 +26,7 @@ HEARTBEAT_DIR = (
 )
 
 BEAT_INTERVAL_SECONDS = 5
-# How long a process has to listen before its first heartbeat: longer than one that
-# starts and then fails on its first messages lives.
+# Longer than a process that starts and then fails on its first messages lives.
 MIN_UPTIME_SECONDS = 15
 HEARTBEAT_MAX_AGE_SECONDS = 30
 
@@ -40,8 +36,8 @@ def heartbeat_file(process_name: str) -> Path:
 
 
 async def keep_heartbeat() -> None:
-    """Beat until cancelled. taskiq names its processes `worker-0`, `worker-1`, ...
-    and gives a restarted one the name of the one it replaces."""
+    """Beat until cancelled. taskiq names its processes `worker-0`, `worker-1`, ... and
+    gives a restarted one the name of the one it replaces."""
     path = heartbeat_file(current_process().name)
     await asyncio.sleep(MIN_UPTIME_SECONDS)
     while True:
@@ -68,7 +64,8 @@ def _is_beating(process_name: str) -> bool:
 def main() -> None:
     count = int(os.environ["WORKER_PROCESSES"])
     if count < 1:
-        # taskiq starts with no process at all, and nothing is silent among none.
+        # taskiq starts with no process at all, and nothing is silent among
+        # none.
         sys.exit(f"WORKER_PROCESSES is {count}: no process takes tasks")
     silent = silent_processes(count)
     if silent:

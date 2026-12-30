@@ -39,18 +39,14 @@ def _describe_failed_read(error: RedisError) -> str:
 
 
 class ReconnectingStreamBroker(RedisStreamBroker):
-    """
-    Keeps listening through a Redis outage and reclaims from the whole backlog.
+    """Keeps listening through a Redis outage and reclaims from the whole backlog.
 
     `RedisStreamBroker.listen` raises on a dropped connection, which ends the worker
-    process and every task running in it. It also starts each XAUTOCLAIM at the
-    oldest pending entry, and one call looks at ten times its batch size: enough
-    messages that are pending but not yet idle hide every orphan behind them.
+    process and every task in it. It also starts each XAUTOCLAIM at the oldest
+    pending entry, so enough messages that are not yet idle hide every orphan behind
+    them.
 
-    A message whose delivery was lost with the connection stays pending under this
-    consumer and comes back at the reclaim. It is not re-read at once: the pending
-    entries of this consumer include those of the tasks still running here.
-
+    A message whose delivery was lost with the connection comes back at the reclaim.
     Reads `queue_name` alone, not `additional_streams`.
     """
 
@@ -62,14 +58,15 @@ class ReconnectingStreamBroker(RedisStreamBroker):
 
     async def listen(self) -> AsyncGenerator[AckableMessage]:
         while True:
-            # Each read is yielded before the next one: a failed reclaim must not
-            # drop the messages just read.
+            # Each read is yielded before the next one: a failed reclaim must
+            # not drop the messages just read.
             for read in (self._read_new, self._reclaim_idle):
                 for message_id, fields in await self._read_or_wait(read):
                     ack = self._ack_generator(message_id, self.queue_name)
                     if b"data" not in fields:
-                        # Left pending, it would come back at every reclaim. CRITICAL
-                        # reaches Sentry: a renamed field would drop every task here.
+                        # Left pending, it would come back at every reclaim.
+                        # CRITICAL reaches Sentry: a renamed field would drop
+                        # every task here.
                         logger.critical("Dropping stream entry %s: no task", message_id)
                         await self._drop(ack)
                         continue

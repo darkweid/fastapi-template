@@ -16,8 +16,7 @@ USER_AUTH_REALM = AuthRealm(
         VERIFICATION_PURPOSE: lambda: config.jwt.JWT_USER_VERIFY_SECRET_KEY,
         RESET_PASSWORD_PURPOSE: lambda: config.jwt.JWT_USER_RESET_PASSWORD_SECRET_KEY,
     },
-    # Must stay in sync with where the auth router is mounted: a mismatch breaks
-    # browser refresh silently, because the cookie is simply not sent. Pinned by
-    # a test in tests/unit/src/user/auth/test_token_transport.py.
+    # Must match where the auth router is mounted, or browsers do not send the
+    # cookie and refresh breaks silently.
     refresh_cookie_path="/v1/users/auth/login/refresh",
 )

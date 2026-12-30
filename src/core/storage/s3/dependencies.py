@@ -9,10 +9,9 @@ from src.main.config import Config, S3Config, get_settings
 
 
 def build_s3_adapter(s3_config: S3Config) -> S3Adapter:
-    """Construct the S3 adapter from config. The caller owns entering/exiting it."""
-    # The require_credentials_when_enabled validator guarantees these are set
-    # whenever S3_ENABLED is true; this re-check narrows the Optional types
-    # without assert, which disappears under `python -O`.
+    """The caller owns entering and exiting the adapter."""
+    # S3Config guarantees these when S3_ENABLED; this narrows the Optional types
+    # without an assert, which `python -O` drops.
     if (
         s3_config.S3_BUCKET_NAME is None
         or s3_config.S3_REGION_NAME is None
@@ -48,6 +47,4 @@ async def get_s3_adapter(
         raise InfrastructureException(
             "S3 is disabled: set S3_ENABLED=true and provide S3 credentials"
         )
-    # app.state is typed as an opaque namespace, so mypy sees Any here; the
-    # attribute is only ever set by lifespan's build_s3_adapter() call.
     return cast(S3ClientProtocol, request.app.state.s3_adapter)

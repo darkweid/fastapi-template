@@ -54,8 +54,8 @@ router.include_router(auth_router, prefix="/auth")
     response_model=UserProfileViewModel,
 )
 async def get_user_profile(
-    # Deliberate opt-out of the admission gate: a blocked or unverified account
-    # must still see its own is_verified / is_active state.
+    # No admission gate: a blocked or unverified account must still see its own
+    # state.
     current_user: Annotated[User, Depends(get_authenticated_user)],
 ) -> UserProfileViewModel:
     """

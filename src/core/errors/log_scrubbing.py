@@ -15,13 +15,9 @@ def _arguments(record: logging.LogRecord) -> Iterator[object]:
 
 
 def logged_stand_in(record: logging.LogRecord) -> BaseException | None:
-    """
-    The stand-in of the first error that echoes input the record was logged
-    with, as the traceback, an argument or an `extra`; None when there is none.
-
-    Text a library put into the message itself, without passing the error, is
-    not recognized.
-    """
+    """The stand-in of the first echoing error the record was logged with: the
+    traceback, an argument or an `extra`. An error whose text a library put into the
+    message itself is not recognized."""
     raised = record.exc_info[1] if record.exc_info else None
     for item in (raised, *_arguments(record), *vars(record).values()):
         if isinstance(item, BaseException):
@@ -34,8 +30,8 @@ def logged_stand_in(record: logging.LogRecord) -> BaseException | None:
 def _scrubbed_argument(argument: object) -> object:
     if isinstance(argument, BaseException):
         return reportable(argument)
-    # Raw bytes are a whole message as it came off the broker, task arguments
-    # included: taskiq logs them when a message cannot be parsed.
+    # taskiq logs a message it cannot parse as raw bytes, task arguments
+    # included.
     if isinstance(argument, (bytes, bytearray, memoryview)):
         return f"<{len(argument)} bytes>"
     return argument
@@ -48,7 +44,8 @@ def _take_out_of_the_message(record: logging.LogRecord, error: BaseException) ->
     patterns = []
     for text in filter(None, (printed(error, repr), printed(error))):
         pattern = re.escape(text)
-        # Inside other words a text this short is chance, on its own it may be a code.
+        # Inside other words a text this short is chance, on its own it may be a
+        # code.
         if len(text) < _SHORTEST_DISTINCT_TEXT:
             pattern = rf"(?<!\w){pattern}(?!\w)"
         patterns.append(pattern)
@@ -58,12 +55,10 @@ def _take_out_of_the_message(record: logging.LogRecord, error: BaseException) ->
 
 
 class ScrubbedTracebacks(logging.Filter):
-    """
-    Keep user data out of the errors a library logs itself, as a traceback or
-    as an argument of the message, and out of the raw bytes it logs.
+    """Keep user data out of the errors and raw bytes a library logs itself.
 
-    Done in the log record and not on the exception: whatever handles it after
-    the record still sees the exception that was raised.
+    Done in the log record: whatever handles the exception later still sees the
+    original.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
@@ -83,10 +78,8 @@ class ScrubbedTracebacks(logging.Filter):
 
 
 class WebSocketQueries(logging.Filter):
-    """
-    Cut the query off the path uvicorn logs for each WebSocket: a browser cannot
-    set a header there, so the query is where clients put their token.
-    """
+    """Cut the query off the path uvicorn logs for each WebSocket: a browser cannot set
+    a header there, so clients put their token in the query."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if '"WebSocket %s"' in str(record.msg) and isinstance(record.args, tuple):
@@ -96,6 +89,6 @@ class WebSocketQueries(logging.Filter):
 
 
 def install_log_scrubbing(logger_name: str) -> None:
-    """The exact logger the records are created on: a logger's filters do not
-    see the records of its children."""
+    """The exact logger the records are created on: a logger's filters do not see the
+    records of its children."""
     logging.getLogger(logger_name).addFilter(ScrubbedTracebacks())

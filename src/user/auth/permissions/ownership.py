@@ -12,11 +12,8 @@ from src.user.models import User
 
 
 def _matches_user_id(candidate: str, user_id: UUID) -> bool:
-    """Compare a raw path parameter against a UUID by value, not by spelling.
-
-    A candidate that is no UUID at all answers False rather than raising: the
-    caller owes both cases the same 404.
-    """
+    """By value, not by spelling. A candidate that is no UUID answers False: the caller
+    owes both cases the same 404."""
     try:
         return UUID(candidate) == user_id
     except ValueError:
@@ -26,17 +23,11 @@ def _matches_user_id(candidate: str, user_id: UUID) -> bool:
 def require_self_or_permission(
     path_param: str, fallback: Permission
 ) -> Callable[..., User]:
-    """Object-level authorization: the caller owns the object OR holds a permission.
+    """The caller is the user the path names, or holds the permission.
 
-    The reference BOLA guard for endpoints that take another user's identifier
-    in the path. Failure answers 404, never 403: a foreign id must stay
-    indistinguishable from a nonexistent one, so the endpoint cannot be used to
-    enumerate identifiers.
-
-    For domain entities with an `owner_id` column the same rule is applied in
-    the UseCase after loading the object (compare the field, raise
-    InstanceNotFoundException); this dependency covers the case where ownership
-    is visible right in the path.
+    Failure answers 404, never 403: a foreign id must look like a missing one. For
+    an object with an `owner_id` the use case applies the same rule after loading
+    it.
     """
 
     def checker(

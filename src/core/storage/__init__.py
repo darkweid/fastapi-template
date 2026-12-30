@@ -1,1 +1,1 @@
-"""Storage adapters package."""
+pass

@@ -15,14 +15,10 @@ AfterCommitHook = Callable[[], Awaitable[None]]
 
 
 class SQLAlchemyUnitOfWork:
-    """
-    Transaction boundary over an AsyncSession, shared by every UseCase.
+    """Transaction boundary over an AsyncSession, shared by every UseCase.
 
-    A unit of work is always the top-level transaction: entering one on a
-    session that is already in a transaction raises. Commit is strictly
-    explicit: leaving the context without calling commit() rolls the
-    transaction back, whether the block raised or returned normally. Any later
-    `uow.*` call, `session` and the repositories included, raises RuntimeError.
+    Always the top-level transaction. Leaving the context without commit() rolls
+    back, after an error or not; any later `uow.*` call raises RuntimeError.
     """
 
     def __init__(self, session: AsyncSession):
@@ -31,18 +27,10 @@ class SQLAlchemyUnitOfWork:
         self._after_commit_hooks: list[AfterCommitHook] = []
 
     async def __aenter__(self) -> Self:
-        """
-        Begin the session's transaction.
+        """Raises RuntimeError when the session is already in a transaction, which an
+        earlier read autobegins, or when this unit is completed.
 
-        Raises RuntimeError when the session is already in one - an earlier
-        read on the shared session autobegins a transaction, and so does an
-        enclosing unit of work. A SAVEPOINT there would make `commit()` commit
-        that outer transaction too, work this unit never saw included. Nothing
-        is touched on refusal: the session stays in its transaction.
-
-        Also raises once this unit has been committed or rolled back: the
-        per-request instance is shared by every use case of a route, and a
-        second entry would open a transaction nothing ends.
+        A SAVEPOINT there would make `commit()` commit that outer transaction too.
         """
         self._ensure_not_completed()
         if self._session.in_transaction():
@@ -56,13 +44,7 @@ class SQLAlchemyUnitOfWork:
         return self
 
     async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
-        """
-        Roll back on any exit without a prior commit().
-
-        Without this, a clean exit would leave the transaction open on the
-        session until it closes, and its outcome would depend on what the
-        caller did next.
-        """
+        """Roll back on any exit without a prior commit()."""
         try:
             if not self._is_completed:
                 if exc_type is None and self._has_pending_changes():
@@ -75,8 +57,7 @@ class SQLAlchemyUnitOfWork:
             self._session.info.pop("uow_active", None)
 
     def _has_pending_changes(self) -> bool:
-        # Best-effort forgotten-commit detection: already-flushed changes are
-        # not visible in these collections, so silence proves nothing.
+        # Flushed changes are not visible here, so silence proves nothing.
         return bool(self._session.dirty or self._session.new or self._session.deleted)
 
     def _ensure_not_completed(self) -> None:
@@ -84,7 +65,6 @@ class SQLAlchemyUnitOfWork:
             raise RuntimeError("This unit of work has already been completed")
 
     def add_after_commit_hook(self, hook: AfterCommitHook) -> None:
-        """Register a coroutine to run once after a successful commit."""
         self._ensure_not_completed()
         self._after_commit_hooks.append(hook)
 
@@ -120,9 +100,8 @@ class SQLAlchemyUnitOfWork:
     async def _run_after_commit_hooks(self) -> None:
         hooks, self._after_commit_hooks = self._after_commit_hooks, []
         for hook in hooks:
-            # Best-effort by design: the data is committed and the outbox
-            # sweeper guarantees delivery, so a failed hook must not fail the
-            # request. This is the one sanctioned exception swallow.
+            # The data is committed and the outbox sweeper guarantees delivery,
+            # so a failed hook must not fail the request.
             try:
                 await hook()
             except Exception as error:
@@ -130,7 +109,6 @@ class SQLAlchemyUnitOfWork:
 
     @property
     def completed(self) -> bool:
-        """True once the unit of work has been committed or rolled back."""
         return self._is_completed
 
     @property

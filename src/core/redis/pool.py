@@ -7,8 +7,8 @@ from typing import Any
 from redis.asyncio import BlockingConnectionPool
 import redis.exceptions as redis_exc
 
-# True while the current task waits for a pooled connection. A timeout alone cannot
-# tell a pool with no free connection from a Redis that does not answer.
+# A timeout alone cannot tell a pool with no free connection from a Redis that
+# does not answer.
 _waiting_for_connection: ContextVar[bool] = ContextVar(
     "waiting_for_connection", default=False
 )
@@ -16,12 +16,11 @@ _POOL_IS_FULL = "No free connection in the Redis pool"
 
 
 class WaitingConnectionPool(BlockingConnectionPool):
-    """
-    Queues callers above `max_connections` for up to `timeout` seconds.
+    """Queues callers above `max_connections` for up to `timeout` seconds.
 
-    Raises `MaxConnectionsError` when the wait runs out, where redis-py raises the
-    same bare `ConnectionError` as for an unreachable Redis. `aclose` fails the
-    callers still in the queue, which would open a released connection again.
+    Raises `MaxConnectionsError` when the wait runs out, where redis-py raises a
+    bare `ConnectionError`. `aclose` fails the callers still in the queue, which
+    would open a released connection again.
     """
 
     _is_closed = False
@@ -55,8 +54,7 @@ class WaitingConnectionPool(BlockingConnectionPool):
 
 @asynccontextmanager
 async def redis_deadline(seconds: float) -> AsyncIterator[None]:
-    """
-    Bound the Redis calls inside, the wait for a connection included.
+    """Bound the Redis calls inside, the wait for a connection included.
 
     Raises `MaxConnectionsError` when the time went on waiting for a connection and
     redis-py's `TimeoutError` otherwise. A command cut short closes its connection,

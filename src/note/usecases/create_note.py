@@ -14,15 +14,8 @@ logger = get_logger(__name__)
 
 
 class CreateNoteUseCase:
-    """
-    Create a note owned by the current user.
-
-    Ownership is taken from the authenticated caller, never from the request
-    body, so a note cannot be created in someone else's name.
-
-    Side effects:
-    - Appends `note.created` to the event log, in this transaction.
-    """
+    """Create a note owned by the authenticated caller, never by an id from the request
+    body."""
 
     def __init__(self, uow: ApplicationUnitOfWork) -> None:
         self.uow = uow

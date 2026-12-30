@@ -1,10 +1,7 @@
 """Worker receiver with at-least-once dedup and a second chance for unknown tasks.
 
-Wired via CLI: `taskiq worker ... --receiver taskiq_worker.receiver:IdempotencyReceiver`.
-A middleware cannot do either job: taskiq acks a message of an unknown task
-before any middleware runs, and an exception raised in `pre_execute` is not caught
-by `Receiver.callback`, so the message would never be acked and the broker would
-redeliver it forever.
+A middleware can do neither: taskiq acks a message of an unknown task before any
+runs, and an exception raised in `pre_execute` leaves the message unacked for ever.
 """
 
 import asyncio
@@ -28,16 +25,15 @@ logger = get_logger(__name__)
 
 IDEMPOTENCY_MARKER_TTL_SECONDS = 3600
 
-# The claim is short-lived and renewed every CLAIM_RENEW_INTERVAL_SECONDS while
-# its run is alive, so a task of any length keeps it and a crashed worker's claim
-# lapses within one TTL. It stays well below the stream's reclaim timeout: a
-# message reclaimed from a crashed worker must find the claim gone, or it is
-# skipped, acked and lost.
+# Renewed while its run is alive, so a task of any length keeps the claim. The
+# TTL stays well below the stream's reclaim timeout: a message reclaimed from a
+# crashed worker must find the claim gone, or it is skipped, acked and lost.
 RUNNING_CLAIM_TTL_SECONDS = 60
 CLAIM_RENEW_INTERVAL_SECONDS = 20
 
-# An unacked message comes back at every reclaim, ten minutes apart at the least, so
-# this gives a deploy, or a release rolled back and shipped again, about two hours.
+# An unacked message comes back at every reclaim, ten minutes apart at the
+# least, so this gives a deploy, or a release rolled back and shipped again,
+# about two hours.
 MAX_UNKNOWN_TASK_DELIVERIES = 12
 UNKNOWN_TASK_COUNTER_TTL_SECONDS = 86400
 
@@ -48,8 +44,8 @@ end
 return 0
 """
 
-# A claim that is gone is taken again: it lapses in a Redis outage longer than its
-# TTL, and one the run never got, because Redis was away at its start, is not there.
+# A claim that is gone is taken again: it lapsed in a Redis outage, or the run
+# never got it because Redis was away at its start.
 RENEW_CLAIM_SCRIPT = """
 local owner = redis.call('GET', KEYS[1])
 if not owner or owner == ARGV[1] then
@@ -75,14 +71,10 @@ def build_unknown_task_key(task_id: str) -> str:
 class IdempotencyReceiver(Receiver):
     """Skip a delivery whose task already completed or is running right now.
 
-    The completion marker is written after a successful run but before the
-    result is saved and the message acked, so a worker crash between the side
-    effect and XACK no longer causes a duplicate execution on reclaim. The
-    running claim covers the other duplicate: two deliveries of one task id in
-    flight at once, as when the outbox sweeper republishes a row whose
-    after-commit publish already went out. The claim is renewed while the run
-    lasts, and a failed run releases it so a retry can take it. Dedup is best-effort: on any Redis error the receiver
-    fails open and executes - the baseline semantics stay at-least-once.
+    The completion marker is written before the ack, so a worker crash in between
+    causes no second run. The running claim covers two deliveries of one task id at
+    once, as when the outbox sweeper republishes a row already sent. On a Redis
+    error the receiver executes: delivery stays at-least-once.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -94,8 +86,8 @@ class IdempotencyReceiver(Receiver):
     async def prefetcher(
         self, queue: asyncio.Queue[Any], finish_event: asyncio.Event
     ) -> None:
-        # Runs from the end of the startup until this process stops taking
-        # messages, which is as long as it may call itself alive.
+        # Runs until this process stops taking messages: as long as it may call
+        # itself alive.
         heartbeat = asyncio.create_task(keep_heartbeat())
         try:
             await super().prefetcher(queue, finish_event)
@@ -109,7 +101,8 @@ class IdempotencyReceiver(Receiver):
         if task is None:
             await super().callback(message, raise_err)
             return
-        # Every line logged from here on, taskiq's own included, carries the task id.
+        # Every line logged from here on, taskiq's own included, carries the
+        # task id.
         token = request_id_var.set(task.task_id)
         try:
             if self.broker.find_task(task.task_name) is None:
@@ -131,12 +124,9 @@ class IdempotencyReceiver(Receiver):
     async def _postpone_unknown_task(
         self, task: TaskiqMessage, ack_controller: AckController
     ) -> None:
-        """
-        Leave the message of a task this worker does not know in the stream, where
-        the next reclaim hands it to any worker: during a deploy the old one
-        receives tasks only the new release has. Acked and reported once the
-        deliveries run out.
-        """
+        """Leave the message in the stream, where the next reclaim hands it to any
+        worker: during a deploy the old one receives tasks only the new release has.
+        Acked and reported once the deliveries run out."""
         key = build_unknown_task_key(task.task_id)
         try:
             async with self._marker_client.pipeline(transaction=True) as transaction:
@@ -197,11 +187,9 @@ class IdempotencyReceiver(Receiver):
         message: TaskiqMessage,
         ack_controller: AckController | None,
     ) -> TaskiqResult[Any]:
-        # Claim first, then read the marker. Read first, a run finishing in
-        # between would write its marker and release its claim, and this
-        # delivery would take the free claim and run again. A run releases only
-        # after its marker is written, so a claim that is free is one whose
-        # marker, if any, is already readable.
+        # Claim first, then read the marker: in the other order a run finishing
+        # in between would write its marker and release its claim, and this
+        # delivery would run again.
         claim_token = await self._claim(message.task_id)
         if claim_token is None:
             logger.debug(
@@ -225,17 +213,14 @@ class IdempotencyReceiver(Receiver):
                 await self._mark_done(message.task_id)
         finally:
             heartbeat.cancel()
-            # After the marker, never before: in between, a duplicate would
-            # find neither and run.
+            # After the marker: in between, a duplicate would find neither and
+            # run.
             await self._release_claim(message.task_id, claim_token)
         return result
 
     async def _keep_claim(self, task_id: str, token: str) -> None:
-        """Renew the claim for as long as the run lasts; cancelled when it ends.
-
-        A renewal that fails is logged and the next one tried: the claim lapses
-        only if renewals keep failing for a whole TTL.
-        """
+        """Renew the claim until cancelled. It lapses only if renewals fail for a whole
+        TTL."""
         while True:
             await asyncio.sleep(CLAIM_RENEW_INTERVAL_SECONDS)
             try:
@@ -266,8 +251,8 @@ class IdempotencyReceiver(Receiver):
         return marker is not None
 
     async def _claim(self, task_id: str) -> str | None:
-        """Answer the token this run holds the claim under, or None when another
-        delivery holds it. A Redis error fails open with a token nobody stored."""
+        """The token this run holds the claim under, or None when another delivery holds
+        it. A Redis error fails open with a token nobody stored."""
         token = str(uuid4())
         try:
             acquired = await self._marker_client.set(
@@ -305,7 +290,7 @@ class IdempotencyReceiver(Receiver):
             )
         except Exception:
             # The claim still expires on its own; a retry arriving before that
-            # is skipped, which is why this is logged as a warning.
+            # is skipped.
             logger.warning("Failed to release running claim for task %s", task_id)
 
 
@@ -319,15 +304,10 @@ def _report_unknown_task(
 
 
 def _withhold_ack(ack_controller: AckController | None) -> None:
-    """Leave a delivery that found a live claim pending in the stream.
-
-    It may be the stream reclaiming the very entry the claim holder is still
-    running; acked here, the entry would be gone if that worker then crashed.
-    Left pending, it is reclaimed again later and then finds either the done
-    marker or a lapsed claim. The holder's own ack settles the entry, since
-    XACK is per group, not per consumer. Marking the controller acked is the
-    only way to stop `Receiver.callback` from acking it after this returns.
-    """
+    """Leave a delivery that found a live claim pending: it may be the very entry the
+    claim holder is running, lost if that worker crashed after an ack here. The
+    holder's ack settles it, since XACK is per group. Only a controller marked acked
+    keeps `Receiver.callback` from acking."""
     if ack_controller is not None:
         ack_controller.is_acked = True
 

@@ -27,37 +27,20 @@ logger = get_logger(__name__)
 
 
 class ResetPasswordConfirmUseCase:
-    """
-    Confirm a password reset with a single-use token and store the new password.
+    """Confirm a password reset with a single-use token and store the new password.
 
-    An invalid, expired or superseded token answers success=False instead of
-    raising, so a wrong token cannot be told apart from a wrong email. A blocked
-    account is refused the same way, sessions and login-failure counter left
-    alone; that is decided on the locked row and after hashing, so neither the
-    answer nor its timing tells it apart.
+    An invalid, expired or superseded token answers success=False. A blocked account
+    is refused the same way, on the locked row and after hashing, so neither the
+    answer nor its timing tells it apart. An unverified account is verified by the
+    reset: the link reached the same mailbox.
 
-    An unverified account is verified by the reset: the link reached the same
-    mailbox a verification mail would, and without it the new password could not
-    sign in.
+    The link is spent under the row lock, after the cache invalidation, so a refused
+    invalidation leaves it usable. A blocked or missing account spends its link too.
+    A later failure, the commit included, costs the link; the count of reset mails
+    is cleared with it, so the next request is mailed.
 
-    The link is spent under the row lock, after the cache invalidation, so a
-    refused invalidation leaves it usable. Of two concurrent submissions one sets
-    its password and the other finds the link spent; a link retired since it was
-    read changes nothing either. A blocked or missing account spends its link
-    too. Whatever fails after that, the commit included, costs the link and the
-    user asks for another; the count of reset mails to the address is cleared
-    with it, so that request is mailed.
-
-    Side effects:
-    - Appends `user.password_reset` to the event log, in this transaction, and
-      `user.email_verified` when the reset verified the account.
-    - Deletes every session key of the user before the commit rather than
-      after: with Redis unavailable the change then fails as a whole, instead
-      of leaving a new password alongside sessions that still hold the old one.
-    - Clears the per-email login-failure counter. The reset proves mailbox
-      ownership, so a throttled address must not stay locked out of login.
-    - Bumps the user:{id} cache namespace version twice, before the link is
-      spent and after the commit.
+    Every session is deleted before the commit: with Redis unavailable the change
+    fails as a whole, instead of leaving sessions that outlive the old password.
     """
 
     def __init__(
@@ -97,16 +80,17 @@ class ResetPasswordConfirmUseCase:
 
         new_password_hash = await hash_password(data.password)
         async with self.uow as uow:
-            # The locked read waits for a sign-in holding the row, and the wipe
-            # comes after it: that sign-in has its session in the index by
-            # then, and a later one finds the new hash.
+            # The lock waits for a sign-in holding the row: its session is in
+            # the index by the time of the wipe, and a later sign-in finds the
+            # new hash.
             locked_user = await uow.users.get_single(
                 uow.session,
                 for_update=True,
                 email=normalized_email,
             )
             if not locked_user or account_blocked(locked_user):
-                # Left live, the link would buy an Argon2 hash with every repeat.
+                # Left live, the link would buy an Argon2 hash with every
+                # repeat.
                 await self._spend_link(normalized_email, jti)
                 logger.info(
                     "[ResetPasswordConfirm] User with email %s not found or blocked.",
@@ -114,8 +98,8 @@ class ResetPasswordConfirmUseCase:
                 )
                 return SuccessResponse(success=False)
 
-            # Before the first change in Redis: a refused invalidation then changes
-            # nothing there.
+            # Before the first change in Redis, so a refused invalidation
+            # changes nothing there.
             await invalidate_cached_user(uow, self.cache, locked_user.id)
             if not await self._spend_link(normalized_email, jti):
                 logger.info(
@@ -135,15 +119,13 @@ class ResetPasswordConfirmUseCase:
             await invalidate_all_sessions(
                 str(user.id), self.redis_client, keys=USER_AUTH_REALM.keys
             )
-            # A successful reset proves mailbox ownership: clear the
-            # login-failure throttle so an attacker who filled the window
-            # with wrong passwords cannot keep the real owner locked out.
+            # The reset proves mailbox ownership: an attacker who filled the
+            # window with wrong passwords cannot keep the owner locked out.
             await self.redis_client.delete(
                 USER_AUTH_REALM.keys.login_failures(normalized_email)
             )
-            # Attributed to the account: the spent token proved the caller
-            # reads its mailbox. Whether that caller is the owner is what
-            # the preceding `user.password_reset_requested` row helps answer.
+            # The spent token proved that the caller reads the account's
+            # mailbox.
             await uow.publish(
                 Actor.user(user.id, ip=ip),
                 UserPasswordReset(object_id=user.id),

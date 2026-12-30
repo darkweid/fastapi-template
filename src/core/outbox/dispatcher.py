@@ -12,13 +12,10 @@ from src.core.outbox.repositories import OutboxRepository
 
 
 def _survives_json_round_trip(original: Any, decoded: Any) -> bool:
-    """
-    Type-strict deep equality between a value and its JSON round-trip.
+    """Type-strict deep equality between a value and its JSON round-trip.
 
-    Plain `==` is not enough: a `StrEnum` compares equal to its string, an
-    `IntEnum` to its int, and dict subclasses to plain dicts - yet the inline
-    publish would send the original object while a sweeper republish sends the
-    decoded primitive from the JSONB row.
+    Plain `==` is not enough: a `StrEnum` equals its string, yet the inline publish
+    would send the enum and a sweeper republish the string.
     """
     if type(original) is not type(decoded):
         return False
@@ -47,10 +44,8 @@ class TaskDispatcher:
     """Single entry point for enqueueing background tasks.
 
     `enqueue` fires immediately; `enqueue_transactional` stores the task as an
-    outbox row inside the caller's transaction and publishes it best-effort
-    after commit (the sweeper guarantees delivery if that publish fails).
-    Transactional arguments must be JSON-serializable - pass `str(uuid)`, ISO
-    datetimes and plain dicts, not model instances.
+    outbox row inside the caller's transaction and publishes it after commit. The
+    sweeper delivers it if that publish fails.
     """
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
@@ -69,12 +64,10 @@ class TaskDispatcher:
         *args: Any,
         **kwargs: Any,
     ) -> None:
-        # Arguments are stored in a JSONB outbox row; a non-JSON value (UUID,
-        # datetime, NaN, model) would otherwise fail deep inside the INSERT
-        # flush. The round-trip check additionally rejects values JSON merely
-        # coerces (int dict keys, nested tuples): the inline publish would send
-        # the original while a sweeper republish sends the coerced form - one
-        # task, two different payloads.
+        # A non-JSON value would otherwise fail deep inside the INSERT. The
+        # round trip also refuses values JSON coerces (int dict keys, nested
+        # tuples): the inline publish and a sweeper republish would send
+        # different payloads.
         payload = {"args": list(args), "kwargs": kwargs}
         try:
             encoded_payload = json.dumps(payload, allow_nan=False)
@@ -89,10 +82,9 @@ class TaskDispatcher:
                 "round-trip unchanged (a sweeper republish sends the stored "
                 "JSONB form): avoid enums, int dict keys and nested tuples"
             )
-        # Client-side id: the hook needs it before flush, and it doubles as the
-        # broker task_id so the worker-side dedup marker survives republishing.
-        # uuid7 to match the model's UUID7IDMixin default — pre-generating the
-        # id here bypasses that default, so the generator must stay in sync.
+        # The hook needs the id before flush, and it doubles as the broker
+        # task_id that the worker deduplicates by. uuid7, like the model's own
+        # default.
         message_id = uuid6.uuid7()
         await uow.outbox.create(
             uow.session,
@@ -114,9 +106,9 @@ class TaskDispatcher:
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
     ) -> None:
-        # The hook stays on the unit of work when a SAVEPOINT inside it rolls
-        # back, while the outbox row goes with the SAVEPOINT: publishing then
-        # would run a task for work that never committed.
+        # The hook survives the rollback of a SAVEPOINT inside the unit of work,
+        # the outbox row does not: never run a task for work that did not
+        # commit.
         async with self._session_factory() as session:
             if not await self._outbox_repository.exists(session, id=message_id):
                 return

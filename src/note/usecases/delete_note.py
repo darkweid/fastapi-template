@@ -16,17 +16,8 @@ logger = get_logger(__name__)
 
 
 class DeleteNoteUseCase:
-    """
-    Soft-delete a note.
-
-    A note the caller neither owns nor may manage answers the same 404 as a
-    note that does not exist: a foreign id has to stay indistinguishable from
-    a missing one, or the endpoint enumerates other people's notes.
-
-    Side effects:
-    - Appends `note.deleted` to the event log. The row outlives the note,
-      which a soft delete alone does not guarantee.
-    """
+    """Soft-delete a note. One the caller may not manage answers as a missing one, or
+    the endpoint would tell which ids exist."""
 
     def __init__(self, uow: ApplicationUnitOfWork) -> None:
         self.uow = uow

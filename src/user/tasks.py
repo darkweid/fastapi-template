@@ -46,23 +46,16 @@ async def cleanup_unverified_users(
     redis_client: Annotated[Redis, TaskiqDepends(get_tasks_redis_client)],
     cache: Annotated[Cache, TaskiqDepends(get_cache)],
 ) -> str:
-    """
-    Soft-delete users that never verified their account within the max age,
-    blocked ones excepted.
+    """Soft-delete users that never verified their account within the max age, blocked
+    ones excepted.
 
-    Works in batches, one transaction each, in ascending id order. A batch that
-    fails is reported and passed over: the next run takes its users again. A
-    batch whose ids could not even be read ends the run, and so does a Redis
-    error, which every later batch would meet too.
+    One transaction per batch, in ascending id order. A failed batch is reported and
+    passed over until the next run. A batch whose ids could not be read ends the
+    run, and so does a Redis error, which every later batch would meet too.
 
-    Side effects:
-    - Retires the account's verification and reset challenges and their send
-      counts before the commit: they are keyed by email, so a link that outlived
-      the account would act on whoever registers that address next, and a count
-      would keep their mail back.
-    - Appends `user.unverified_deleted` per user, by the system actor.
-    - Bumps the user:{id} cache namespace of every deleted user after the
-      commit.
+    The mailed links and send counts go before the commit: they are keyed by email,
+    so one that outlived the account would act on whoever registers that address
+    next.
     """
     created_before = get_utc_now() - UNVERIFIED_USER_MAX_AGE
     deleted_count = 0
@@ -82,9 +75,8 @@ async def cleanup_unverified_users(
                     uow, batch, created_before, redis_client, cache
                 )
         except Exception as error:
-            # Swallowed on purpose: periodic cleanup must not crash and retry
-            # forever; a swallowed exception is the allowed manual-capture case.
-            # A driver error quotes the row it failed on, emails included.
+            # A periodic task must not retry for ever. A driver error quotes the
+            # row it failed on, emails included.
             failure = scrubbed(
                 f"Unverified user cleanup batch failed: {describe_error(error)}", error
             )

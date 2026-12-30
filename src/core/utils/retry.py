@@ -22,13 +22,10 @@ def with_retries(
     delay: float = 2,
     rng: Callable[[], float] = random.random,
 ) -> Callable[[F], F]:
-    """
-    Call a sync or async function again when it raises one of `retry_on`, after a
-    pause of `delay * attempt` seconds, of which a random part up to a half is
-    taken off so that callers that failed together spread out. Any other exception
-    propagates at once, and the last one does when the attempts run out.
+    """Call a sync or async function again when it raises one of `retry_on`.
 
-    `max_attempts` counts the first call.
+    The pause is `delay * attempt` seconds less a random part up to a half, so
+    callers that failed together spread out. `max_attempts` counts the first call.
     """
     if max_attempts < 1:
         raise ValueError("max_attempts must be at least 1")

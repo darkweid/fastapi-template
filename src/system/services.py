@@ -11,41 +11,25 @@ from src.system.schemas import HealthCheckResponse
 
 logger = get_logger(__name__)
 
-# A probe must answer in bounded time. Without this it inherits the request
-# pool's 30s pool_timeout, so a saturated pool leaves the load balancer waiting
-# half a minute before hearing anything at all.
+# Without it a probe waits out the pool's own 30s timeout on a saturated pool.
 POSTGRES_PROBE_TIMEOUT_SECONDS = 2.0
 
-# Share of maxmemory past which /health/ reports "degraded". Redis runs with
-# `noeviction` (infra/redis.conf), so at 100% every write fails; this leaves
-# monitoring room to act first.
+# Redis runs with `noeviction`, so at 100% every write fails: logins, OTPs, task
+# enqueues. This leaves monitoring room to act first.
 REDIS_MEMORY_DEGRADED_RATIO = 0.9
 
 
 class ReadinessService:
-    """
-    Backs /ready/, and owns the PostgreSQL probe both probes share.
-
-    Separate from HealthService so that readiness depends on PostgreSQL and
-    nothing else: a Redis outage must never be able to pull every instance out
-    of the load balancer.
-    """
+    """Backs /ready/. It depends on PostgreSQL alone: a Redis outage must not pull every
+    instance out of the load balancer."""
 
     def __init__(self, repository: SystemRepository, session: AsyncSession) -> None:
         self.repository = repository
         self.session = session
 
     async def ensure_ready(self) -> None:
-        """
-        Gate readiness on PostgreSQL only - the single dependency without which
-        the service cannot answer any meaningful request.
-
-        Raises:
-            ServiceUnavailableException: PostgreSQL is unreachable, or the
-                request pool cannot hand out a connection within the probe
-                timeout (HTTP 503). `check_postgres` logs the cause and the
-                handler logs the 503, so nothing is logged here.
-        """
+        """Raises ServiceUnavailableException when PostgreSQL does not answer within the
+        probe timeout. `check_postgres` logs the cause."""
         if not await self.check_postgres():
             raise ServiceUnavailableException(
                 "Readiness check failed: PostgreSQL is unreachable",
@@ -53,10 +37,6 @@ class ReadinessService:
             )
 
     async def check_postgres(self) -> bool:
-        """
-        Catches everything on purpose: a probe that raises on an unreachable
-        database defeats its own point.
-        """
         try:
             async with asyncio.timeout(POSTGRES_PROBE_TIMEOUT_SECONDS):
                 await self.repository.ping(self.session)
@@ -67,14 +47,10 @@ class ReadinessService:
 
 
 class HealthService:
-    """
-    Owns the detailed per-dependency report served at /health/.
+    """The per-dependency report of /health/.
 
-    Neither this nor ReadinessService reports to Sentry. They run on a timer,
-    so a single outage would file one event per poll, and the outage is what
-    infrastructure alerting watches anyway. Redis degradation that actually
-    affects traffic is reported once, with a cooldown, by the rate limiter
-    fallback.
+    No probe reports to Sentry: they run on a timer, so one outage would file an
+    event per poll.
     """
 
     def __init__(self, redis_client: Redis, readiness: ReadinessService) -> None:
@@ -82,13 +58,7 @@ class HealthService:
         self.readiness = readiness
 
     async def get_status(self) -> HealthCheckResponse:
-        """
-        Report the state of every dependency.
-
-        Never raises: this is the endpoint monitoring reads to find out *which*
-        dependency is down, so it must keep answering with a body exactly when
-        something is broken. /ready/ is what turns a Postgres outage into a 503.
-        """
+        """Never raises: it must name the broken dependency exactly when one is down."""
         postgres_is_ok = await self.readiness.check_postgres()
         redis_is_ok = await self._check_redis()
         memory_ratio = await self._redis_memory_used_ratio() if redis_is_ok else None

@@ -22,11 +22,10 @@ ResponseSchema = TypeVar("ResponseSchema", bound=PydanticBase)
 
 
 class BaseService(Generic[ModelType, RepositoryType, ResponseSchema]):
-    """
-    The reads of one repository, for endpoints that need no use case.
+    """The reads of one repository, for endpoints that need no use case.
 
-    It writes nothing: a write goes through a use case and its unit of work, where
-    the lock, the ownership check and the event log are.
+    It writes nothing: the lock, the ownership check and the event log of a write
+    are in a use case.
     """
 
     # What `get_single_or_404` answers, "<model name> not found." when None.
@@ -47,7 +46,6 @@ class BaseService(Generic[ModelType, RepositoryType, ResponseSchema]):
         eager: EagerLoadSequence | None = None,
         **filters: Any,
     ) -> ModelType | None:
-        """Retrieve a single record matching the filters."""
         return await self.repository.get_single(
             session=self.session, eager=eager, **filters
         )
@@ -55,7 +53,6 @@ class BaseService(Generic[ModelType, RepositoryType, ResponseSchema]):
     async def get_single_or_404(
         self, eager: EagerLoadSequence | None = None, **filters: Any
     ) -> ModelType:
-        """Retrieve a single record matching the filters or raise a 404 error."""
         obj = await self.repository.get_single(
             session=self.session, eager=eager, **filters
         )
@@ -71,7 +68,6 @@ class BaseService(Generic[ModelType, RepositoryType, ResponseSchema]):
         where: Sequence[ColumnElement[bool]] = (),
         **filters: Any,
     ) -> list[ModelType]:
-        """Retrieve a list of records matching the filters."""
         return await self.repository.get_list(
             session=self.session, eager=eager, where=where, **filters
         )
@@ -84,7 +80,6 @@ class BaseService(Generic[ModelType, RepositoryType, ResponseSchema]):
         where: Sequence[ColumnElement[bool]] = (),
         **filters: Any,
     ) -> PaginatedResponse[ResponseSchema]:
-        """Retrieve a paginated list of records matching the filters."""
         items, total = await self.repository.get_paginated_list(
             session=self.session,
             page=pagination.page,

@@ -23,15 +23,11 @@ class ApplicationUnitOfWork(SQLAlchemyUnitOfWork):
         self._repositories: dict[type[BaseRepository[Any]], BaseRepository[Any]] = {}
 
     async def publish(self, actor: Actor, event: DomainEvent) -> PublishedEvent:
-        """Announce that `event` happened, inside this unit of work.
+        """Announce that `event` happened, inside this unit of work, and return the
+        occurrence.
 
-        The journal row is written first and best-effort (its failure is
-        reported, never raised); then every subscriber runs, whatever became
-        of the row. A subscriber's failure is raised: what it writes (an
-        outbox row) is part of the action and must not be lost silently.
-        Call before `commit()`: everything lands or rolls back with the action.
-        Returns the occurrence, whose `id` the journal row and every
-        subscriber share.
+        A failed journal row is reported, never raised. A subscriber's failure is
+        raised: what it writes (an outbox row) is part of the action.
         """
         self._ensure_not_completed()
         published = PublishedEvent(
@@ -47,7 +43,6 @@ class ApplicationUnitOfWork(SQLAlchemyUnitOfWork):
         self, repository_type: type[RepositoryInstance]
     ) -> RepositoryInstance:
         self._ensure_not_completed()
-        # Repositories are stateless; one instance per type per UoW is enough.
         if repository_type not in self._repositories:
             self._repositories[repository_type] = repository_type()
 
@@ -71,5 +66,4 @@ class ApplicationUnitOfWork(SQLAlchemyUnitOfWork):
 
 
 async def get_uow(session: AsyncSession) -> ApplicationUnitOfWork:
-    """Build a UoW around an already-created session (tasks, scripts, DI)."""
     return ApplicationUnitOfWork(session)

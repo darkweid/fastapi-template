@@ -24,9 +24,8 @@ class NoteUpdateModel(Base):
     @field_validator("title", "content")
     @classmethod
     def reject_explicit_null(cls, value: str | None) -> str:
-        # PATCH uses exclude_unset semantics: an omitted field never reaches this
-        # validator (defaults are not validated), so None here is always an
-        # explicit null - and both columns are non-nullable.
+        # An omitted field never reaches this validator, so None is an explicit
+        # null.
         if value is None:
             raise ValueError("Field cannot be null")
         return value

@@ -13,22 +13,16 @@ from src.core.schemas import Base, NulFreeStr
 T = TypeVar("T")
 SchemaT = TypeVar("SchemaT", bound=Base)
 
-# `(page - 1) * size` is bound as OFFSET, a bigint: without a ceiling a huge
-# page overflows it and the driver's DataError answers a malformed request
-# with a 500. No list a client pages through by hand reaches this depth.
+# `(page - 1) * size` is bound as OFFSET, a bigint: a huge page would overflow
+# it and answer 500.
 MAX_PAGE = 100_000
 
 _BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def _parse_bare_date(value: object) -> object:
-    """Settle `YYYY-MM-DD` as a date before the union sees it.
-
-    Left to pydantic, `datetime | date` parses a bare date as midnight and
-    `date | datetime` parses a midnight datetime as a date, so the whole-day
-    reading of `date_to` would depend on the member order instead of on what
-    the client sent.
-    """
+    """Settle `YYYY-MM-DD` as a date before the union sees it: pydantic's reading would
+    depend on the order of the union's members."""
     if isinstance(value, str) and _BARE_DATE.fullmatch(value):
         return date.fromisoformat(value)
     return value
@@ -38,29 +32,16 @@ DateBound = Annotated[datetime | date, BeforeValidator(_parse_bare_date)]
 
 
 class PaginationParams(Base):
-    """Pagination request parameters.
-
-    - page: page number from 1 to 100000 (default: 1)
-    - size: page size from 1 to 100 (default: 50)
-    """
-
     page: int = Field(default=1, ge=1, le=MAX_PAGE)
     size: int = Field(default=50, ge=1, le=100)
 
 
 class SortableListQueryParams(PaginationParams):
-    """Query parameters for a list endpoint with no searchable columns.
+    """Query parameters for a list endpoint with no searchable columns, where the
+    `search` of `ListQueryParams` could only answer 400.
 
-    - order_by: field to sort by; the resource decides which fields are allowed
-    - order: sort direction, "asc" or "desc" (default: "desc")
-    - date_from / date_to: inclusive bounds of the period to select, each a
-      datetime or a bare date (`2026-09-24`); a bare `date_to` includes that
-      whole day; a bare date or a datetime without an offset is read in
-      `ListQuery.local_timezone` (UTC by default)
-
-    A resource whose repository declares no `searchable_fields` extends this
-    instead of `ListQueryParams`: inheriting `search` would publish a query
-    parameter that `_build_search_clause` can only answer with a 400.
+    A bare `date_to` includes that whole day; a bare date or a datetime without an
+    offset is read in `ListQuery.local_timezone`.
     """
 
     # A column name the repository allowlists; none is longer.
@@ -72,13 +53,8 @@ class SortableListQueryParams(PaginationParams):
     @field_validator("order_by", "search", mode="after", check_fields=False)
     @classmethod
     def _blank_to_none(cls, value: str | None) -> str | None:
-        """Normalise a blank/whitespace-only value to `None`.
-
-        `ListQuery` treats `None` as "use the default" for both fields; a
-        client that serialises its whole filter form on every request emits
-        `search=` and `order_by=` when nothing is selected, and those must
-        not reach `ListQuery` as literal empty strings (`order_by=""` fails
-        the sortable-fields allowlist and 400s).
+        """Blank reads as not sent: a client that submits its whole filter form sends
+        `search=` and `order_by=`, and an empty `order_by` would answer 400.
 
         `check_fields=False` because `search` only exists on the subclass.
         """
@@ -97,7 +73,6 @@ class SortableListQueryParams(PaginationParams):
         conditions: FilterCondition | None = None,
         date_field: str = "created_at",
     ) -> ListQuery:
-        """Translate HTTP parameters into the repository-level specification."""
         return ListQuery(
             search=self.search_term,
             date_from=self.date_from,
@@ -110,12 +85,7 @@ class SortableListQueryParams(PaginationParams):
 
 
 class ListQueryParams(SortableListQueryParams):
-    """`SortableListQueryParams` plus free-text search.
-
-    - search: every word must be a case-insensitive substring of some field
-      the resource allows searching by, in any order; `ё` reads as `е`, and
-      only the first `MAX_SEARCH_WORDS` distinct words count
-    """
+    """`SortableListQueryParams` plus the free-text search of `ListQuery`."""
 
     search: NulFreeStr | None = Field(default=None, max_length=100)
 
@@ -125,8 +95,6 @@ class ListQueryParams(SortableListQueryParams):
 
 
 class PaginatedResponse(Base, Generic[T]):
-    """Generic paginated response container."""
-
     items: list[T]
     total: int
     page: int
@@ -141,7 +109,6 @@ def make_paginated_response(
     pagination: PaginationParams,
     schema: type[SchemaT] | None = None,
 ) -> PaginatedResponse[Any]:
-    """Construct a paginated response using total count and request params."""
     pages = ceil(total / pagination.size) if total else 0
     if schema is not None:
         parsed_items = [

@@ -43,9 +43,6 @@ def get_user_actor(
     request: Request,
     user: Annotated[User, Depends(get_current_user)],
 ) -> Actor:
-    """The signed-in caller as the event log stores them.
-
-    A realm added later declares its own: the pairing of an `ActorType` with an
-    id from that realm's store happens here and nowhere else.
-    """
+    """The signed-in caller as the event log stores them. Another realm declares its
+    own, so an `ActorType` is always paired with an id from its store."""
     return Actor.user(user.id, ip=get_client_ip(request))

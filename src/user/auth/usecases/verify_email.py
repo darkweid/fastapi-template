@@ -37,31 +37,20 @@ logger = get_logger(__name__)
 
 
 class VerifyEmailUseCase:
-    """
-    Verify an email address with a mailed link and the account's password.
+    """Verify an email address with a mailed link and the account's password.
 
-    The link proves the mailbox and the password proves who registered: without
-    it, the owner of an address a stranger signed up with would activate an
-    account whose password the stranger knows. That owner resets the password
-    instead, which verifies the account too.
+    The link proves the mailbox and the password proves who registered: without it,
+    the owner of an address a stranger signed up with would activate an account
+    whose password the stranger knows. That owner resets the password instead.
 
-    An invalid, expired, spent or superseded token, an email naming no user and a
-    blocked account answer success=False instead of raising - the endpoint must
-    not confirm who has an account. An account verified some other way answers
-    success. All of these are decided before Argon2 runs, and none spends the
-    link.
+    A dead token, an unknown email and a blocked account answer success=False, so
+    the endpoint does not confirm who has an account; an account already verified
+    answers success. All are decided before Argon2 runs, and none spends the link.
 
-    The link is spent under the row lock, once the password has matched the hash
-    the row holds then. Of two concurrent requests one verifies and the other
-    finds the account verified or the link spent. A failed commit burns the link
-    and the user asks for a new one; the count of verification mails to the
-    address is cleared with it, so that request is mailed.
-
-    Side effects:
-    - Appends `user.email_verified` to the event log when the flag is set.
-
-    Errors:
-    - InvalidCredentialsError: wrong password; the link stays usable.
+    The link is spent under the row lock, once the password has matched the hash the
+    row holds then; a wrong one raises InvalidCredentialsError and leaves it usable.
+    A failed commit burns the link; the count of verification mails is cleared with
+    it, so the next request is mailed.
     """
 
     def __init__(
@@ -122,8 +111,8 @@ class VerifyEmailUseCase:
             ):
                 self._reject_password(email)
 
-            # Before the first change in Redis: a refused invalidation then changes
-            # nothing there.
+            # Before the first change in Redis, so a refused invalidation
+            # changes nothing there.
             await invalidate_cached_user(uow, self.cache, user.id)
             try:
                 await ActiveChallengeRegistry(USER_AUTH_REALM).consume(
@@ -144,8 +133,7 @@ class VerifyEmailUseCase:
             )
             if not verified_user:
                 return SuccessResponse(success=False)
-            # Attributed to the account: the caller reads its mailbox and knows
-            # its password.
+            # The caller reads the account's mailbox and knows its password.
             await uow.publish(
                 Actor.user(user.id, ip=ip),
                 UserEmailVerified(object_id=user.id),

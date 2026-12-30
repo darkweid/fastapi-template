@@ -1,5 +1,3 @@
-"""Pagination-related schemas and utilities."""
-
 from .schemas import (
     ListQueryParams,
     PaginatedResponse,

@@ -23,12 +23,10 @@ def _current_time_ms() -> int:
 
 
 class RateLimiter:
-    """
-    Fixed-window rate limiter backed by a Redis Lua script.
+    """Fixed-window rate limiter backed by a Redis Lua script.
 
-    When Redis is unreachable it falls back to a per-process in-memory window,
-    so an outage degrades the limit to per-instance instead of removing it, and
-    reports itself to Sentry once with a cooldown rather than per request.
+    When Redis is unreachable it falls back to a per-process window, so an outage
+    loosens the limit to per-instance instead of removing it.
     """
 
     _fallback: ClassVar[InMemoryWindows] = InMemoryWindows()
@@ -48,13 +46,8 @@ class RateLimiter:
             [Request, Response, int], Awaitable[None]
         ] = http_default_callback,
     ) -> None:
-        """
-        The four duration arguments add up into one window, so
-        `seconds=30, minutes=1` is a 90-second window rather than a conflict.
-        `identifier` decides what the limit counts: the default buckets by
-        client IP, and a realm's `principal_id_from_access_token` buckets
-        per authenticated principal instead.
-        """
+        """The four durations add up into one window. `identifier` decides what the
+        limit counts: the client IP by default."""
         if times < 1:
             raise ValueError("Rate limiter must admit at least 1 call per window.")
         if min(milliseconds, seconds, minutes, hours) < 0:
@@ -136,24 +129,20 @@ class RateLimiter:
             result = await self._eval_redis_limit(key)
         except (redisExc.ConnectionError, redisExc.RedisError) as exc:
             return self._check_limit_with_fallback(key, exc)
-        # Only an admitted call writes (INCR/SET); a refused one reads with GET
-        # and PTTL, which an out-of-memory Redis still answers. Recovery counts
-        # only once a write went through, or every refusal would close the
-        # incident and the next admitted call reopen it.
+        # Only an admitted call writes (INCR/SET); an out-of-memory Redis still
+        # answers the reads of a refused one, which would close the incident too
+        # early.
         if result == 0:
             self._degradation_reporter.report_recovered()
         return result
 
     async def __call__(self, request: Request, response: Response) -> None:
-        """
-        Count this request against its bucket, or raise 429 with Retry-After.
-        """
         if not FastAPILimiter.is_initialized():
             raise RuntimeError("FastAPILimiter must be initialized before use.")
 
         rate_key = await self.identifier(request)
-        # module.qualname, not bare __name__: two routers both naming an
-        # endpoint `create` must not share one rate-limit bucket.
+        # Not bare __name__: two routers both naming an endpoint `create` must
+        # not share one bucket.
         endpoint = request.scope["endpoint"]
         endpoint_name = f"{endpoint.__module__}.{endpoint.__qualname__}"
         # The limit and the window too: two limiters on one route count apart.

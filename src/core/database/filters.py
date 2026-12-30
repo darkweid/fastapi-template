@@ -8,8 +8,7 @@ from sqlalchemy.orm import DeclarativeBase
 
 from src.core.errors.exceptions import FilteringError
 
-# Field name -> the comparison it builds. The dataclass fields below are named
-# after these keys, so adding an operator means adding both together.
+# The dataclass fields below are named after these keys.
 _FILTER_OPERATORS: dict[str, Callable[[Any, Any], Any]] = {
     "eq": operator.eq,
     "ne": operator.ne,
@@ -22,18 +21,7 @@ _FILTER_OPERATORS: dict[str, Callable[[Any, Any], Any]] = {
 
 @dataclass(frozen=True, slots=True)
 class FilterCondition:
-    """
-    Typed filter specification for database queries.
-
-    Each field maps column name -> value under one comparison operator:
-      eq:  field == value
-      ne:  field != value
-      lt:  field < value
-      gt:  field > value
-      lte: field <= value
-      gte: field >= value
-      in_: field belongs to a collection of values
-    """
+    """Column name -> value, one mapping per comparison operator."""
 
     eq: dict[str, Any] = field(default_factory=dict)
     ne: dict[str, Any] = field(default_factory=dict)

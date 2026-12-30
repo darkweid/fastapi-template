@@ -24,25 +24,14 @@ logger = get_logger(__name__)
 
 
 class RegisterUseCase:
-    """
-    Register a user and send the verification email.
+    """Register a user and queue the verification email in the same transaction.
 
-    The email is written to the outbox inside the same transaction as the user
-    row, so a rolled back registration never leaves a stray send. It claims the
-    window a resend to the same address claims: while that one is taken (the
-    address had an account deleted moments ago) no email is queued, the
-    registration succeeds all the same, and the user asks for a resend. With
-    Redis unreachable the email is queued unthrottled, or an outage would stop
-    registration; one address still gets one email, since it cannot register
-    twice.
+    The email claims the window a resend claims: while that is taken no email is
+    queued, and the registration still succeeds. With Redis unreachable it is queued
+    unthrottled, or an outage would stop registration. The user row is flushed
+    before the claim, so a duplicate claims nothing.
 
-    The user row is flushed before the claim, so a duplicate claims nothing.
-    The claim is released when anything after it fails. A duplicate email or
-    username reaches the database error middleware as an IntegrityError and is
-    answered 409 `already_exists` there, not here.
-
-    Side effects:
-    - Appends `user.registered` to the event log, in this transaction.
+    A duplicate email or username is answered 409 by the database error middleware.
     """
 
     def __init__(
@@ -65,12 +54,9 @@ class RegisterUseCase:
                 data=user_data,
             )
             await uow.flush()
-            # Outbox row rides the same transaction: a rollback cancels the
-            # email, a broker outage no longer fails registration.
             slot = await self._queue_verification(uow, user)
             try:
-                # Anonymous: nothing has proved yet that the person filling the
-                # form owns the address they registered with.
+                # Nothing has proved yet that the caller owns the address.
                 await uow.publish(
                     Actor.anonymous(ip=ip), UserRegistered(object_id=user.id)
                 )

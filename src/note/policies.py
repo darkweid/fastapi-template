@@ -13,7 +13,7 @@ def _note_access_denied(
 
 
 def ensure_note_view_access(owner_id: UUID, user_id: UUID, role: UserRole) -> None:
-    """Foreign note without VIEW_NOTES answers 404 (anti-enumeration)."""
+    """A foreign note answers as a missing one."""
     if _note_access_denied(
         owner_id,
         user_id,
@@ -23,7 +23,7 @@ def ensure_note_view_access(owner_id: UUID, user_id: UUID, role: UserRole) -> No
 
 
 def ensure_note_manage_access(owner_id: UUID, user_id: UUID, role: UserRole) -> None:
-    """Foreign note without MANAGE_NOTES answers 404 (anti-enumeration)."""
+    """A foreign note answers as a missing one."""
     if _note_access_denied(
         owner_id,
         user_id,

@@ -36,8 +36,7 @@ from src.core.utils.datetime_utils import get_utc_now
 logger = get_logger(__name__)
 
 READ_CHUNK_BYTES = 64 * 1024
-# A process talks to a handful of providers. Far more open clients means a
-# factory runs per call instead of once per process.
+# Far more open clients than providers means a factory runs per call.
 OPEN_CLIENTS_WARNING = 50
 # How long closing a WebSocket stream waits for the peer's close frame.
 WS_CLOSE_SECONDS = 10.0
@@ -46,11 +45,10 @@ _open_clients: set[HttpClient] = set()
 
 
 async def close_http_clients() -> None:
-    """Shutdown hook of the API and the worker: closes every session a client
-    opened in this process."""
+    """Shutdown hook of the API and the worker."""
     for client in list(_open_clients):
-        # One failing close must not keep the other sessions open, nor skip
-        # the shutdown steps that follow this hook.
+        # One failing close must not keep the other sessions open, nor skip the
+        # shutdown steps after this hook.
         try:
             await client.aclose()
         except Exception:
@@ -68,11 +66,9 @@ def _is_invalid_host(error: Exception) -> bool:
 
 
 def is_transient(error: Exception) -> bool:
-    """False for any TLS failure (a certificate, a handshake the peer cut), a
-    malformed URL or host name and an address that is not public. A TLS error is
-    a ClientConnectorError too, so this is not a question of the error's family;
-    a reset mid-handshake is counted with them, since a retry within a call
-    seldom outlives a broken TLS setup."""
+    """False for any TLS failure, a malformed URL or host name and an address that is
+    not public. A TLS error is a ClientConnectorError too, so the error's family does
+    not tell; a reset mid-handshake counts with them."""
     return not (
         isinstance(error, aiohttp.ClientSSLError | aiohttp.InvalidURL | UnicodeError)
         or _is_refused_address(error)
@@ -80,8 +76,8 @@ def is_transient(error: Exception) -> bool:
 
 
 def _too_large(operation: str) -> HttpTransportError:
-    # Counted against the decoded body: a small gzip answer can expand past
-    # any limit its Content-Length suggests.
+    # Counted against the decoded body: a small gzip answer can expand past any
+    # limit.
     return HttpTransportError(
         operation, "ResponseTooLarge", request_sent=True, transient=False
     )
@@ -89,9 +85,8 @@ def _too_large(operation: str) -> HttpTransportError:
 
 @dataclass(slots=True)
 class _Progress:
-    """Per-request flag set by the trace hook below. The error class cannot
-    tell whether the server saw the request: a total deadline raises the same
-    TimeoutError while waiting for a pooled connection and while reading."""
+    """Per-request flag set by the trace hook below. The error class cannot tell whether
+    the server saw the request: a total deadline raises one TimeoutError for both."""
 
     headers_sent: bool = False
 
@@ -101,8 +96,8 @@ async def _mark_headers_sent(
     context: object,
     params: TraceRequestHeadersSentParams,
 ) -> None:
-    # aiohttp fires this on an open connection, just before the bytes go out:
-    # from here on the request may have reached the server.
+    # aiohttp fires this just before the bytes go out: from here on the request
+    # may have reached the server.
     progress = getattr(context, "trace_request_ctx", None)
     if isinstance(progress, _Progress):
         progress.headers_sent = True
@@ -119,25 +114,20 @@ async def _refuse_redirect(
     context: object,
     params: TraceRequestRedirectParams,
 ) -> None:
-    # `request` passes allow_redirects=False, so only a WebSocket upgrade gets
-    # here: aiohttp's ws_connect always follows redirects, and a cross-origin
-    # one would carry every custom key header to the host Location names.
+    # Only a WebSocket upgrade gets here: ws_connect always follows redirects,
+    # and a cross-origin one would carry every custom key header to the new
+    # host.
     params.response.close()
     raise _RedirectRefused(params.response.status)
 
 
 class HttpClient:
-    """Outgoing HTTP to one third-party API.
+    """Outgoing HTTP to one third-party API: one session per client per process.
 
-    One session per client per process, opened on the first request, so a
-    request pays no TLS handshake after the first. Every request carries
-    `user_agent`: a WAF in front of a provider often refuses the library's
-    default. The body is read before `request` returns, capped at
-    `limits.max_response_bytes`. Logs name the operation and the host, never
-    the path, which may hold a token.
-
-    `public_addresses_only` is for a URL a user supplied: a connection to a
-    private, link-local, metadata or otherwise non-public address is refused.
+    The body is read before `request` returns, capped at
+    `limits.max_response_bytes`. Logs name the operation and the host, never the
+    path, which may hold a token. `public_addresses_only` is for a URL a user
+    supplied: a connection to a non-public address is refused.
     """
 
     def __init__(
@@ -191,8 +181,8 @@ class HttpClient:
             if self._loop is loop:
                 return self._session
             if self._loop is not None and not self._loop.is_closed():
-                # Only the loop that opened a session can close it; replacing
-                # it here would leak its connection pool.
+                # Only the loop that opened a session can close it; replacing it
+                # here would leak its connection pool.
                 raise RuntimeError(
                     f"HTTP client {self.name} is open in another running event "
                     "loop; close it there first (close_http_clients)"
@@ -207,11 +197,12 @@ class HttpClient:
             headers=self._headers,
             trace_configs=[trace],
             timeout=self._timeout.to_aiohttp(),
-            # The session serves every user of the process: a stored cookie would
-            # send one user's provider session with the next user's request.
+            # The session serves every user of the process: a stored cookie
+            # would send one user's provider session with the next user's
+            # request.
             cookie_jar=aiohttp.DummyCookieJar(),
-            # A proxy named by the environment would be the one to connect, past
-            # the address check.
+            # A proxy named by the environment would connect past the address
+            # check.
             trust_env=False,
             connector=aiohttp.TCPConnector(
                 limit=self._limits.connections,
@@ -231,9 +222,8 @@ class HttpClient:
         return self._session
 
     async def aclose(self) -> None:
-        """Closes the session on the loop that opened it. Raises RuntimeError,
-        keeping the client open, when that loop is alive but not running:
-        dropping the session there would strand its pool."""
+        """Closes the session on the loop that opened it. Raises RuntimeError, keeping
+        the client open, when that loop is alive but not running."""
         session, loop = self._session, self._loop
         if session is not None and not session.closed and loop is not None:
             if loop is asyncio.get_running_loop():
@@ -341,17 +331,13 @@ class HttpClient:
     ) -> aiohttp.ClientWebSocketResponse:
         """Opens a WebSocket stream on the client's session, with its headers.
 
-        The client's timeouts bound the handshake only: the stream has no read
-        deadline. After `heartbeat_seconds` without incoming data a ping goes
-        out, and no pong within half that closes the stream, so a silent dead
-        peer is noticed within about 1.5 x `heartbeat_seconds`. A message over
-        `limits.max_response_bytes` closes the stream with code 1009. The
-        caller closes the stream; `close_http_clients` ends any still open. No
-        retry: a caller that keeps a stream reconnects itself.
+        The client's timeouts bound the handshake only. A silent dead peer is
+        noticed within about 1.5 x `heartbeat_seconds`; a message over
+        `limits.max_response_bytes` closes the stream with code 1009. The caller
+        closes the stream and reconnects.
 
-        Raises `HttpTransportError` when the handshake fails, a refused upgrade
-        or a redirect included (a redirect is never followed); its reason
-        carries the status, never the body.
+        Raises `HttpTransportError` when the handshake fails, a refused upgrade or a
+        redirect included.
         """
         validate_request(
             "GET",
@@ -381,8 +367,8 @@ class HttpClient:
             self._log_ws_failure(operation, reason, started)
             raise HttpTransportError(operation, reason, transient=False) from None
         except aiohttp.WSServerHandshakeError as error:
-            # The request info it carries quotes the URL: only the status
-            # leaves this block. aiohttp never reads a refused upgrade's body.
+            # The request info it carries quotes the URL: only the status leaves
+            # this block.
             reason = f"{type(error).__name__} status={error.status}"
             self._log_ws_failure(operation, reason, started)
             raise HttpTransportError(
@@ -503,8 +489,8 @@ class HttpClient:
     async def _read_body(
         self, response: aiohttp.ClientResponse, operation: str
     ) -> bytes:
-        # Counted while streaming, never from Content-Length: a HEAD or a 304
-        # states a length with no body behind it.
+        # Never from Content-Length: a HEAD or a 304 states one with no body
+        # behind it.
         limit = self._limits.max_response_bytes
         body = bytearray()
         async for chunk in response.content.iter_chunked(READ_CHUNK_BYTES):

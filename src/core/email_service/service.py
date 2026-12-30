@@ -152,8 +152,8 @@ class EmailService:
                         os.unlink(file_path)
 
     def _require_dispatcher(self) -> TaskDispatcher:
-        # Worker-side tasks build EmailService(mailer) for immediate sends only;
-        # delayed sends are an API-side path and always get the dispatcher via DI.
+        # Worker-side tasks build EmailService(mailer) and send at once; only
+        # the API path delays, and it gets the dispatcher via DI.
         if self._dispatcher is None:
             raise RuntimeError("EmailService was constructed without a TaskDispatcher")
         return self._dispatcher
@@ -161,12 +161,7 @@ class EmailService:
     def _normalize_and_validate_recipients(
         self, recipients: str | list[str]
     ) -> list[EmailStr]:
-        """
-        Normalize and validate email recipients.
-
-        Converts input (string or list) into a validated list of EmailStr.
-        Invalid addresses are skipped with a warning. Raises if none are valid.
-        """
+        """Invalid addresses are skipped with a warning; raises if none are valid."""
         if isinstance(recipients, str):
             recipients = [recipients]
 

@@ -14,13 +14,12 @@ def reset_cache() -> None:
 
 
 def get_cache_instance() -> Cache:
-    # Decorators are applied at import time, long before the app starts, so they
-    # resolve the cache through this holder instead of capturing an instance.
+    # Decorators run at import time, long before the app starts, so they resolve
+    # the cache through this holder.
     if _cache is None:
         raise RuntimeError("Cache is not initialized. Ensure startup lifecycle ran.")
     return _cache
 
 
 async def get_cache() -> Cache:
-    """DI provider for the application-wide cache instance."""
     return get_cache_instance()

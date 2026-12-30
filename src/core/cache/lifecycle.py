@@ -16,14 +16,8 @@ logger = get_logger(__name__)
 async def open_cache_redis_client(
     stack: AsyncExitStack, application_client: Redis
 ) -> Redis:
-    """
-    The client the cache runs on.
-
-    Blank `CACHE_REDIS_URL`, or a disabled cache, keeps the application client.
-    A set one gets a client of its own whose close is on `stack` before the ping,
-    so a wrong URL fails startup instead of every cache call, and leaks no pool
-    doing so.
-    """
+    """A blank `CACHE_REDIS_URL`, or a disabled cache, keeps the application client. A
+    set one is pinged here, so a wrong URL fails startup instead of every cache call."""
     url = config.cache.dedicated_redis_url
     if url is None:
         return application_client

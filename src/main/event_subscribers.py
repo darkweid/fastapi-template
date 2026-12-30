@@ -1,11 +1,5 @@
-"""Every subscriber to published domain events, in one list. The entry points
-call `register_event_subscribers` at import: a subscriber missing here never
-runs, in the API or in the worker.
-
-A subscriber is `async (uow, published) -> None` (`EventSubscriber` in
-`src/core/database/uow/event_subscribers.py`): a module that reacts to an
-event (a notification, an integration) adds its function here instead of
-reading the journal."""
+"""Every subscriber to published domain events. One missing here never runs, in the API
+or in the worker."""
 
 from src.core.database.uow.event_subscribers import EventSubscriber, subscribe_to_events
 

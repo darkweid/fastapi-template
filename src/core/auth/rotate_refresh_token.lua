@@ -14,21 +14,18 @@ local new_refresh_expires_at = tonumber(ARGV[8])
 local new_access_expires_at = tonumber(ARGV[9])
 local new_issued_at = tonumber(ARGV[10])
 
--- The Redis server clock, not the app's: every app instance compares reuse
--- against the same clock, so the grace window needs no clock sync between them.
+-- One clock for every app instance.
 local now = tonumber(redis.call('TIME')[1])
 
--- `verify_jti` judges a token in the same order before any rotation runs.
+-- `verify_jti` judges a token in the same order.
 local live_jti = redis.call('GET', refresh_key)
 if not live_jti then
     return 'INVALID'
 end
 if live_jti ~= expected_jti then
-    -- The session has moved on to another token, so this one was rotated out. A
-    -- marker names the pair its rotation handed out. Inside the grace window,
-    -- while that pair is still the live one, the rotation's answer never
-    -- reached the client (a lost response, two tabs racing), and the caller
-    -- re-signs the same pair. Anything else is reuse.
+    -- Rotated out. While the pair its marker names is still the live one inside
+    -- the grace window, the client never received it (a lost response, two tabs
+    -- racing), and the caller re-signs the same pair. Anything else is reuse.
     local marker = redis.call('GET', used_key)
     if marker then
         local decoded, used = pcall(cjson.decode, marker)
@@ -42,8 +39,8 @@ if live_jti ~= expected_jti then
     return 'REUSED'
 end
 
--- Everything a replay inside the grace window needs to re-sign the new pair.
--- Past the window the live jti alone tells a reuse, so the marker goes with it.
+-- What a replay needs to re-sign the new pair. Past the window the live jti
+-- alone tells a reuse.
 if grace_seconds > 0 then
     redis.call('SET', used_key, cjson.encode({
         at = now,
@@ -55,11 +52,8 @@ if grace_seconds > 0 then
     }), 'EX', grace_seconds)
 end
 
--- The replacement pair and its index entry land in the same unit as the check.
--- A wipe of every session (ZRANGE, DEL, ZREM) that starts before this script
--- finds the new keys and deletes them; one that deleted the old refresh key
--- first makes this script answer INVALID. Written in later round-trips, the new
--- pair could land after a wipe and outlive a password change.
+-- In the same unit as the check: written in a later round-trip, the new pair
+-- could land after a wipe of every session and outlive a password change.
 redis.call('SET', refresh_key, new_refresh_jti, 'EX', refresh_ttl_seconds)
 redis.call('SET', access_key, new_access_jti, 'EX', access_ttl_seconds)
 redis.call('SET', latest_access_key, new_access_jti, 'EX', refresh_ttl_seconds)

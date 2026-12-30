@@ -12,9 +12,8 @@ from src.event_log.enums import ActorType, ObjectType
 class EventLogViewModel(Base):
     id: UUID
     actor_type: ActorType
-    # Bare identifiers on purpose: resolving them into names means one query
-    # per identity store the project has, and only the project knows how many
-    # that is. A fork that needs names adds a use case of its own over this.
+    # Bare identifiers: resolving them into names means a query per identity
+    # store, and only the project knows how many it has.
     actor_id: UUID | None
     # Not `ObjectType`: a row outlives the type a project has since removed.
     object_type: str | None
@@ -26,9 +25,6 @@ class EventLogViewModel(Base):
 
 
 class EventLogListParams(SortableListQueryParams):
-    """`created_at` is the only sortable column and nothing here is searchable,
-    so this extends the search-free base."""
-
     actor_type: ActorType | None = None
     actor_id: UUID | None = None
     object_type: ObjectType | None = None
@@ -46,19 +42,15 @@ class EventLogListParams(SortableListQueryParams):
     )
     @classmethod
     def _blank_exact_filter_to_none(cls, value: Any) -> Any:
-        # A form that submits every field sends `?actor_type=` for the ones
-        # left empty; without this each of them would be a 422.
+        # A form that submits every field sends `?actor_type=` for the empty
+        # ones.
         if isinstance(value, str):
             stripped = value.strip()
             return stripped or None
         return value
 
     def to_filters(self) -> dict[str, Any]:
-        """The exact-match filters, with the untouched ones left out.
-
-        A `None` here means "not filtered", never "column is null", so it must
-        not reach the repository as a filter value.
-        """
+        """The exact-match filters that were set: a None would read as "column is null"."""
         return {
             field: value
             for field, value in (

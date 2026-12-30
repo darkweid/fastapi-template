@@ -1,9 +1,4 @@
-"""
-This module centralizes the imports for all models to ensure that
-relationships between them are properly registered and work seamlessly.
-It serves as an entry point for the application's ORM to recognize and manage
-table relationships effectively.
-"""
+"""Every mapped class, imported for Alembic autogenerate and mapper setup."""
 
 from src.core.outbox.models import OutboxMessage as OutboxMessage
 from src.event_log.models import EventLog as EventLog

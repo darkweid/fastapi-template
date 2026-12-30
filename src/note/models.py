@@ -14,16 +14,14 @@ from src.core.database.mixins import (
 
 class Note(Base, UUID7IDMixin, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "notes"
-    # Named by hand: the convention derives a name from the first column only.
-    # One owner's list is read in this order (`ListQuery`), and the leading
-    # column serves the foreign key as well.
+    # Named by hand: the convention covers one column only. One owner's list is
+    # read in this order, and the leading column serves the foreign key.
     __table_args__ = (
         Index("ix_notes_owner_created_at", "owner_id", "created_at", "id"),
     )
 
     title: Mapped[str] = mapped_column(String(255))
     content: Mapped[str] = mapped_column(Text, default="")
-    # UUIDv7 deliberately: note ids are not enumerable-sensitive; index locality wins.
     owner_id: Mapped[PY_UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE")
     )

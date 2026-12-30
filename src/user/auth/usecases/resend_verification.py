@@ -20,14 +20,10 @@ logger = get_logger(__name__)
 
 
 class SendVerificationUseCase:
-    """
-    Resend the verification email.
+    """Resend the verification email.
 
-    Answers success whether or not anything was sent: an unknown address, an
-    already verified one and a blocked account must look identical from outside,
-    or the endpoint confirms who has an account. The notifier's throttle slot is
-    released when the transaction fails to commit, so a failed attempt does not
-    lock the address out of a retry.
+    Answers success whether or not anything was sent, or the endpoint would confirm
+    who has an account. The throttle slot is released when the commit fails.
     """
 
     def __init__(
