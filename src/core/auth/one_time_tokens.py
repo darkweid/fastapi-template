@@ -134,6 +134,8 @@ async def decode_one_time_token(
     holder ask for a new token rather than expect this one to decode again.
     That is what the single-use guarantee costs - checking the challenge
     without taking it lets two concurrent requests through on one token.
+    The count of links mailed to the identifier goes with the challenge, so
+    that request is mailed at once.
 
     Callers keep their own jwt.ExpiredSignatureError / jwt.InvalidTokenError
     ladders: this raises only for what can be decided after a successful
@@ -143,5 +145,11 @@ async def decode_one_time_token(
     identifier, jti = _read_claims(
         token, realm=realm, purpose=purpose, expected_mode=expected_mode
     )
-    await ActiveChallengeRegistry(realm).consume(purpose, identifier, jti, redis_client)
+    await ActiveChallengeRegistry(realm).consume(
+        purpose,
+        identifier,
+        jti,
+        redis_client,
+        also_delete=realm.keys.link_sends(purpose, identifier),
+    )
     return identifier

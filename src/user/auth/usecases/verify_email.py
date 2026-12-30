@@ -126,14 +126,17 @@ class VerifyEmailUseCase:
 
             try:
                 await ActiveChallengeRegistry(USER_AUTH_REALM).consume(
-                    VERIFICATION_PURPOSE, email, jti, self.redis_client
+                    VERIFICATION_PURPOSE,
+                    email,
+                    jti,
+                    self.redis_client,
+                    also_delete=USER_AUTH_REALM.keys.link_sends(
+                        VERIFICATION_PURPOSE, email
+                    ),
                 )
             except UnauthorizedException:
                 logger.info("[VerifyEmail] Token was spent or superseded meanwhile.")
                 return SuccessResponse(success=False)
-            await self.redis_client.delete(
-                USER_AUTH_REALM.keys.link_sends(VERIFICATION_PURPOSE, email)
-            )
 
             verified_user = await uow.users.update(
                 uow.session, {"is_verified": True}, id=user.id

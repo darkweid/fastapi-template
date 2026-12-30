@@ -6,7 +6,6 @@ from uuid import uuid4
 
 from redis.asyncio import Redis
 
-from src.core.auth.challenges import ActiveChallengeRegistry
 from src.core.auth.realm import AuthRealm
 from src.core.auth.redis_scripts import CLAIM_SEND_SLOT_SCRIPT
 
@@ -94,9 +93,12 @@ async def release_send_slot(slot: ThrottleSlot, redis_client: Redis) -> None:
 async def retire_mailed_link(
     realm: AuthRealm, purpose: str, identifier: str, redis_client: Redis
 ) -> None:
-    """End the live link of an address together with the count of its mails."""
-    await ActiveChallengeRegistry(realm).invalidate(purpose, identifier, redis_client)
-    await redis_client.delete(realm.keys.link_sends(purpose, identifier))
+    """End the live link of an address together with the count of its mails, in
+    one command: a count left alone makes the address wait for a dead link."""
+    await redis_client.delete(
+        realm.keys.one_time(purpose, identifier),
+        realm.keys.link_sends(purpose, identifier),
+    )
 
 
 async def _release(slot: ThrottleSlot, redis_client: Redis) -> None:

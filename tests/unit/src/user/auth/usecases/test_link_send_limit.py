@@ -2,14 +2,21 @@
 
 import asyncio
 from collections.abc import Awaitable
+from contextlib import suppress
 from unittest.mock import AsyncMock
 
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from scripts.app.create_admin import ensure_admin
 from src.core.auth.send_throttle import BUSY_AFTER_SENDS, SEND_INTERVAL_SECONDS
 from src.core.cache.memory_cache import InMemoryCache
 from src.event_log.actor import Actor
+from src.user.auth.realm import (
+    RESET_PASSWORD_PURPOSE,
+    USER_AUTH_REALM,
+    VERIFICATION_PURPOSE,
+)
 from src.user.auth.schemas import (
     ResendVerificationModel,
     ResetPasswordModel,
@@ -112,6 +119,13 @@ class Mailbox:
         )
         return result.success
 
+    async def change_password(self) -> None:
+        await UpdateUserPasswordUseCase(self.uow(), self.redis, self.cache).execute(
+            UserNewPassword(current_password=CURRENT, password=NEW),
+            self.user.id,
+            Actor.user(self.user.id),
+        )
+
 
 @pytest.fixture
 async def mailbox(fake_redis: InMemoryRedis, cache: InMemoryCache) -> Mailbox:
@@ -155,6 +169,40 @@ async def test_a_link_spent_by_a_failed_attempt_can_be_asked_for_again(
     assert await mailbox.request_verification() is (link == "verification")
 
 
+@pytest.mark.parametrize("flow", ["reset", "verification", "password change"])
+async def test_no_count_outlives_its_link_when_redis_fails(
+    flow: str, mailbox: Mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The address would wait out the lifetime of a link that is already gone."""
+    claims = {"email": mailbox.user.email}
+    if flow == "verification":
+        purpose = VERIFICATION_PURPOSE
+        token = await build_verification_token(claims, mailbox.redis)
+    else:
+        purpose = RESET_PASSWORD_PURPOSE
+        token = await build_reset_password_token(claims, mailbox.redis)
+    link = USER_AUTH_REALM.keys.one_time(purpose, mailbox.user.email)
+    count = USER_AUTH_REALM.keys.link_sends(purpose, mailbox.user.email)
+    delete = mailbox.redis.delete
+
+    async def fail_once_the_link_is_gone(*keys: str) -> int:
+        if not await mailbox.redis.exists(link):
+            raise RedisConnectionError("down")
+        return await delete(*keys)
+
+    monkeypatch.setattr(mailbox.redis, "delete", fail_once_the_link_is_gone)
+
+    with suppress(RedisConnectionError):
+        if flow == "reset":
+            await mailbox.confirm(token)
+        elif flow == "verification":
+            await mailbox.verify(token)
+        else:
+            await mailbox.change_password()
+
+    assert await mailbox.redis.exists(link, count) == 0
+
+
 async def test_a_link_that_does_not_decode_resets_no_count(mailbox: Mailbox) -> None:
     """Otherwise anyone could post junk or an old link and mail the address
     without limit."""
@@ -176,13 +224,7 @@ async def test_a_link_that_does_not_decode_resets_no_count(mailbox: Mailbox) -> 
 async def test_a_password_change_retires_the_count_with_the_reset_link(
     mailbox: Mailbox,
 ) -> None:
-    await UpdateUserPasswordUseCase(
-        mailbox.uow(), mailbox.redis, mailbox.cache
-    ).execute(
-        UserNewPassword(current_password=CURRENT, password=NEW),
-        mailbox.user.id,
-        Actor.user(mailbox.user.id),
-    )
+    await mailbox.change_password()
 
     assert await mailbox.request_reset()
     assert not await mailbox.request_verification()

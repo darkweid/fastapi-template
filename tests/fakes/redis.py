@@ -535,18 +535,21 @@ class InMemoryRedis:
         return 1
 
     def _eval_consume_challenge(self, numkeys: int, *keys_and_args: Any) -> str:
-        if numkeys != 1:
-            raise ValueError("CONSUME_CHALLENGE_SCRIPT expects 1 key.")
+        if numkeys not in (1, 2):
+            raise ValueError("CONSUME_CHALLENGE_SCRIPT expects 1 or 2 keys.")
 
-        challenge_key = _normalize_key(keys_and_args[0])
-        presented_value = _normalize_value(keys_and_args[1])
+        keys = [_normalize_key(key) for key in keys_and_args[:numkeys]]
+        challenge_key = keys[0]
+        presented_value = _normalize_value(keys_and_args[numkeys])
 
         self._purge_expired(challenge_key)
         if self._store.get(challenge_key) != presented_value:
             return "INVALID"
 
-        self._store.pop(challenge_key, None)
-        self._expires.pop(challenge_key, None)
+        for key in keys:
+            self._store.pop(key, None)
+            self._zsets.pop(key, None)
+            self._expires.pop(key, None)
         return "OK"
 
     def _eval_rotate_refresh_token(

@@ -93,8 +93,10 @@ Follow `src/user/auth/` as the worked example throughout.
    `src/core/auth/session_issuance.py`: `take` a slot before hashing, `give_back`
    on every failure that refused no password, `clear` on success. A flow that
    mails a link claims `claim_send_slot` (`src/core/auth/send_throttle.py`)
-   for its address, under `realm.keys.link_sends`. The flow that spends the link
-   deletes that key; one that ends it unspent (a password change, a deleted
+   for its address, under `realm.keys.link_sends`. Spending the link
+   deletes that key in the same Redis operation: `decode_one_time_token` does it
+   itself, `ActiveChallengeRegistry.consume` takes the key as `also_delete`. A
+   flow that ends the link unspent (a password change, a deleted
    account) calls `retire_mailed_link`. A link that confirms an address a stranger
    could have registered is spent together with the account's password:
    `read_one_time_token` checks the link, and `ActiveChallengeRegistry.consume`
