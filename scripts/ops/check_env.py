@@ -54,6 +54,8 @@ TEMPLATE_PROJECT_NAME = "fastapi-template"
 S3_KEY_PREFIX = "S3_"
 S3_VERIFY_SSL_KEY = "S3_VERIFY_SSL"
 EMAIL_TLS_KEYS = ("EMAIL_USE_TLS", "EMAIL_STARTTLS")
+ACCESS_LIFETIME_KEY = "ACCESS_TOKEN_EXPIRE_MINUTES"
+REFRESH_LIFETIME_KEY = "REFRESH_TOKEN_EXPIRE_MINUTES"
 # The literals below are hostnames to match, not addresses to bind to, which is
 # what the linters read them as.
 LOCAL_HOSTNAMES = {"localhost", "::1", "0.0.0.0"}  # noqa: S104 # nosec B104
@@ -141,6 +143,13 @@ def as_bool(value: str) -> bool | None:
     if normalized in FALSY_VALUES:
         return False
     return None
+
+
+def as_number(value: str) -> float | None:
+    try:
+        return float(value)
+    except ValueError:
+        return None
 
 
 def points_at_localhost(value: str) -> bool:
@@ -254,6 +263,15 @@ def collect_problems(example: dict[str, str], actual: dict[str, str]) -> list[st
             "EMAIL_FROM_ADDRESS, or EMAIL_USER when it is blank, must be an email "
             "address"
         )
+
+    # The app refuses this pair at startup, which a deploy reaches only after it
+    # has migrated the database.
+    access, refresh = (
+        as_number(actual.get(key, ""))
+        for key in (ACCESS_LIFETIME_KEY, REFRESH_LIFETIME_KEY)
+    )
+    if access is not None and refresh is not None and access > refresh:
+        problems.append(f"{ACCESS_LIFETIME_KEY} must not exceed {REFRESH_LIFETIME_KEY}")
 
     if s3_enabled and as_bool(actual.get(S3_VERIFY_SSL_KEY, "")) is False:
         problems.append(

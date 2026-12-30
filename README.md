@@ -83,8 +83,9 @@ that a stranger registered.
 `scripts/ops/check_env.py` (run by the deploy workflow) rejects a `PUBLIC_BASE_URL`
 pointing at localhost, so the example value cannot reach a deploy unnoticed. It also
 rejects `TESTING=true`, `EMAIL_USE_TLS` and `EMAIL_STARTTLS` with the same value, a mail
-sender (`EMAIL_FROM_ADDRESS`, or `EMAIL_USER` when it is blank) that is not an address, and
-`S3_VERIFY_SSL=false` while S3 is enabled.
+sender (`EMAIL_FROM_ADDRESS`, or `EMAIL_USER` when it is blank) that is not an address,
+`S3_VERIFY_SSL=false` while S3 is enabled, and an `ACCESS_TOKEN_EXPIRE_MINUTES` above
+`REFRESH_TOKEN_EXPIRE_MINUTES`.
 
 ## Delayed Email Attachments
 `EmailService.send_file_to_email_with_delay` queues `send_email_with_s3_attachments_task`

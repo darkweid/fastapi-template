@@ -56,6 +56,34 @@ def test_missing_key_is_reported() -> None:
     assert problems == ["Missing keys in .env: COOKIE_SECURE"]
 
 
+@pytest.mark.parametrize(
+    ("access", "refresh", "refused"),
+    [
+        ("61", "60", True),
+        ("43_201", "43_200", True),
+        ("60", "60", False),
+        ("15", "43_200", False),
+        ("61", None, False),
+    ],
+)
+def test_an_access_token_outliving_the_refresh_token_is_reported(
+    access: str, refresh: str | None, refused: bool
+) -> None:
+    """The realm refuses the pair only when the app starts, after the deploy has
+    migrated the database."""
+    actual = _deployable_env() | {"ACCESS_TOKEN_EXPIRE_MINUTES": access}
+    if refresh is not None:
+        actual["REFRESH_TOKEN_EXPIRE_MINUTES"] = refresh
+
+    problems = collect_problems(EXAMPLE, actual)
+
+    assert problems == (
+        ["ACCESS_TOKEN_EXPIRE_MINUTES must not exceed REFRESH_TOKEN_EXPIRE_MINUTES"]
+        if refused
+        else []
+    )
+
+
 def test_secret_copied_from_example_is_reported() -> None:
     actual = _deployable_env()
     actual["POSTGRES_PASSWORD"] = EXAMPLE["POSTGRES_PASSWORD"]
