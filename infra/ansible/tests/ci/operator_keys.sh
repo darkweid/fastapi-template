@@ -125,9 +125,9 @@ sudo chmod "$home_mode" /home/ops
 sudo rm -r "$planted" "$second_path"
 sudo systemctl restart ssh.socket ssh.service
 
-echo "== and back to both keys"
+echo "== and back to both keys, with this machine's key in ansible_ssh_extra_args alone"
 .venv/bin/ansible-playbook -i tests/ci/inventory playbooks/site.yml \
-    -e "ansible_ssh_private_key_file=$keys/ops2"
+    -e ansible_ssh_private_key_file= -e "ansible_ssh_extra_args='-i $keys/ops2'"
 ops_login ops || fail "ops cannot log in with a key added back"
 ops_login ops2 || fail "ops lost a key that is still listed"
 if ops_login rsa; then fail "sshd still reads authorized_keys2"; fi

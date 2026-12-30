@@ -21,7 +21,7 @@ users_ops_private_key_file: >-
 # UsePAM, because sshd without it refuses an account that has no password.
 users_ops_listed_keys_sshd: >-
   ssh -o BatchMode=yes {{ ('-i ' ~ (users_ops_private_key_file | quote)) if users_ops_private_key_file else '' }}
-  {{ ansible_ssh_common_args | default('') }}
+  {{ ansible_ssh_common_args | default('') }} {{ ansible_ssh_extra_args | default('') }}
   -p {{ ansible_port }} ops@{{ ansible_host | default(inventory_hostname) }}
   sudo -n /usr/sbin/sshd -i -f {{ users_ops_listed_keys_sshd_config }}
   -o UsePAM=yes
