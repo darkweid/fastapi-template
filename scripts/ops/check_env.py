@@ -46,7 +46,8 @@ CORS_ORIGIN_HOST = re.compile(
 
 # May not be blank on a deployed box. RESOURCE_PROFILE picks
 # infra/resources/<profile>/; deploy.sh also refuses a name with no profile behind it.
-REQUIRED_IN_DEPLOY_KEYS = ("RESOURCE_PROFILE", "POSTGRES_PASSWORD", "REDIS_PASSWORD")
+RESOURCE_PROFILE_KEY = "RESOURCE_PROFILE"
+REQUIRED_IN_DEPLOY_KEYS = (RESOURCE_PROFILE_KEY, "POSTGRES_PASSWORD", "REDIS_PASSWORD")
 
 # No secrets, so nothing else tells them from a real value. Spelled out rather than
 # read from .env.example, which a fork fills with its own.
@@ -155,10 +156,10 @@ def parse_value(raw: str) -> str:
     return INLINE_COMMENT.split(raw.strip(), maxsplit=1)[0].strip()
 
 
-def parse_raw_env(path: Path) -> dict[str, str]:
+def parse_raw_text(text: str) -> dict[str, str]:
     """Values exactly as written, quotes and inline comments included."""
     entries: dict[str, str] = {}
-    for line in path.read_text().strip().splitlines():
+    for line in text.strip().splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#") or "=" not in stripped:
             continue
@@ -167,8 +168,16 @@ def parse_raw_env(path: Path) -> dict[str, str]:
     return entries
 
 
+def parse_raw_env(path: Path) -> dict[str, str]:
+    return parse_raw_text(path.read_text())
+
+
+def parse_values(raw_env: dict[str, str]) -> dict[str, str]:
+    return {key: parse_value(raw) for key, raw in raw_env.items()}
+
+
 def parse_env(path: Path) -> dict[str, str]:
-    return {key: parse_value(raw) for key, raw in parse_raw_env(path).items()}
+    return parse_values(parse_raw_env(path))
 
 
 def collect_quoting_problems(raw_env: dict[str, str]) -> list[str]:
@@ -389,7 +398,12 @@ def collect_problems(example: dict[str, str], actual: dict[str, str]) -> list[st
             )
 
         if key in REQUIRED_IN_DEPLOY_KEYS and not value.strip():
-            problems.append(f"{key} is empty: a deploy needs it set")
+            needed = (
+                "the name of a profile in infra/resources"
+                if key == RESOURCE_PROFILE_KEY
+                else "it set"
+            )
+            problems.append(f"{key} is empty: a deploy needs {needed}")
 
         if key == BACKUP_FLAG_KEY and not value.strip():
             problems.append(f"{key} is empty: set true or false")

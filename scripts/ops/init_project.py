@@ -18,7 +18,12 @@ import shutil
 import subprocess  # nosec B404
 import sys
 import tempfile
-from urllib.parse import urlparse
+
+try:
+    from scripts.ops import check_env
+except ModuleNotFoundError:
+    # Started by path, as make does: only this directory is importable then.
+    import check_env  # type: ignore[no-redef]
 
 DEFAULT_SUBNET = ipaddress.IPv4Network("172.30.0.0/24")
 SLUG_PATTERN = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
@@ -32,9 +37,6 @@ PRIVATE_IPV4_RANGES = tuple(
 # docker0 takes this range on every Docker host; a project network inside it
 # fails to start or shadows the default bridge.
 DOCKER_DEFAULT_BRIDGE = ipaddress.IPv4Network("172.17.0.0/16")
-# The value has to stay equal to scripts/ops/check_env.py PLACEHOLDER_MARKER;
-# a unit test holds them together.
-PLACEHOLDER_MARKER = "-not-real"
 # Inside double quotes compose's dotenv reader interpolates `$`, and a quote or
 # a backslash ends or escapes the value; a backtick is refused with them so the
 # value is inert in a shell as well. Control characters and Unicode line
@@ -43,7 +45,6 @@ FORBIDDEN_TITLE_CHARACTERS = re.compile(r'["\\$`]')
 
 COMPOSE_FILE = "infra/docker-compose.yml"
 ENV_EXAMPLE_FILE = ".env.example"
-TEMPLATE_PROJECT_NAME = "fastapi-template"
 NAME_PREFIX = "template-"
 # How many `template-` names each file carries today. A different count means
 # the template moved on without this script; renaming the rest would leave one
@@ -68,8 +69,6 @@ SUBNET_ADDRESS_COUNTS = {
 # and docs refer to, and it never leaves the project.
 NETWORK_NAME_LINE = "    name: app-network\n"
 PROJECT_NAME_LINE = re.compile(r"^PROJECT_NAME=.*$", re.MULTILINE)
-# The token claims that tell this product's tokens from a sibling fork's.
-TOKEN_NAME_KEYS = ("JWT_ISSUER", "JWT_AUDIENCE")
 # The three addresses of the default subnet, never a prefix of a longer one
 # (172.30.0.1 is a prefix of 172.30.0.128).
 DEFAULT_SUBNET_ADDRESS = re.compile(r"(?<![\d.])172\.30\.0\.(0/24|128/25|1)(?![\d./])")
@@ -215,7 +214,7 @@ def plan_edits(root: Path, options: Options) -> dict[str, str]:
             text = _replace_counted(
                 path,
                 text,
-                f"\nname: {TEMPLATE_PROJECT_NAME}\n",
+                f"\nname: {check_env.TEMPLATE_PROJECT_NAME}\n",
                 f"\nname: {options.name}\n",
                 1,
             )
@@ -225,11 +224,11 @@ def plan_edits(root: Path, options: Options) -> dict[str, str]:
         if path in SUBNET_ADDRESS_COUNTS and options.subnet != DEFAULT_SUBNET:
             text = _move_subnet(path, text, options.subnet)
         if path == ENV_EXAMPLE_FILE:
-            for key in TOKEN_NAME_KEYS:
+            for key in check_env.TOKEN_NAME_KEYS:
                 text = _replace_counted(
                     path,
                     text,
-                    f"\n{key}={TEMPLATE_PROJECT_NAME}\n",
+                    f"\n{key}={check_env.TEMPLATE_PROJECT_NAME}\n",
                     f"\n{key}={options.name}\n",
                     1,
                 )
@@ -265,73 +264,21 @@ def build_env(example_text: str) -> str:
     return "".join(lines)
 
 
-# What scripts/ops/check_env.py refuses at the first deploy, restated here
-# because that module is not importable before the virtualenv exists; a unit
-# test holds the two to the same verdict on the generated .env.
-DOUBLE_QUOTED_VALUE = re.compile(r'"((?:[^"\\]|\\.)*)"')
-SINGLE_QUOTED_VALUE = re.compile(r"'([^']*)'")
-INLINE_COMMENT = re.compile(r"\s#")
-TRUTHY_VALUES = {"1", "true", "t", "y", "yes", "on"}
-S3_KEY_PREFIX = "S3_"
-PUBLIC_URL_KEYS = ("PUBLIC_BASE_URL",)
-CORS_ORIGINS_KEY = "CORS_ALLOWED_ORIGINS"
-CORS_LIST_SYNTAX = re.compile(r"""[\s,;\[\]"'\\]+""")
-EXAMPLE_MAIL_VALUES = {"EMAIL_USER": "user@gmail.com", "EMAIL_FROM_NAME": "string"}
-REQUIRED_IN_DEPLOY_KEYS = ("RESOURCE_PROFILE",)
-LOCAL_HOSTNAMES = {"localhost", "::1", "0.0.0.0"}  # nosec B104
-
-
-def _dotenv_entries(text: str) -> dict[str, str]:
-    entries = {}
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in stripped:
-            continue
-        key, _, raw = stripped.partition("=")
-        value = raw.strip()
-        for quoted in (DOUBLE_QUOTED_VALUE, SINGLE_QUOTED_VALUE):
-            match = quoted.match(value)
-            if match:
-                value = match.group(1)
-                break
-        else:
-            value = INLINE_COMMENT.split(raw, maxsplit=1)[0].strip()
-        entries[key.strip()] = value
-    return entries
-
-
-def _points_at_localhost(value: str) -> bool:
-    hostname = (urlparse(value.strip()).hostname or "").lower()
-    return hostname in LOCAL_HOSTNAMES or hostname.startswith("127.")
-
-
-def pending_before_deploy(env_text: str) -> tuple[str, ...]:
-    """One `KEY: reason` line per value the deploy gate would still refuse."""
-    entries = _dotenv_entries(env_text)
-    s3_enabled = entries.get("S3_ENABLED", "").strip().lower() in TRUTHY_VALUES
-    pending = []
-    for key, value in sorted(entries.items()):
-        dormant = key.startswith(S3_KEY_PREFIX) and key != "S3_ENABLED"
-        if PLACEHOLDER_MARKER in value.lower() and not (dormant and not s3_enabled):
-            pending.append(f"{key}: still a placeholder")
-        if key in REQUIRED_IN_DEPLOY_KEYS and not value.strip():
-            pending.append(f"{key}: empty, name the box's infra/resources profile")
-        if key in TOKEN_NAME_KEYS and value.strip() == TEMPLATE_PROJECT_NAME:
-            pending.append(f"{key}: still names the template")
-        if value and value == EXAMPLE_MAIL_VALUES.get(key):
-            pending.append(f"{key}: still the example value")
-        if key == CORS_ORIGINS_KEY and any(
-            _points_at_localhost(origin) for origin in CORS_LIST_SYNTAX.split(value)
-        ):
-            pending.append(f"{key}: names localhost, list the deployed frontend")
-        if key in PUBLIC_URL_KEYS and _points_at_localhost(value):
-            pending.append(f"{key}: points at localhost, set the deployed frontend")
-    return tuple(pending)
+def pending_before_deploy(example_text: str, env_text: str) -> tuple[str, ...]:
+    """The problems check_env.py would report for this .env, in its own words."""
+    example = check_env.parse_raw_text(example_text)
+    raw_env = check_env.parse_raw_text(env_text)
+    return (
+        *check_env.collect_quoting_problems(raw_env),
+        *check_env.collect_problems(
+            check_env.parse_values(example), check_env.parse_values(raw_env)
+        ),
+    )
 
 
 def env_hints(options: Options) -> tuple[str, ...]:
     """The lines an existing .env, which the run never touches, needs by hand."""
-    hints = [f"{key}={options.name}" for key in TOKEN_NAME_KEYS]
+    hints = [f"{key}={options.name}" for key in check_env.TOKEN_NAME_KEYS]
     if options.title is not None:
         hints.append(f'PROJECT_NAME="{options.title}"')
     if options.subnet != DEFAULT_SUBNET:
@@ -392,10 +339,10 @@ def _ensure_can_run(root: Path) -> None:
         compose = (root / COMPOSE_FILE).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
         raise InitError(f"{COMPOSE_FILE}: cannot be read ({error})") from None
-    if f"\nname: {TEMPLATE_PROJECT_NAME}\n" not in compose:
+    if f"\nname: {check_env.TEMPLATE_PROJECT_NAME}\n" not in compose:
         raise InitError(
             f"already initialized: {COMPOSE_FILE} no longer names the project "
-            f"{TEMPLATE_PROJECT_NAME}"
+            f"{check_env.TEMPLATE_PROJECT_NAME}"
         )
     # .env is gitignored, so --untracked-files=no never reports it and an
     # existing one never blocks the run.
@@ -484,7 +431,7 @@ def run(root: Path, options: Options) -> Report:
         env_created=not env_exists and not options.dry_run,
         env_exists=env_exists,
         # An existing .env was not written by this run; its values are unknown.
-        pending=() if env_exists else pending_before_deploy(env_text),
+        pending=() if env_exists else pending_before_deploy(example_text, env_text),
         env_hints=env_hints(options) if env_exists else (),
         dry_run=options.dry_run,
     )
@@ -502,7 +449,7 @@ def format_report(report: Report) -> str:
         created = "Would create" if report.dry_run else "Created"
         lines.append(f"{created} {ENV_FILE} with generated secrets and passwords.")
     if report.pending:
-        lines.append(f"The deploy gate refuses these in {ENV_FILE}; fix them first:")
+        lines.append(f"The first deploy refuses {ENV_FILE} until these are set:")
         lines.extend(f"  {item}" for item in report.pending)
     lines.append("Left to do by hand:")
     lines.extend(f"  - {step}" for step in MANUAL_STEPS)

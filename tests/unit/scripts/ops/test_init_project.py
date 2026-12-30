@@ -5,11 +5,16 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 
 import pytest
 
-from scripts.ops import check_env, init_project
-from scripts.ops.check_env import collect_problems, parse_env
+from scripts.ops import init_project
+from scripts.ops.check_env import (
+    PLACEHOLDER_MARKER,
+    TEMPLATE_PROJECT_NAME,
+    parse_env,
+)
 from scripts.ops.init_project import (
     COMPOSE_FILE,
     DEFAULT_SUBNET,
@@ -18,10 +23,8 @@ from scripts.ops.init_project import (
     NAME_PREFIX,
     NAME_PREFIX_COUNTS,
     PASSWORD_KEYS,
-    PLACEHOLDER_MARKER,
     SECRET_KEY_SUFFIX,
     SUBNET_ADDRESS_COUNTS,
-    TEMPLATE_PROJECT_NAME,
     InitError,
     Options,
     build_env,
@@ -165,13 +168,6 @@ def test_title_rules(title: str) -> None:
         validate_title(title)
 
 
-def test_placeholder_marker_matches_the_deploy_gate() -> None:
-    """The summary lists what is still a placeholder by the same marker
-    check_env.py refuses; the script cannot import it, since it runs before
-    the repository root is importable."""
-    assert PLACEHOLDER_MARKER == check_env.PLACEHOLDER_MARKER
-
-
 def test_rename_leaves_no_template_name(template_files: Path) -> None:
     planned = plan_edits(template_files, _options())
 
@@ -270,7 +266,7 @@ def _parsed(text: str, tmp_path: Path) -> dict[str, str]:
 
 
 def _problem_keys(problems: list[str] | tuple[str, ...]) -> set[str]:
-    return {re.split(r"[\s=:]", problem, maxsplit=1)[0] for problem in problems}
+    return {re.split(r"[\s=:,]", problem, maxsplit=1)[0] for problem in problems}
 
 
 def test_env_gets_distinct_secrets_and_passwords(tmp_path: Path) -> None:
@@ -302,32 +298,54 @@ def test_a_new_secret_key_in_the_example_is_generated(tmp_path: Path) -> None:
     assert PLACEHOLDER_MARKER not in env["JWT_STAFF_SECRET_KEY"]
 
 
-def test_pending_list_matches_the_deploy_gate(tmp_path: Path) -> None:
-    """The summary must name exactly what check_env.py will refuse at the first
-    deploy: placeholders outside dormant S3 keys, example mail values, a localhost
-    PUBLIC_BASE_URL or CORS origin, an empty RESOURCE_PROFILE and a token name left at the
-    template's."""
-    text = build_env(EXAMPLE_TEXT)
-    gate = collect_problems(_parsed(EXAMPLE_TEXT, tmp_path), _parsed(text, tmp_path))
-
-    pending = _problem_keys(pending_before_deploy(text))
-
-    assert pending == _problem_keys(gate)
-    assert {"EMAIL_PASSWORD", "SENTRY_DSN", "PUBLIC_BASE_URL", "RESOURCE_PROFILE"} <= (
-        pending
-    )
-    assert not any(key.startswith("S3_") for key in pending)
-
-
-def test_pending_list_names_s3_keys_once_s3_is_enabled(tmp_path: Path) -> None:
-    example = EXAMPLE_TEXT.replace("S3_ENABLED=false", "S3_ENABLED=true")
+def test_a_fresh_env_lists_only_what_a_person_has_to_fill(
+    template_files: Path,
+) -> None:
+    """A generated secret in the list would send the reader to replace it, and a value
+    would put it on the terminal."""
+    example = plan_edits(template_files, _options())[ENV_EXAMPLE_FILE]
     text = build_env(example)
-    gate = collect_problems(_parsed(example, tmp_path), _parsed(text, tmp_path))
 
-    pending = _problem_keys(pending_before_deploy(text))
+    pending = pending_before_deploy(example, text)
 
-    assert pending == _problem_keys(gate)
-    assert "S3_SECRET_ACCESS_KEY" in pending
+    assert _problem_keys(pending) == {
+        "CORS_ALLOWED_ORIGINS",
+        "EMAIL_FROM_NAME",
+        "EMAIL_PASSWORD",
+        "EMAIL_USER",
+        "PUBLIC_BASE_URL",
+        "RESOURCE_PROFILE",
+        "SENTRY_DSN",
+    }
+    assert PLACEHOLDER_MARKER not in " ".join(pending)
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "key"),
+    [
+        ("S3_ENABLED", "true", "S3_SECRET_ACCESS_KEY"),
+        ("PUBLIC_BASE_URL", "http://[::]:3000", "PUBLIC_BASE_URL"),
+        (
+            "CORS_ALLOWED_ORIGINS",
+            '["http://app.localhost:3000"]',
+            "CORS_ALLOWED_ORIGINS",
+        ),
+        ("EMAIL_FROM_ADDRESS", "Shop", "EMAIL_FROM_ADDRESS"),
+        ("EMAIL_FROM_NAME", "$Shop", "EMAIL_FROM_NAME"),
+    ],
+)
+def test_the_pending_list_is_the_deploy_gates_own(
+    setting: str, value: str, key: str
+) -> None:
+    """A fork may edit .env.example first; a second copy of the rules missed these."""
+    example, found = re.subn(
+        rf"^{setting}=.*$", f"{setting}={value}", EXAMPLE_TEXT, flags=re.MULTILINE
+    )
+    assert found == 1
+
+    pending = pending_before_deploy(example, build_env(example))
+
+    assert key in _problem_keys(pending)
 
 
 def test_env_keeps_every_example_key(tmp_path: Path) -> None:
@@ -552,3 +570,28 @@ def test_main_reports_a_refusal_with_exit_code_1(
 
     assert code == 1
     assert "NAME must be" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("start", ["script", "module"])
+def test_both_ways_to_start_reach_the_gate(template_repo: Path, start: str) -> None:
+    """`make init-project` runs the file by path, where `scripts` is not importable."""
+    if start == "script":
+        command = [str(REPO_ROOT / "scripts/ops/init_project.py")]
+        directory = template_repo
+    else:
+        command = ["-m", "scripts.ops.init_project"]
+        directory = REPO_ROOT
+
+    result = subprocess.run(
+        [sys.executable, "-E", *command]
+        + ["--name", "myapp", "--root", str(template_repo)],
+        cwd=directory,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "RESOURCE_PROFILE is empty" in result.stdout
+    env = parse_env(template_repo / ".env")
+    assert env["POSTGRES_PASSWORD"] not in result.stdout

@@ -439,7 +439,8 @@ def test_an_empty_resource_profile_is_reported(value: str) -> None:
     actual["RESOURCE_PROFILE"] = value
 
     assert collect_problems(EXAMPLE, actual) == [
-        "RESOURCE_PROFILE is empty: a deploy needs it set"
+        "RESOURCE_PROFILE is empty: a deploy needs the name of a profile in "
+        "infra/resources"
     ]
 
 
