@@ -32,6 +32,8 @@ MIN_MULTIPART_PART_SIZE_BYTES = 5 * 1024 * 1024
 MAX_MULTIPART_PARTS = 10_000
 MAX_LIST_PAGE_SIZE = 1000
 DOWNLOAD_CHUNK_BYTES = 1024 * 1024
+# The checksum botocore adds to each part by itself.
+MULTIPART_CHECKSUM = "CRC32"
 # A cancelled request and close() wait for the abort, inside the 30s gunicorn drains
 # in and the 35s of stop_grace_period.
 ABORT_TIMEOUT_SECONDS = 5
@@ -320,6 +322,9 @@ class S3Adapter(S3ClientProtocol):
         }
         if cache_control:
             create_kwargs["CacheControl"] = cache_control
+        if not self._endpoint_url:
+            # S3 wants the algorithm of the parts named here.
+            create_kwargs["ChecksumAlgorithm"] = MULTIPART_CHECKSUM
 
         response = await client.create_multipart_upload(**create_kwargs)
         upload_id = response["UploadId"]
@@ -339,7 +344,7 @@ class S3Adapter(S3ClientProtocol):
                 UploadId=upload_id,
                 Body=first_chunk,
             )
-            parts.append({"ETag": upload_response["ETag"], "PartNumber": part_number})
+            parts.append(self._completed_part(upload_response, part_number))
             part_number += 1
 
             while True:
@@ -359,9 +364,7 @@ class S3Adapter(S3ClientProtocol):
                     UploadId=upload_id,
                     Body=chunk,
                 )
-                parts.append(
-                    {"ETag": upload_response["ETag"], "PartNumber": part_number}
-                )
+                parts.append(self._completed_part(upload_response, part_number))
                 part_number += 1
 
             await client.complete_multipart_upload(
@@ -383,6 +386,15 @@ class S3Adapter(S3ClientProtocol):
             abort.add_done_callback(self._aborts.discard)
             await asyncio.shield(abort)
             raise
+
+    def _completed_part(
+        self, response: dict[str, Any], part_number: int
+    ) -> dict[str, Any]:
+        part = {"ETag": response["ETag"], "PartNumber": part_number}
+        checksum = f"Checksum{MULTIPART_CHECKSUM}"
+        if checksum in response:
+            part[checksum] = response[checksum]
+        return part
 
     async def _has_body(self, file: UploadFile) -> bool:
         await file.seek(0)

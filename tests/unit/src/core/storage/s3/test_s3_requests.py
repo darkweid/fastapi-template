@@ -1,22 +1,35 @@
-from collections.abc import AsyncIterator
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from io import BytesIO
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from aiobotocore.awsrequest import AioAWSResponse
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from botocore.awsrequest import AWSPreparedRequest
+from botocore.compat import HTTPHeaders
 from botocore.retries.standard import ExponentialBackoff
 import pytest
+from starlette.datastructures import UploadFile
 
-from src.core.errors.exceptions import InfrastructureException
-from src.core.storage.s3.adapter import S3Adapter
+from src.core.errors.exceptions import InfrastructureException, PayloadTooLargeException
+from src.core.storage.s3.adapter import DOWNLOAD_CHUNK_BYTES, S3Adapter
 
 CUSTOM_ENDPOINT = "https://s3.example.com"
 
 
 class _Sent(Exception):
     """Ends a call once its request is built, before anything reaches a network."""
+
+
+class _Body:
+    def __init__(self, content: bytes) -> None:
+        self._content = content
+
+    async def read(self) -> bytes:
+        return self._content
 
 
 def s3_adapter(**overrides: Any) -> S3Adapter:
@@ -30,7 +43,9 @@ def s3_adapter(**overrides: Any) -> S3Adapter:
     return S3Adapter(**(settings | overrides))
 
 
-async def request_of_an_upload(adapter: S3Adapter) -> AWSPreparedRequest:
+async def request_of(
+    adapter: S3Adapter, call: Callable[[S3Adapter], Awaitable[object]]
+) -> AWSPreparedRequest:
     sent: list[AWSPreparedRequest] = []
 
     def stop(request: AWSPreparedRequest, **_: object) -> None:
@@ -40,8 +55,12 @@ async def request_of_an_upload(adapter: S3Adapter) -> AWSPreparedRequest:
     async with adapter as s3:
         s3._client.meta.events.register("before-send.s3", stop)
         with pytest.raises(_Sent):
-            await s3.upload_bytes("a/b.txt", b"hello")
+            await call(s3)
     return sent[0]
+
+
+async def request_of_an_upload(adapter: S3Adapter) -> AWSPreparedRequest:
+    return await request_of(adapter, lambda s3: s3.upload_bytes("a/b.txt", b"hello"))
 
 
 @asynccontextmanager
@@ -111,6 +130,59 @@ async def test_only_aws_gets_the_checksum_trailer(
     assert ("x-amz-sdk-checksum-algorithm" in headers) is has_checksum
 
 
+@pytest.mark.parametrize(
+    ("endpoint_url", "asks_for_checksum"), [(None, True), (CUSTOM_ENDPOINT, False)]
+)
+async def test_only_aws_is_asked_for_the_checksum_of_a_download(
+    endpoint_url: str | None, asks_for_checksum: bool
+) -> None:
+    request = await request_of(
+        s3_adapter(endpoint_url=endpoint_url),
+        lambda s3: s3.download_bytes("a", max_size_bytes=1),
+    )
+
+    headers = {name.lower() for name in request.headers}
+    assert ("x-amz-checksum-mode" in headers) is asks_for_checksum
+
+
+@pytest.mark.parametrize("on_aws", [True, False])
+async def test_a_multipart_upload_names_one_checksum_in_every_request(
+    on_aws: bool,
+) -> None:
+    """S3 wants the algorithm of the parts named when the upload is created, and
+    then the checksum of each part when it is completed."""
+    sent: list[AWSPreparedRequest] = []
+
+    def answer(request: AWSPreparedRequest, **_: object) -> AioAWSResponse:
+        sent.append(request)
+        checksum = {"x-amz-checksum-crc32": "NhCmhg=="} if on_aws else {}
+        body = (
+            b"<R><UploadId>u</UploadId></R>"
+            if request.url.endswith("?uploads")
+            else b""
+        )
+        headers = HTTPHeaders.from_dict({"ETag": "e"} | checksum)
+        return AioAWSResponse(request.url, 200, headers, _Body(body))
+
+    async with s3_adapter(endpoint_url=None if on_aws else CUSTOM_ENDPOINT) as s3:
+        s3._client.meta.events.register("before-send.s3", answer)
+        await s3.upload_large_uploadfile(
+            "a",
+            UploadFile(BytesIO(b"hello"), size=5),
+            content_type="text/plain",
+            max_size_bytes=5,
+        )
+
+    created, part, completed = sent
+    assert created.headers.get("x-amz-checksum-algorithm") == (
+        b"CRC32" if on_aws else None
+    )
+    assert part.headers.get("x-amz-sdk-checksum-algorithm") == (
+        b"CRC32" if on_aws else None
+    )
+    assert (b"<ChecksumCRC32>NhCmhg==</ChecksumCRC32>" in completed.body) is on_aws
+
+
 async def test_the_attempts_setting_counts_the_first_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -123,6 +195,30 @@ async def test_the_attempts_setting_counts_the_first_request(
             await s3.head_object("a")
 
     assert calls == ["HEAD", "HEAD"]
+
+
+async def test_refused_downloads_give_their_connections_back() -> None:
+    """botocore opens 10 connections, and an unread body holds the one it is on."""
+
+    async def large(request: web.Request) -> web.Response:
+        return web.Response(body=b"x" * (4 * DOWNLOAD_CHUNK_BYTES))
+
+    app = web.Application()
+    app.router.add_get("/{tail:.*}", large)
+    refusals: list[PayloadTooLargeException] = []
+
+    async with (
+        asyncio.timeout(10),
+        TestServer(app) as server,
+        s3_adapter(endpoint_url=str(server.make_url("/"))) as s3,
+    ):
+        for _ in range(11):
+            with pytest.raises(PayloadTooLargeException) as caught:
+                await s3.download_bytes("a", max_size_bytes=1)
+            # The traceback keeps the body alive, or collecting it would close it.
+            refusals.append(caught.value)
+
+    assert len(refusals) == 11
 
 
 async def test_an_upload_link_signs_the_length_and_the_type() -> None:
