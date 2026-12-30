@@ -159,6 +159,15 @@ its locks and its connection indefinitely. Values are seconds; `0` turns a limit
 - `DB_TASKS_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS` (default `300`) — the same limit for
   the worker's pool, which has no statement limit: its batch jobs cap themselves.
 
+A server that stops answering cannot enforce a limit, so the application also closes
+the connection itself: 5 seconds after the statement limit in the API pool, and after
+5 seconds without an answer to the check each pooled connection gets before use, in
+both pools (`src/core/database/bounded_connection.py`). `set_local_statement_timeout`
+moves the first bound too; a plain `SET LOCAL statement_timeout` above the default does
+not. With `DB_STATEMENT_TIMEOUT_SECONDS=0`, as in the worker's pool, a connection that
+dies in the middle of a statement waits with no limit. Opening one takes at most 10
+seconds.
+
 Migrations run with neither.
 
 ## Response Caching

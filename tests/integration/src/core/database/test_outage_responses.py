@@ -18,16 +18,25 @@ import httpx2
 import pytest
 import pytest_asyncio
 from sqlalchemy import event, make_url, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 from src.core.auth.dependencies import load_principal
-from src.core.database.engine import connect_or_operational_error
+import src.core.database.bounded_connection as bounded_connection
+from src.core.database.engine import (
+    connect_or_operational_error,
+    engine as api_engine,
+    session_timeouts,
+    tasks_engine,
+)
+from src.core.database.transactions import set_local_statement_timeout
 from src.core.database.uow import ApplicationUnitOfWork
 import src.core.middleware as middleware
 from src.event_log.actor import Actor
-from src.main.config import get_settings
+from src.main.config import config, get_settings
 from src.user.events import UserSignedIn
 from src.user.repositories import UserRepository
+from tests.helpers.silent_proxy import SilentProxy
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -391,3 +400,146 @@ async def test_a_bound_value_the_driver_refuses_stays_out_of_the_report(
     assert "driver=DataError" in caplog.text
     assert value not in str(reported[0])
     assert reported[0].__cause__ is None
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def proxy(database_template: str) -> AsyncGenerator[SilentProxy]:
+    settings = get_settings().postgres
+    async with SilentProxy(
+        settings.POSTGRES_HOST, settings.POSTGRES_PORT
+    ).running() as proxy:
+        yield proxy
+
+
+@contextlib.asynccontextmanager
+async def through(proxy: SilentProxy, engine: AsyncEngine) -> AsyncGenerator[None]:
+    """The application's own engine, its next connections led through the proxy."""
+
+    def redirect(_dialect: Any, _record: Any, _cargs: Any, cparams: Any) -> None:
+        cparams.update(host="127.0.0.1", port=proxy.port)
+
+    await engine.dispose()
+    # The engine's listener opens the connection, so the redirect goes first.
+    connect = (engine.sync_engine, "do_connect", connect_or_operational_error)
+    event.remove(*connect)
+    event.listen(engine.sync_engine, "do_connect", redirect)
+    event.listen(*connect)
+    try:
+        yield
+    finally:
+        event.remove(engine.sync_engine, "do_connect", redirect)
+        await engine.dispose()
+
+
+@pytest.fixture
+def short_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The API engine gives up half a second into a statement, a check sooner."""
+    monkeypatch.setattr(
+        bounded_connection,
+        "STATEMENT_GRACE_SECONDS",
+        0.5 - config.postgres.DB_STATEMENT_TIMEOUT_SECONDS,
+    )
+    monkeypatch.setattr(bounded_connection, "CONNECTION_CHECK_SECONDS", 0.3)
+
+
+@pytest.mark.parametrize("failing", ["statement", "commit"])
+async def test_a_server_that_falls_silent_is_an_outage(
+    proxy: SilentProxy,
+    short_bounds: None,
+    reported: list[BaseException],
+    failing: str,
+) -> None:
+    """The server's own statement_timeout cannot end a wait for a lost answer."""
+
+    async def handler() -> None:
+        async with AsyncSession(api_engine) as session:
+            await session.execute(text("SELECT 1"))
+            proxy.silence()
+            if failing == "statement":
+                await session.execute(text("SELECT 2"))
+            await session.commit()
+
+    async with through(proxy, api_engine):
+        assert_outage(await answer(handler), reported)
+        assert (await answer(select_one(api_engine))).status_code == 200
+
+
+@pytest.mark.parametrize("pooled", [api_engine, tasks_engine], ids=["api", "tasks"])
+async def test_a_pooled_connection_that_went_silent_is_replaced(
+    proxy: SilentProxy,
+    short_bounds: None,
+    reported: list[BaseException],
+    pooled: AsyncEngine,
+) -> None:
+    async with through(proxy, pooled):
+        assert (await answer(select_one(pooled))).status_code == 200
+        proxy.silence()
+        assert (await answer(select_one(pooled))).status_code == 200
+
+    assert reported == []
+
+
+async def test_a_statement_cancelled_during_silence_leaves_no_dirty_connection(
+    proxy: SilentProxy, reported: list[BaseException]
+) -> None:
+    async with through(proxy, api_engine):
+        async with AsyncSession(api_engine) as session:
+            await session.execute(text("SELECT 1"))
+            proxy.silence()
+            waiting = asyncio.create_task(session.execute(text("SELECT 2")))
+            await asyncio.sleep(0.05)
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+        assert (await answer(select_one(api_engine))).status_code == 200
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def limited_engine(
+    database_template: str, monkeypatch: pytest.MonkeyPatch
+) -> AsyncGenerator[AsyncEngine]:
+    """The server cuts a statement at 0.6 s, the client gives up at 0.8 s."""
+    monkeypatch.setattr(bounded_connection, "STATEMENT_GRACE_SECONDS", 0.2)
+    engine = build_engine(
+        pool_size=1,
+        max_overflow=0,
+        connect_args=session_timeouts(statement_timeout_seconds=0.6),
+    )
+    yield engine
+    await engine.dispose()
+
+
+async def test_a_statement_the_server_cuts_keeps_the_connection(
+    limited_engine: AsyncEngine,
+) -> None:
+    async with AsyncSession(limited_engine) as session:
+        before = await backend_pid(session)
+        with pytest.raises(DBAPIError) as caught:
+            await session.execute(text("SELECT pg_sleep(5)"))
+        await session.rollback()
+        after = await backend_pid(session)
+
+    assert getattr(caught.value.orig, "sqlstate", None) == "57014"
+    assert after == before
+
+
+@pytest.mark.parametrize("end", ["commit", "rollback"])
+async def test_a_raised_statement_timeout_raises_the_client_bound_until_the_end(
+    limited_engine: AsyncEngine, end: str
+) -> None:
+    # Held across the transaction: a return to the pool rolls back as well.
+    async with (
+        limited_engine.connect() as held,
+        AsyncSession(bind=held) as session,
+    ):
+        await session.begin()
+        await set_local_statement_timeout(session, 5)
+        await session.execute(text("SELECT pg_sleep(1.2)"))
+        connection = await session.connection()
+        raw: Any = (await connection.get_raw_connection()).dbapi_connection
+        raised = raw.statement_bound
+        await getattr(session, end)()
+        ended = raw.statement_bound
+
+    assert raised == pytest.approx(5.2)
+    assert ended == pytest.approx(0.8)

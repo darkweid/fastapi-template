@@ -50,6 +50,30 @@ def test_engine_names_an_unreachable_server(built: AsyncEngine) -> None:
     assert event.contains(built.sync_engine, "do_connect", connect_or_operational_error)
 
 
+@pytest.mark.parametrize("built", [engine, tasks_engine], ids=["api", "tasks"])
+async def test_engine_gives_up_on_a_connect_before_the_proxy_does(
+    built: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect = MagicMock(side_effect=TimeoutError)
+    monkeypatch.setattr(built.sync_engine.dialect, "connect", connect)
+
+    with pytest.raises(OperationalError):
+        await built.connect()
+
+    assert connect.call_args.kwargs["timeout"] == 10
+
+
+def test_a_connection_keeps_the_options_of_the_adapter() -> None:
+    """Behind PgBouncer a fork turns the statement cache off."""
+    dialect = MagicMock()
+
+    connection: Any = connect_or_operational_error(
+        dialect, None, [], {"prepared_statement_cache_size": 0}
+    )
+
+    assert connection._prepared_statement_cache is None
+
+
 @pytest.mark.parametrize(
     "error",
     [
