@@ -29,10 +29,9 @@ runs:
         HEAD: ${{ inputs.head }}
       run: |
         set -euo pipefail
-        # A branch's first push sends an all-zero before-sha, a force-push can
-        # orphan the previous tip, and a manual dispatch carries no before-sha
-        # at all. None of them leaves a commit to diff against, and the safe
-        # answer there is the one that runs everything.
+        # A push with no successful run behind it on this history and a manual
+        # dispatch pass no base. Neither leaves a commit to diff against, and the
+        # safe answer there is the one that runs everything.
         if [ -z "$BASE" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
           echo "No usable base commit - treating the change as code."
           echo "docs_only=false" >> "$GITHUB_OUTPUT"

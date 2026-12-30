@@ -349,7 +349,9 @@ push is compared with the last commit whose CI succeeded on that branch, so code
 from a cancelled or failed run still counts;
 `_deploy.yml` deploys only when that run's image build succeeded, and
 fails, rather than skip the deploy, when GitHub's answer about the run still
-lacks the build job after a minute of retries; run CD by hand then. On
+lacks the build job after a minute of retries; run CD by hand then, on that branch
+with `image_tag=sha-<first 12 of the commit>`: a blank tag takes the branch head,
+which may be a documentation commit without an image. On
 a private fork this is the difference between roughly three billed Actions minutes
 and roughly twenty-five.
 
