@@ -152,7 +152,7 @@ for state in "root 600" "ops 666"; do
     provision_with ops2 ops2
     ops_login ops2 || fail "sshd refuses the authorized_keys the run left"
     for account in ops deploy; do
-        [ "$(sudo stat -c '%U:%G %a' "/home/$account/.ssh/authorized_keys")" = "$account:$account 600" ] ||
+        [ "$(sudo stat -c '%U %a' "/home/$account/.ssh/authorized_keys")" = "$account 600" ] ||
             fail "sshd still ignores the authorized_keys of $account"
     done
 done
@@ -185,6 +185,11 @@ echo "== a change of the list with the key the inventory names"
 printf '[app_servers:vars]\nansible_become=True\n' > "$keys/become.ini"
 .venv/bin/ansible-playbook -i tests/ci/inventory -i "$keys/become.ini" playbooks/site.yml
 ops_login ops2 || fail "the listed key was not added back"
+
+echo "== no key for deploy, on a server where deploy never had one"
+sudo rm /home/deploy/.ssh/authorized_keys
+.venv/bin/ansible-playbook -i tests/ci/inventory playbooks/site.yml -e '{"users_deploy_authorized_keys": []}'
+.venv/bin/ansible-playbook -i tests/ci/inventory playbooks/site.yml
 
 echo "== an authorized_keys2 that sshd no longer reads changes nothing"
 sudo test -e /home/ops/.ssh/authorized_keys2 || fail "the run deleted authorized_keys2"

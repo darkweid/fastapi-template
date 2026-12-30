@@ -36,9 +36,9 @@
     path: "~{{ item }}/.ssh/authorized_keys"
     state: file
     owner: "{{ item }}"
-    group: "{{ item }}"
     mode: "0600"
     follow: false
-  loop: [ops, deploy]
+  # With no key listed for deploy, authorized_key creates no file.
+  loop: "{{ ['ops'] + (['deploy'] if users_deploy_authorized_keys else []) }}"
   # A preview does not create a file that is missing.
   when: not ansible_check_mode
