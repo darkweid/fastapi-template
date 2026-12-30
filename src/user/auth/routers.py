@@ -225,7 +225,9 @@ async def logout_user(
     """
     Invalidate the current session or all user sessions and clear the auth cookies.
 
-    Works with an expired access token, so a client can always log out. Ending all
+    Works with an expired access token, so a client can always log out. An access token
+    that is not the session's newest one clears the cookies and leaves the session
+    alive, so refresh before logging out. Ending all
     sessions needs the newest access token of a live session: with any other the
     answer is 401 and the cookies stay, so the client can refresh and try again.
     """

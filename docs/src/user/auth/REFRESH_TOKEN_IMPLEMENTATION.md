@@ -67,7 +67,8 @@ every wipe deletes. A signature
 outlives its session, and an old token must not be able to order a wipe of the
 sessions its subject opened since. A request whose token is missing, forged or names
 an ended session still gets its cookies expired; it simply revokes nothing
-server-side. The exception is `terminate_all_sessions`: such a request answers 401 and
+server-side. The same goes for an access token that is no longer the session's newest
+one: the session stays alive, so a client refreshes before a plain logout. The exception is `terminate_all_sessions`: such a request answers 401 and
 keeps the cookies, because a success would tell the user that their other devices were
 signed out. The client refreshes and sends it again.
 
