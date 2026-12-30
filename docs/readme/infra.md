@@ -121,7 +121,7 @@ clients runs a blocking command (the broker reads its stream on its own pool), s
 a full pool means a burst or a Redis that answers slowly. When the wait runs out
 the call fails with `MaxConnectionsError`: the cache and the rate limiter fall back
 as in an outage and report `Redis connection pool is full` to Sentry instead of
-`Redis is degraded`, everything else answers 500. Code that needs a blocking
+`Redis is degraded`, a cache invalidation answers 503 and everything else 500. Code that needs a blocking
 command or a subscription opens a client of its own.
 
 - Keep `maxmemory-policy noeviction` (`infra/redis.conf`). One instance holds

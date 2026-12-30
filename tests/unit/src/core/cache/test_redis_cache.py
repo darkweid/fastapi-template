@@ -17,10 +17,13 @@ from src.core.cache.interface import CacheKey
 from src.core.cache.keys import tag_version_key, value_key, version_key
 from src.core.cache.redis_cache import RedisCache
 from src.core.cache.serializer import JsonSerializer
+from src.core.database.uow.sqlalchemy import SQLAlchemyUnitOfWork
+from src.core.errors.exceptions import ServiceUnavailableException
 from src.core.redis.degradation import (
     DEFAULT_RECOVERY_QUIET_MS,
     RedisDegradationReporter,
 )
+from tests.fakes.db import FakeAsyncSession
 from tests.fakes.redis import InMemoryRedis
 from tests.helpers.logs import capture_logger
 
@@ -221,12 +224,13 @@ async def test_disabled_cache_never_touches_redis(fake_redis: InMemoryRedis) -> 
 REFUSALS = [
     redis_exc.OutOfMemoryError("command not allowed when used memory > 'maxmemory'."),
     redis_exc.ReadOnlyError("You can't write against a read only replica."),
-    # The text a real Redis answers; redis-py has no class for it.
+    # The texts a real Redis answers; redis-py has no class for them.
     redis_exc.ResponseError("MISCONF Redis is configured to save RDB snapshots, but"),
+    redis_exc.ResponseError("NOREPLICAS Not enough good replicas to write."),
     redis_exc.MaxConnectionsError("No free connection in the Redis pool"),
 ]
 each_refusal = pytest.mark.parametrize(
-    "refusal", REFUSALS, ids=["OOM", "READONLY", "MISCONF", "full-pool"]
+    "refusal", REFUSALS, ids=["OOM", "READONLY", "MISCONF", "NOREPLICAS", "full-pool"]
 )
 
 
@@ -254,11 +258,13 @@ async def test_requests_survive_a_redis_that_refuses_work(
 async def test_a_deletion_a_live_redis_refused_is_raised(
     cache: RedisCache,
     fake_redis: InMemoryRedis,
+    sentry_capture: MagicMock,
     refusal: redis_exc.RedisError,
     operation: str,
 ) -> None:
     """Redis still serves reads, so the value the caller meant to retire - a
-    revoked right among them - would be served with nobody told."""
+    revoked right among them - would be served with nobody told. A 503 is not
+    captured by itself, so the failure files one event, not two."""
     calls = {
         "delete": lambda: cache.delete(KEY),
         "invalidate": lambda: cache.invalidate(KEY.namespace),
@@ -266,8 +272,37 @@ async def test_a_deletion_a_live_redis_refused_is_raised(
     }
     fake_redis.fail_next_commands(1, error=refusal)
 
-    with pytest.raises(type(refusal)):
+    with pytest.raises(ServiceUnavailableException) as raised:
         await calls[operation]()
+
+    assert not raised.value.capture_to_sentry
+    sentry_capture.assert_called_once()
+
+
+async def test_a_deletion_refused_after_the_commit_reaches_sentry(
+    cache: RedisCache, fake_redis: InMemoryRedis, sentry_capture: MagicMock
+) -> None:
+    """The hook runner swallows what a hook raises, so a log line was all that told
+    of a stale value left serving."""
+    uow = SQLAlchemyUnitOfWork(FakeAsyncSession())  # type: ignore[arg-type]
+    async with uow:
+        uow.add_after_commit_hook(lambda: cache.invalidate(KEY.namespace))
+        fake_redis.fail_next_commands(1, error=redis_exc.ReadOnlyError("read only"))
+        await uow.commit()
+
+    sentry_capture.assert_called_once()
+    assert sentry_capture.call_args.kwargs["tags"]["redis.error"] == "ReadOnlyError"
+
+
+async def test_a_deletion_with_a_broken_script_is_no_outage(
+    cache: RedisCache, fake_redis: InMemoryRedis, sentry_capture: MagicMock
+) -> None:
+    fake_redis.fail_next_commands(1, error=redis_exc.ResponseError("ERR script"))
+
+    with pytest.raises(redis_exc.ResponseError):
+        await cache.invalidate(KEY.namespace)
+
+    sentry_capture.assert_not_called()
 
 
 class HungRedis:

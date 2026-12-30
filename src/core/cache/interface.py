@@ -123,8 +123,8 @@ class Cache(Protocol):
         """
         Make every value of the namespace unreachable.
 
-        Raises when the storage still serves reads but did not take the deletion.
-        An unreachable storage is only reported.
+        Raises `ServiceUnavailableException` when the storage still serves reads but
+        did not take the deletion. An unreachable storage is only reported.
         """
         ...
 

@@ -15,6 +15,7 @@ from src.core.cache.redis_scripts import (
     CACHE_SET_SCRIPT,
 )
 from src.core.errors.describe import describe_error
+from src.core.errors.exceptions import ServiceUnavailableException
 from src.core.redis.degradation import RedisDegradationReporter
 from src.core.redis.pool import redis_deadline
 
@@ -36,20 +37,20 @@ OUTAGE_ERRORS = (
     redis_exc.OutOfMemoryError,
     redis_exc.ReadOnlyError,
 )
+# redis-py has no class for these answers.
+OUTAGE_PREFIXES = ("MISCONF ", "NOREPLICAS ")
 
 
 def _is_outage(error: redis_exc.RedisError) -> bool:
     """
     True for a Redis that is unreachable, busy or refusing writes: out of memory
-    (`OOM`), unable to persist (`MISCONF`) or demoted to a replica (`READONLY`).
+    (`OOM`), unable to persist (`MISCONF`), demoted to a replica (`READONLY`) or
+    short of replicas (`NOREPLICAS`).
 
     Any other error, a broken script above all, is a bug: swallowed, it would stay
     hidden and burn the degradation reporter's cooldown on a fake outage.
     """
-    if isinstance(error, OUTAGE_ERRORS):
-        return True
-    # redis-py has no class for this one.
-    return str(error).startswith("MISCONF ")
+    return isinstance(error, OUTAGE_ERRORS) or str(error).startswith(OUTAGE_PREFIXES)
 
 
 def _is_unreachable(error: redis_exc.RedisError) -> bool:
@@ -71,8 +72,9 @@ class RedisCache(BaseCache):
     rejected command - are raised. Only a stored value reports recovery.
 
     A deletion swallows only an unreachable Redis. While Redis answers, the value
-    it failed to delete is still being served, so the caller has to know; for the
-    same reason it takes the client's own timeouts, not the deadline.
+    it failed to delete is still being served, so the caller has to know: any other
+    outage is reported and raised as `ServiceUnavailableException`. For the same
+    reason it takes the client's own timeouts, not the deadline.
     """
 
     def __init__(
@@ -118,9 +120,15 @@ class RedisCache(BaseCache):
         try:
             await self._eval(script, counters, *args)
         except redis_exc.RedisError as error:
-            if not _is_unreachable(error):
+            if not _is_outage(error):
                 raise
             self._on_outage(operation, counters, error)
+            if not _is_unreachable(error):
+                # Reported above, for a caller that swallows it: an after-commit
+                # hook. This class is not captured again on its way to a 503.
+                raise ServiceUnavailableException(
+                    "Service is temporarily unavailable. Please try again later."
+                ) from None
 
     async def _read_raw(self, key: CacheKey) -> str | None:
         raw = await self._eval_or_unavailable(
