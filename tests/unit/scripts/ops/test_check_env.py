@@ -147,6 +147,11 @@ def test_a_backslash_compose_keeps_is_allowed(raw: str) -> None:
 @pytest.mark.parametrize(
     "value",
     [
+        "http://user@localhost",
+        "http://user:pw@127.0.0.1:3000",
+        "http://[::]:3000",
+        "http://app.localhost",
+        r'["http:\/\/localhost"]',
         '["http://localhost:3000"]',
         '["https://app.example.com", "http://127.0.0.1:3000"]',
         "https://app.example.com,http://localhost:3000",
@@ -167,7 +172,16 @@ def test_a_localhost_cors_origin_is_reported(value: str) -> None:
     assert problem.startswith("CORS_ALLOWED_ORIGINS names localhost")
 
 
-@pytest.mark.parametrize("value", ["", "[]", '["https://localhost.example.com"]'])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "[]",
+        '["https://localhost.example.com"]',
+        "http://localhost.evil.com",
+        "http://localhost@evil.com",
+    ],
+)
 def test_other_cors_origins_are_allowed(value: str) -> None:
     actual = _deployable_env() | {"CORS_ALLOWED_ORIGINS": value}
 

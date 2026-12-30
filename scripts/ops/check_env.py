@@ -37,7 +37,9 @@ PUBLIC_URL_KEYS = ("PUBLIC_BASE_URL",)
 CORS_ORIGINS_KEY = "CORS_ALLOWED_ORIGINS"
 # The host of each origin, whatever separates them: the app takes a JSON list or one
 # separated by commas or semicolons.
-CORS_ORIGIN_HOST = re.compile(r"""://(\[[^\]]*\]|[^\s,;:/\[\]"'\\]+)""")
+CORS_ORIGIN_HOST = re.compile(
+    r"""://(?:[^\s,;/\[\]"'\\@]*@)?(\[[^\]]*\]|[^\s,;:/\[\]"'\\]+)"""
+)
 
 # May not be blank on a deployed box. RESOURCE_PROFILE picks
 # infra/resources/<profile>/; deploy.sh also refuses a name with no profile behind it.
@@ -60,7 +62,7 @@ S3_VERIFY_SSL_KEY = "S3_VERIFY_SSL"
 EMAIL_TLS_KEYS = ("EMAIL_USE_TLS", "EMAIL_STARTTLS")
 # The literals below are hostnames to match, not addresses to bind to, which is
 # what the linters read them as.
-LOCAL_HOSTNAMES = {"localhost", "::1", "0.0.0.0"}  # noqa: S104 # nosec B104
+LOCAL_HOSTNAMES = {"localhost", "::1", "::", "0.0.0.0"}  # noqa: S104 # nosec B104
 
 ENV_FILE = Path(".env")
 ENV_EXAMPLE_FILE = Path(".env.example")
@@ -208,7 +210,11 @@ def points_at_localhost(value: str) -> bool:
 
 def is_local_hostname(hostname: str) -> bool:
     hostname = hostname.lower().rstrip(".")
-    return hostname in LOCAL_HOSTNAMES or hostname.startswith("127.")
+    return (
+        hostname in LOCAL_HOSTNAMES
+        or hostname.startswith("127.")
+        or hostname.endswith(".localhost")
+    )
 
 
 def parse_queue_max(value: str) -> int | None:
@@ -364,7 +370,8 @@ def collect_problems(example: dict[str, str], actual: dict[str, str]) -> list[st
 
         if key == CORS_ORIGINS_KEY and any(
             is_local_hostname(host.strip("[]"))
-            for host in CORS_ORIGIN_HOST.findall(value)
+            # JSON may write the slashes of an origin as `\/`.
+            for host in CORS_ORIGIN_HOST.findall(value.replace("\\/", "/"))
         ):
             problems.append(
                 f"{key} names localhost: list the deployed front-end's origins only"
