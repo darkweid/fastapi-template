@@ -248,13 +248,15 @@ class BaseRepository(Generic[T]):
         eager: EagerLoadSequence | None = None,
         for_update: bool = False,
         conditions: FilterCondition | None = None,
+        where: Sequence[ColumnElement[bool]] = (),
         **filters: Any,
     ) -> list[T]:
         """Retrieve a list of records using the provided session without pagination.
 
         `for_update=True` locks as in `get_single` and returns the rows by
         ascending primary key: callers that lock overlapping rows in different
-        orders deadlock.
+        orders deadlock. `where` takes clauses the server builds, a subquery for
+        one, never client input.
         """
         filters = self._scope_filters(filters)
         where_clauses = (
@@ -262,7 +264,7 @@ class BaseRepository(Generic[T]):
             if conditions is not None and conditions.has_conditions()
             else []
         )
-        query = select(self.model).filter_by(**filters).where(*where_clauses)
+        query = select(self.model).filter_by(**filters).where(*where_clauses, *where)
         if eager:
             query = query.options(*eager)
         if for_update:
@@ -282,9 +284,13 @@ class BaseRepository(Generic[T]):
         size: int,
         eager: EagerLoadSequence | None = None,
         query: ListQuery | None = None,
+        where: Sequence[ColumnElement[bool]] = (),
         **filters: Any,
     ) -> tuple[list[T], int]:
-        """Retrieve a paginated list of records using limit/offset pagination."""
+        """Retrieve a paginated list of records using limit/offset pagination.
+
+        `where` is server-chosen, as in `get_list`.
+        """
         if page < 1:
             raise ValueError("page must be greater than or equal to 1")
         if size < 1:
@@ -303,8 +309,11 @@ class BaseRepository(Generic[T]):
         # they add joins a count does not need.
         statement, count_statement = self._apply_list_filters(
             list_query,
-            select(self.model).filter_by(**filters),
-            select(func.count()).select_from(self.model).filter_by(**filters),
+            select(self.model).filter_by(**filters).where(*where),
+            select(func.count())
+            .select_from(self.model)
+            .filter_by(**filters)
+            .where(*where),
         )
         if eager:
             statement = statement.options(*eager)

@@ -61,6 +61,7 @@ Routers only inject the Service or UseCase they call; the session itself stops o
 ### Repository Access
 - All DB work goes through repositories; no direct SQL in usecases/services/routers.
 - Prefer base repository methods (e.g., `get_single`) before adding custom queries; if the same filters/settings are reused 2–3 times or more, extract them into a custom repository method.
+- `get_list` and `get_paginated_list` take `where=[...]` for a condition the keyword filters cannot express, such as `Project.id.in_(select(Member.project_id).where(...))` for "projects I am a member of". The server builds these clauses, never client input.
 - A read with `for_update=True` locks `FOR NO KEY UPDATE`, returns the values the lock returned rather than the ones the session already held, and locks a list by ascending primary key. Decide on what it returned, inside the UoW.
 - Keep repositories focused on data access; put orchestration and business logic in usecases/services.
 

@@ -348,6 +348,20 @@ async def test_base_repository_get_list_applies_for_update_scope() -> None:
 
 
 @pytest.mark.asyncio
+async def test_base_repository_get_list_applies_where_clauses() -> None:
+    repo = RepositoryModelRepository()
+    session = RepositorySession()
+    session.execute.return_value = FakeResult(items=[])
+
+    await repo.get_list(session=session, where=[RepositoryModel.name == "alpha"], id=1)
+
+    query = session.execute.await_args.args[0]
+    compiled = str(query.compile(dialect=postgresql.dialect()))
+    assert "repository_models.id = " in compiled
+    assert "repository_models.name = " in compiled
+
+
+@pytest.mark.asyncio
 async def test_base_repository_get_paginated_list_validates_input() -> None:
     repo = RepositoryModelRepository()
     session = RepositorySession()

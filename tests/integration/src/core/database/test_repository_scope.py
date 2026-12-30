@@ -104,6 +104,21 @@ async def test_count_and_a_strict_exists_see_only_matching_rows(
     assert not await projects.exists(session, tenant="missing")
 
 
+async def test_a_list_filters_by_a_subquery(session: AsyncSession) -> None:
+    where = [
+        Project.id.in_(select(Member.project_id).where(Member.name == "Bob")),
+        Project.tenant == "own",
+    ]
+
+    listed = await ProjectRepository().get_list(session, where=where)
+    page, total = await ProjectRepository().get_paginated_list(
+        session, page=1, size=1, where=where
+    )
+
+    assert len(listed) == 2
+    assert (len(page), total) == (1, 2)
+
+
 async def test_writes_accept_a_collection_loaded_by_a_join(
     session: AsyncSession,
 ) -> None:
