@@ -157,12 +157,18 @@ than the running service.
 
 Edit `users_ops_authorized_keys` and run `make server-provision ENV=production`. The
 run first logs in with only the listed keys accepted, and then writes the list. When
-that login fails - your own key is not on the list, has a typo or carries options
-that refuse it - the run stops and nothing was changed: fix the list and run it
-again. To replace your own key, have the new private key available to ssh before the
-run. That login comes through the server itself, so a key with a `from=` or
-`command=` option never passes it: whoever runs a change of the list needs a key on
-it without them.
+that login fails - your own key is not on the list, has a typo or is of a type the
+server's sshd does not accept - the run stops and no key was changed: fix the list
+and run it again. To replace your own key, have the new private key available to ssh
+before the run. A hardware key has 60 seconds to be touched.
+
+That login comes through the server itself, so a key with a `from=` or `command=`
+option never passes it, even when the option is right: run a change of the list with
+another listed key that has neither.
+
+Behind a jump host, write it as `ansible_ssh_common_args: -o ProxyJump=<host>`. With
+`-J <host>` every other run works, but ssh refuses it beside the `ProxyCommand` this
+login uses, so no change of the keys gets through.
 
 ## Changing the SSH port
 

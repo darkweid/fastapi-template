@@ -7,7 +7,7 @@
     -newermt "$(systemctl show --timestamp=us+utc --property=InactiveExitTimestamp --value {{ item }})"
   register: base_outdated_files
   changed_when: base_outdated_files.stdout | length > 0 or base_outdated_written
-  # A preview (--check) of a fresh server has not created the files yet.
+  # A preview (--check) of a server without these files has not created them.
   failed_when: not ansible_check_mode and base_outdated_files.rc != 0
   check_mode: false
   notify: "{{ base_outdated_handler }}"
