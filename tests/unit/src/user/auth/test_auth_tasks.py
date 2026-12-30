@@ -443,6 +443,12 @@ def mailer(monkeypatch: pytest.MonkeyPatch) -> MockMailer:
     return mailer
 
 
+async def _run(task: Any, redis: InMemoryRedis, **arguments: Any) -> None:
+    await task(
+        EMAIL, "John Doe", redis_client=redis, session=FakeAsyncSession(), **arguments
+    )
+
+
 @pytest.mark.parametrize(("task", "purpose"), TASKS)
 @pytest.mark.parametrize(
     "account",
@@ -461,13 +467,7 @@ async def test_a_retry_mails_no_link_to_an_account_that_may_not_use_it(
 ) -> None:
     journal.set_account(account)
 
-    await task(
-        EMAIL,
-        "John Doe",
-        retry=True,
-        redis_client=fake_redis,
-        session=FakeAsyncSession(),
-    )
+    await _run(task, fake_redis, retry=True)
 
     assert mailer.sent_template_emails == []
     assert not await fake_redis.exists(USER_AUTH_REALM.keys.one_time(purpose, EMAIL))
@@ -487,13 +487,7 @@ async def test_a_retry_to_a_verified_account_stops_only_the_verification(
 ) -> None:
     journal.set_account(build_user(is_verified=True))
 
-    await task(
-        EMAIL,
-        "John Doe",
-        retry=True,
-        redis_client=fake_redis,
-        session=FakeAsyncSession(),
-    )
+    await _run(task, fake_redis, retry=True)
 
     assert len(mailer.sent_template_emails) == sent
 
@@ -509,13 +503,11 @@ async def test_a_reset_retry_stops_once_the_password_has_changed(
     journal.event_logs.get_list.return_value = [object()] if changed else []
     requested_at = get_utc_now()
 
-    await send_reset_password_email_task(
-        EMAIL,
-        "John Doe",
+    await _run(
+        send_reset_password_email_task,
+        fake_redis,
         requested_at=requested_at.isoformat(),
         retry=True,
-        redis_client=fake_redis,
-        session=FakeAsyncSession(),
     )
 
     assert len(mailer.sent_template_emails) == (0 if changed else 1)
@@ -533,13 +525,7 @@ async def test_a_first_run_reads_no_account(
     mailer: MockMailer,
     fake_redis: InMemoryRedis,
 ) -> None:
-    await task(
-        EMAIL,
-        "John Doe",
-        retry=False,
-        redis_client=fake_redis,
-        session=FakeAsyncSession(),
-    )
+    await _run(task, fake_redis, retry=False)
 
     journal.users.get_single.assert_not_awaited()
     assert len(mailer.sent_template_emails) == 1
@@ -553,13 +539,7 @@ async def test_a_retry_that_cannot_read_the_account_fails_and_is_retried(
     )
 
     with pytest.raises(ScrubbedError) as caught:
-        await send_verification_email_task(
-            EMAIL,
-            "John Doe",
-            retry=True,
-            redis_client=fake_redis,
-            session=FakeAsyncSession(),
-        )
+        await _run(send_verification_email_task, fake_redis, retry=True)
 
     assert EMAIL not in str(caught.value)
     assert mailer.sent_template_emails == []
@@ -573,14 +553,12 @@ async def test_a_mail_refused_for_good_gives_its_slot_back_and_is_not_retried(
     await fake_redis.zadd("throttle:key", {"owner": 1})
 
     with pytest.raises(NotRetryableError):
-        await send_reset_password_email_task(
-            EMAIL,
-            "John Doe",
+        await _run(
+            send_reset_password_email_task,
+            fake_redis,
             throttle_key="throttle:key",
             throttle_owner="owner",
             retry=False,
-            redis_client=fake_redis,
-            session=FakeAsyncSession(),
         )
 
     assert await fake_redis.exists("throttle:key") == 0
@@ -595,15 +573,7 @@ async def test_a_delivered_mail_counts_even_when_its_claim_is_gone(
     that has just arrived."""
     key = USER_AUTH_REALM.keys.link_sends(purpose, EMAIL)
 
-    await task(
-        EMAIL,
-        "John Doe",
-        throttle_key=key,
-        throttle_owner="owner",
-        retry=retry,
-        redis_client=fake_redis,
-        session=FakeAsyncSession(),
-    )
+    await _run(task, fake_redis, throttle_key=key, throttle_owner="owner", retry=retry)
 
     assert len(mailer.sent_template_emails) == 1
     assert await fake_redis.zrange(key, 0, -1) == ["owner"]
@@ -627,14 +597,12 @@ async def test_a_retry_that_fails_leaves_nothing_counted(
     monkeypatch.setattr(mailer, "send_template", fail)
 
     with pytest.raises(RuntimeError, match="send failed"):
-        await task(
-            EMAIL,
-            "John Doe",
+        await _run(
+            task,
+            fake_redis,
             throttle_key="throttle:key",
             throttle_owner="owner",
             retry=True,
-            redis_client=fake_redis,
-            session=FakeAsyncSession(),
         )
 
     assert counted == [["owner"]]

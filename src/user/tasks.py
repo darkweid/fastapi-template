@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from taskiq import TaskiqDepends
 
 from loggers import get_logger
-from src.core.auth.challenges import ActiveChallengeRegistry
+from src.core.auth.send_throttle import retire_mailed_link
 from src.core.cache.interface import Cache
 from src.core.cache.runtime import get_cache
 from src.core.database.uow import ApplicationUnitOfWork
@@ -111,13 +111,9 @@ async def _delete_batch(
     deleted = await uow.users.soft_delete_unverified(
         uow.session, ids, created_before=created_before
     )
-    challenges = ActiveChallengeRegistry(USER_AUTH_REALM)
     for user in deleted:
         for purpose in (VERIFICATION_PURPOSE, RESET_PASSWORD_PURPOSE):
-            await challenges.invalidate(purpose, user.email, redis_client)
-            await redis_client.delete(
-                USER_AUTH_REALM.keys.link_sends(purpose, user.email)
-            )
+            await retire_mailed_link(USER_AUTH_REALM, purpose, user.email, redis_client)
         uow.add_after_commit_hook(
             partial(cache.invalidate, user_cache_keys.namespace(user.id))
         )

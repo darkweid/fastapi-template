@@ -17,7 +17,7 @@ from redis.asyncio import Redis
 from sqlalchemy.exc import IntegrityError
 
 from loggers import get_logger
-from src.core.auth.challenges import ActiveChallengeRegistry
+from src.core.auth.send_throttle import retire_mailed_link
 from src.core.auth.token_helpers import invalidate_all_sessions
 from src.core.cache.interface import Cache
 from src.core.cache.lifecycle import (
@@ -134,11 +134,9 @@ async def ensure_admin(
             await redis_client.delete(
                 USER_AUTH_REALM.keys.login_failures(normalized_email)
             )
-            challenges = ActiveChallengeRegistry(USER_AUTH_REALM)
             for purpose in (VERIFICATION_PURPOSE, RESET_PASSWORD_PURPOSE):
-                await challenges.invalidate(purpose, normalized_email, redis_client)
-                await redis_client.delete(
-                    USER_AUTH_REALM.keys.link_sends(purpose, normalized_email)
+                await retire_mailed_link(
+                    USER_AUTH_REALM, purpose, normalized_email, redis_client
                 )
             namespace = user_cache_keys.namespace(existing_user.id)
             await cache.invalidate(namespace)

@@ -51,15 +51,14 @@ def delivery_failure(error: Exception) -> BaseException:
     of every recipient ends the retries: a quota or a blocklist answers 5xx as
     well and may let the mail through later.
     """
-    if isinstance(error, SMTPRecipientsRefused):
-        if all(
-            refusal.code >= 500 and WRONG_RECIPIENT_STATUS.match(refusal.message)
-            for refusal in error.recipients
-        ):
-            codes = sorted({refusal.code for refusal in error.recipients})
-            return NotRetryableError(
-                f"SMTPRecipientsRefused codes={codes}"
-            ).with_traceback(error.__traceback__)
+    if isinstance(error, SMTPRecipientsRefused) and all(
+        refusal.code >= 500 and WRONG_RECIPIENT_STATUS.match(refusal.message)
+        for refusal in error.recipients
+    ):
+        codes = sorted({refusal.code for refusal in error.recipients})
+        return NotRetryableError(f"SMTPRecipientsRefused codes={codes}").with_traceback(
+            error.__traceback__
+        )
     return reportable(error, DELIVERY_ECHOING_ERRORS)
 
 

@@ -6,8 +6,8 @@ from fastapi import Depends
 from redis.asyncio import Redis
 
 from loggers import get_logger
-from src.core.auth.challenges import ActiveChallengeRegistry
 from src.core.auth.errors import InvalidCredentialsError
+from src.core.auth.send_throttle import retire_mailed_link
 from src.core.auth.token_helpers import invalidate_all_sessions
 from src.core.cache.interface import Cache
 from src.core.cache.runtime import get_cache
@@ -117,13 +117,11 @@ class UpdateUserPasswordUseCase:
             await invalidate_all_sessions(
                 str(updated_user.id), self.redis_client, keys=USER_AUTH_REALM.keys
             )
-            await ActiveChallengeRegistry(USER_AUTH_REALM).invalidate(
-                RESET_PASSWORD_PURPOSE, locked_user.email, self.redis_client
-            )
-            await self.redis_client.delete(
-                USER_AUTH_REALM.keys.link_sends(
-                    RESET_PASSWORD_PURPOSE, locked_user.email
-                )
+            await retire_mailed_link(
+                USER_AUTH_REALM,
+                RESET_PASSWORD_PURPOSE,
+                locked_user.email,
+                self.redis_client,
             )
             await self.cache.invalidate(user_cache_keys.namespace(updated_user.id))
             uow.add_after_commit_hook(

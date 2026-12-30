@@ -1,6 +1,7 @@
 """The limit on mailed links once the live link is spent or retired."""
 
 import asyncio
+from collections.abc import Awaitable
 from unittest.mock import AsyncMock
 
 import pytest
@@ -57,19 +58,22 @@ class Mailbox:
         )
 
     async def request_reset(self) -> bool:
-        """Whether the request was mailed."""
-        queued = self.dispatcher.enqueue_transactional.await_count
-        await ResetPasswordRequestUseCase(
-            self.uow(), get_reset_password_notifier(self.dispatcher, self.redis)
-        ).execute(SendResetPasswordRequestModel(email=self.user.email))
-        return self.dispatcher.enqueue_transactional.await_count > queued
+        return await self._mails(
+            ResetPasswordRequestUseCase(
+                self.uow(), get_reset_password_notifier(self.dispatcher, self.redis)
+            ).execute(SendResetPasswordRequestModel(email=self.user.email))
+        )
 
     async def request_verification(self) -> bool:
-        """Whether the request was mailed."""
+        return await self._mails(
+            SendVerificationUseCase(
+                self.uow(), get_verification_notifier(self.dispatcher, self.redis)
+            ).execute(ResendVerificationModel(email=self.user.email))
+        )
+
+    async def _mails(self, request: Awaitable[object]) -> bool:
         queued = self.dispatcher.enqueue_transactional.await_count
-        await SendVerificationUseCase(
-            self.uow(), get_verification_notifier(self.dispatcher, self.redis)
-        ).execute(ResendVerificationModel(email=self.user.email))
+        await request
         return self.dispatcher.enqueue_transactional.await_count > queued
 
     async def deliver_reset(self) -> None:
