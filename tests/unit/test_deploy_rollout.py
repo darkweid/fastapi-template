@@ -1,0 +1,345 @@
+"""
+Runs the real infra/deploy/deploy.sh against tests/helpers/fake_docker.py, which keeps
+the containers, tags and routing and reports a request nobody could have answered.
+"""
+
+from pathlib import Path
+import re
+
+import pytest
+
+from tests.helpers.deploy_box import PROJECT_ROOT, DeployBox
+
+DEPLOY_SCRIPT = (PROJECT_ROOT / "infra/deploy/deploy.sh").read_text(encoding="utf-8")
+LAST_GOOD = re.findall(r"^LOCAL_IMAGE=(.+)$", DEPLOY_SCRIPT, re.M)[0] + ":last-good"
+WORKER_STEP = "--wait worker scheduler"
+
+
+@pytest.fixture
+def box(tmp_path: Path) -> DeployBox:
+    return DeployBox(tmp_path)
+
+
+@pytest.fixture(scope="module")
+def deployed_once(tmp_path_factory: pytest.TempPathFactory) -> DeployBox:
+    box = DeployBox(tmp_path_factory.mktemp("deployed"))
+    result = box.deploy("v1")
+    assert result.returncode == 0, result.stdout
+    return box
+
+
+@pytest.fixture
+def running(box: DeployBox, deployed_once: DeployBox) -> DeployBox:
+    """A box v1 was deployed to, about to get code with a new migration."""
+    box.continue_from(deployed_once)
+    box.set(head="rev2")
+    return box
+
+
+def _all_on(version: str) -> dict[str, list[str]]:
+    return {"app": [version], "worker": [version], "scheduler": [version]}
+
+
+@pytest.mark.parametrize("build", [False, True])
+def test_a_deploy_moves_the_whole_stack_and_refuses_no_request(
+    running: DeployBox, build: bool
+) -> None:
+    result = running.deploy("v2", build=build)
+
+    assert result.returncode == 0, result.stdout
+    assert running.versions() == _all_on("v2")
+    assert running.state["revision"] == "rev2"
+    assert running.state["routing"] == ["app"]
+    assert running.state["violations"] == []
+
+
+def test_a_new_container_may_take_a_while_to_start(running: DeployBox) -> None:
+    running.health("v2", "app", *["starting"] * 5, "healthy")
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 0, result.stdout
+    assert running.versions() == _all_on("v2")
+    assert running.state["violations"] == []
+
+
+def test_an_app_that_never_turns_healthy_serves_nothing(running: DeployBox) -> None:
+    running.health("v2", "app", "starting", "unhealthy")
+    before = running.ids("app") + running.ids("worker") + running.ids("scheduler")
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 1
+    after = running.ids("app") + running.ids("worker") + running.ids("scheduler")
+    assert after == before
+    assert running.state["violations"] == []
+
+
+@pytest.mark.parametrize("build", [False, True])
+def test_a_broken_worker_takes_the_whole_stack_back(
+    running: DeployBox, build: bool
+) -> None:
+    """A build on the box moves the tag, and Docker 29 drops an image with no tag
+    left: the previous version has to hold a tag of its own."""
+    running.deploy("v2", build=build)
+    running.health("v3", "worker", "unhealthy")
+
+    result = running.deploy("v3", build=build)
+
+    assert result.returncode == 1
+    assert running.versions() == _all_on("v2")
+    assert running.state["violations"] == []
+
+
+def test_the_first_build_over_an_untagged_version_can_go_back(
+    running: DeployBox,
+) -> None:
+    """No deploy has recorded a good version here: the running one is the next best."""
+    running.deploy("v2", build=True)
+    tags = {k: v for k, v in running.state["tags"].items() if k != LAST_GOOD}
+    running.set(tags=tags)
+    running.health("v3", "worker", "unhealthy")
+
+    result = running.deploy("v3", build=True)
+
+    assert result.returncode == 1
+    assert running.versions() == _all_on("v2")
+
+
+def test_a_rerun_after_an_interrupted_deploy_goes_back_to_the_good_version(
+    running: DeployBox,
+) -> None:
+    """The interrupted deploy left its app serving. Taking that for the previous
+    version rolled the stack back to the broken one."""
+    running.health("v2", "worker", "unhealthy")
+    running.plan("kill", WORKER_STEP)
+    running.deploy("v2")
+    assert running.versions()["app"] == ["v2"]
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 1
+    assert running.versions() == _all_on("v1")
+    assert running.state["violations"] == []
+    # The interrupted deploy applied them, so this one saw no change to report.
+    assert "the migrations stay applied" in result.stdout
+
+
+def test_a_failed_app_after_an_interrupted_deploy_goes_back_too(
+    running: DeployBox,
+) -> None:
+    """Keeping the serving app would leave v2 beside the worker of v1."""
+    running.plan("kill", WORKER_STEP)
+    running.deploy("v2")
+    running.health("v3", "app", "unhealthy")
+
+    result = running.deploy("v3")
+
+    assert result.returncode == 1
+    assert running.versions() == _all_on("v1")
+    assert running.state["violations"] == []
+
+
+def test_the_app_goes_back_when_the_worker_cannot(running: DeployBox) -> None:
+    """A fault of the box fails the worker of every version. The script used to
+    exit there, with the app left on the new one."""
+    for version in ("v1", "v2"):
+        running.health(version, "worker", "unhealthy")
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 1
+    assert running.versions() == _all_on("v1")
+    assert "rolled back; the deploy failed" not in result.stdout
+
+
+def test_a_first_deploy_with_a_broken_worker_fails(box: DeployBox) -> None:
+    box.health("v1", "worker", "unhealthy")
+
+    result = box.deploy("v1")
+
+    assert result.returncode == 1
+    assert "no previous image" in result.stdout
+
+
+def test_a_failed_deploy_is_never_the_good_version(running: DeployBox) -> None:
+    running.health("v2", "worker", "unhealthy")
+    running.deploy("v2")
+
+    assert running.state["tags"][LAST_GOOD] == "v1"
+
+
+def test_a_failed_migration_rolls_nothing(running: DeployBox) -> None:
+    running.set(migration_ok=False)
+    before = [c["id"] for c in running.state["containers"]]
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 1
+    assert [c["id"] for c in running.state["containers"]] == before
+    assert running.versions() == _all_on("v1")
+
+
+def test_a_broken_nginx_configuration_changes_nothing(running: DeployBox) -> None:
+    running.set(nginx_config_ok=False)
+    before = running.state["containers"]
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 1
+    assert running.state["containers"] == before
+    assert running.state["revision"] == "rev1"
+
+
+@pytest.mark.parametrize(
+    ("step", "nth"),
+    [
+        ("nginx -s reload", 1),
+        ("nginx -s reload", 2),
+        ("nginx -s reload", 3),
+        ("app_upstream.inc.next", 2),
+        # After the reload: nginx is on the new container by then.
+        ("app_upstream.applied.next", 2),
+        ("ps -a -q app", 1),
+        # Read as no healthy container, it would leave nginx on the service name,
+        # which reaches the new one before it is healthy.
+        ("ps -a -q app", 2),
+        ("ps -a -q app", 3),
+        ("--scale app=2", 1),
+        ("stop c", 1),
+    ],
+)
+def test_a_failed_step_of_the_roll_refuses_no_request(
+    running: DeployBox, step: str, nth: int
+) -> None:
+    """roll_app runs as a condition, where errexit is off: a step whose status
+    nobody reads would go on to stop the serving container."""
+    running.plan("fail", step, nth=nth)
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 1
+    assert running.state["violations"] == []
+
+
+def test_the_app_does_not_roll_while_nginx_is_down(running: DeployBox) -> None:
+    containers = [c for c in running.state["containers"] if c["service"] != "nginx"]
+    running.set(containers=containers, starts={"nginx": "exited"})
+    app = running.ids("app")
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 1
+    assert "nginx is not running" in result.stdout
+    assert running.ids("app") == app
+
+
+def test_a_retired_version_does_not_come_back_after_an_interruption(
+    running: DeployBox,
+) -> None:
+    """Killed after the cutover, the deploy leaves both containers healthy and nginx
+    on the new one. The next deploy keeps that one serving, not the old."""
+    [old] = running.ids("app")
+    running.plan("kill", "/proc/")
+    running.deploy("v2")
+    assert len(running.ids("app")) == 2
+
+    result = running.deploy("v3")
+
+    assert result.returncode == 0, result.stdout
+    calls = running.state["calls"]
+    assert running.position(f"stop {old}") < running.position("--scale app=2")
+    assert not [call for call in calls if "--scale app=3" in call]
+    assert running.versions() == _all_on("v3")
+    assert running.state["violations"] == []
+
+
+@pytest.mark.parametrize(
+    ("profile", "refusal"),
+    [
+        ("", "RESOURCE_PROFILE is empty"),
+        ("../stage", "is not a profile name"),
+        ("Stage", "is not a profile name"),
+        ("missing", "infra/resources/missing/compose.yml does not exist"),
+        ("partial", "partial/postgres/sizing.conf does not exist"),
+    ],
+)
+def test_a_deploy_refuses_a_profile_that_sizes_nothing(
+    running: DeployBox, profile: str, refusal: str
+) -> None:
+    """A path in the name would load an overlay from anywhere on the box."""
+    (running.root / "infra/resources/partial").mkdir()
+    (running.root / "infra/resources/partial/compose.yml").touch()
+    running.set_env("RESOURCE_PROFILE", profile)
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 1
+    assert refusal in result.stdout
+    assert running.state["calls"] == []
+
+
+def test_every_compose_call_sizes_the_box_by_its_profile(running: DeployBox) -> None:
+    running.set_env("RESOURCE_PROFILE", '"stage"  # 4 CPU / 8 GB')
+    running.deploy("v2")
+
+    overlay = "-f infra/docker-compose.yml -f infra/resources/stage/compose.yml "
+    calls = [c for c in running.state["calls"] if c.startswith("compose")]
+    assert calls
+    assert [c for c in calls if overlay not in c] == []
+    assert running.position("build --pull postgres") < running.position(
+        "up -d --wait postgres redis"
+    )
+
+
+def test_a_failed_deploy_says_what_runs_and_where_the_database_is(
+    running: DeployBox,
+) -> None:
+    """The old code now runs on the new schema: never without a word."""
+    running.health("v2", "worker", "unhealthy")
+
+    output = running.deploy("v2").stdout
+
+    state = output[output.index("[deploy] state:") :]
+    for service in ("app", "worker", "scheduler"):
+        assert re.search(rf"{service}-1: {LAST_GOOD} \(v1\), running healthy", state)
+    assert "database: revision rev2, was rev1 before this deploy" in state
+    assert "migrations are not rolled back" in state
+
+
+def test_a_stack_left_on_two_versions_is_named(running: DeployBox) -> None:
+    running.health("v2", "worker", "unhealthy")
+    # The roll of the rollback fails as well.
+    running.plan("fail", "--scale app=2", nth=2)
+
+    result = running.deploy("v2")
+
+    assert result.returncode == 1
+    assert "do not run the same image" in result.stdout
+
+
+def test_backups_are_checked_before_the_migrations(box: DeployBox) -> None:
+    """The archive wrapper ships WAL only once the marker exists, and check needs
+    it shipped; pgBackRest logs nowhere without its directory."""
+    box.set_env("BACKUP_ENABLED", "on")
+    backup_env = (box.root / ".env.backup.example").read_text()
+    # One value every required key accepts, the passphrase included.
+    backup_env = re.sub(
+        r"^(PGBACKREST_\w+)=.*$", rf"\1={'a1' * 32}", backup_env, flags=re.M
+    )
+    (box.root / ".env.backup").write_text(backup_env)
+
+    result = box.deploy("v1")
+
+    assert result.returncode == 0, result.stdout
+    assert box.state["backup"] == [
+        "directories",
+        "stanza",
+        "marker",
+        "check",
+        "sidecar",
+        "migrations",
+    ]
+    box.set_env("BACKUP_ENABLED", "false")
+    assert box.deploy("v2").returncode == 0
+    assert box.ids("backup") == []

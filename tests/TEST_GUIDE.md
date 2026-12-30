@@ -120,7 +120,8 @@ Also available:
 - `tests/fakes/` - in-memory/fake implementations
 - `tests/factories/` - test data factories
 - `tests/helpers/` - helpers for overrides, request building, limiter utilities, log capture (`capture_logger`, since project loggers do not propagate to `caplog`), forced interleavings
-  (`races.py`) and statement counting (`sql.py`)
+  (`races.py`), statement counting (`sql.py`) and a server for `infra/deploy/deploy.sh`
+  (`deploy_box.py`: the real script, `fake_docker.py` in place of Docker)
 
 Current application test layout:
 - `tests/unit/src/core/...`
