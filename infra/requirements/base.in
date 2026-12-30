@@ -14,11 +14,11 @@ mako>=1.4.1
 pydantic
 pydantic-settings
 pyjwt
-python-multipart>=0.0.32
+python-multipart>=0.0.37
 redis
-sentry-sdk>=3,<4  # a new major changes init options and what it collects
+sentry-sdk>=3.1.0,<4  # a new major changes init options and what it collects
 sqlalchemy[asyncio]
-starlette>=1.10.0  # security: CVE-2026-48817/48818, PYSEC-2026-161/248/249
+starlette>=1.11.2  # security: CVE-2026-48817/48818, PYSEC-2026-161/248/249
 taskiq
 taskiq-redis
 uuid6

@@ -49,7 +49,7 @@ asyncpg==0.32.0
     # via -r base.in
 attrs==26.1.0
     # via aiohttp
-black==26.10.1
+black==26.12.0
     # via -r dev.in
 boto3==1.40.61
     # via aiobotocore
@@ -82,7 +82,7 @@ email-validator==2.4.0
     # via -r base.in
 execnet==2.1.2
     # via pytest-xdist
-fastapi==0.165.0
+fastapi==0.168.4
     # via -r base.in
 filelock==4.3.0
     # via
@@ -104,9 +104,9 @@ h11==0.16.0
     # via
     #   httpcore2
     #   uvicorn
-httpcore2==2.16.2
+httpcore2==2.18.2
     # via httpx2
-httpx2==2.16.2
+httpx2==2.18.2
     # via -r dev.in
 identify==2.6.20
     # via pre-commit
@@ -125,7 +125,7 @@ jmespath==1.1.0
     #   aiobotocore
     #   boto3
     #   botocore
-librt==0.16.0
+librt==0.17.0
     # via mypy
 mako==1.4.3
     # via
@@ -140,11 +140,12 @@ multidict==6.9.1
     #   aiobotocore
     #   aiohttp
     #   yarl
-mypy==2.4.1
+mypy==2.5.0
     # via -r dev.in
 mypy-extensions==1.2.0
     # via
     #   black
+    #   librt
     #   mypy
 nodeenv==1.12.0
     # via pre-commit
@@ -171,6 +172,7 @@ pluggy==1.7.0
     # via
     #   pytest
     #   pytest-cov
+    #   pytest-xdist
 pre-commit==4.7.0
     # via -r dev.in
 propcache==0.5.4
@@ -189,7 +191,7 @@ pydantic==2.14.4
     #   taskiq
 pydantic-core==2.50.5
     # via pydantic
-pydantic-settings==2.16.3
+pydantic-settings==2.16.4
     # via -r base.in
 pygments==2.21.0
     # via pytest
@@ -212,7 +214,7 @@ pytest-cov==7.1.0
     # via -r dev.in
 pytest-randomly==5.1.0
     # via -r dev.in
-pytest-xdist==3.8.0
+pytest-xdist==3.9.0
     # via -r dev.in
 python-dateutil==2.9.0.post0
     # via
@@ -222,28 +224,28 @@ python-discovery==1.9.6
     # via virtualenv
 python-dotenv==1.2.4
     # via pydantic-settings
-python-multipart==0.0.34
+python-multipart==0.0.37
     # via -r base.in
 pytokens==0.4.1
     # via black
 pyyaml==6.0.3
     # via pre-commit
-redis==8.2.0
+redis==8.2.1
     # via
     #   -r base.in
     #   taskiq-redis
 s3transfer==0.14.0
     # via boto3
-sentry-sdk==3.0.2
+sentry-sdk==3.1.0
     # via -r base.in
 six==1.17.0
     # via python-dateutil
-sqlalchemy[asyncio]==2.1.9
+sqlalchemy[asyncio]==2.1.10
     # via
     #   -r base.in
     #   alembic
     #   alembic-postgresql-enum
-starlette==1.10.0
+starlette==1.11.2
     # via
     #   -r base.in
     #   fastapi
@@ -260,7 +262,7 @@ truststore==0.10.5
     # via
     #   httpcore2
     #   httpx2
-types-pyyaml==6.0.12.20261122
+types-pyyaml==6.0.12.20261223
     # via -r dev.in
 types-requests==2.33.0.20261030
     # via -r dev.in
@@ -290,7 +292,7 @@ urllib3==2.8.0
     #   types-requests
 uuid6==2025.0.1
     # via -r base.in
-uvicorn==0.54.0
+uvicorn==0.58.0
     # via
     #   -r base.in
     #   uvicorn-worker
