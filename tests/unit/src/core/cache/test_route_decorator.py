@@ -3,7 +3,7 @@ from typing import Annotated
 
 from fastapi import FastAPI, Request, Response
 import httpx2
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, ValidationError, field_serializer
 import pytest
 
 from src.core.cache.decorators import cached_route
@@ -315,6 +315,81 @@ async def test_response_model_with_aliased_field_does_not_500() -> None:
     assert second.headers["X-Cache-Status"] == "HIT"
     assert first.json() == second.json() == {"fullName": "user-1"}
     assert len(counter) == 1
+
+
+async def test_a_body_stored_by_an_older_release_is_replaced(
+    runtime_cache: InMemoryCache,
+) -> None:
+    """A response model that gained a required field answered 500 to every request
+    until the old entry's ttl ran out."""
+    counter: list[int] = []
+    key = CacheKey(namespace="user:1", suffix="summary")
+    await runtime_cache.set_raw(key, '{"nickname": "ada"}')
+
+    async with await _client(build_app(counter)) as client:
+        responses = [await client.get("/users/1") for _ in range(3)]
+
+    assert [response.status_code for response in responses] == [200] * 3
+    assert [response.headers["X-Cache-Status"] for response in responses] == [
+        "MISS",
+        "HIT",
+        "HIT",
+    ]
+    assert counter == [1]
+
+
+async def test_the_etag_follows_the_body_and_not_the_stored_payload() -> None:
+    """Both releases store the same payload. A shared ETag would answer 304 to a
+    client whose copy still has the old field name."""
+
+    def build(model: type[Base]) -> FastAPI:
+        async def read_user(user_id: str, request: Request, response: Response):  # type: ignore[no-untyped-def]
+            return model(full_name="ada")
+
+        read_user.__annotations__["return"] = model
+        app = FastAPI()
+        app.get("/users/{user_id}", response_model=model)(
+            cached_route(key_builder=route_key, ttl=60, scope=CacheScope.PUBLIC)(
+                read_user
+            )
+        )
+        return app
+
+    class Renamed(Base):
+        full_name: str = Field(serialization_alias="name")
+
+    async with await _client(build(AliasedSummary)) as client:
+        old = await client.get("/users/1")
+    async with await _client(build(Renamed)) as client:
+        new = await client.get(
+            "/users/1", headers={"If-None-Match": old.headers["ETag"]}
+        )
+
+    assert new.headers["X-Cache-Status"] == "HIT"
+    assert new.status_code == 200
+    assert new.json() == {"name": "ada"}
+
+
+async def test_a_type_that_rejects_its_own_dump_fails_on_the_first_miss() -> None:
+    """Read as a miss each time, it would switch the cache off with no sign of it."""
+
+    class Lossy(Base):
+        at: int
+
+        @field_serializer("at")
+        def _spell(self, value: int) -> str:
+            return f"{value} o'clock"
+
+    app = FastAPI()
+
+    @app.get("/users/{user_id}", response_model=Lossy)
+    @cached_route(key_builder=route_key, ttl=60, scope=CacheScope.PUBLIC)
+    async def read_user(user_id: str, request: Request, response: Response) -> Lossy:
+        return Lossy(at=5)
+
+    async with await _client(app) as client:
+        with pytest.raises(ValidationError):
+            await client.get("/users/1")
 
 
 def test_private_scope_without_identity_fails_at_import() -> None:

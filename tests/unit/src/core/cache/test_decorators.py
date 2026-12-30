@@ -1,4 +1,4 @@
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, SecretStr
 import pytest
 
 from src.core.cache.decorators import cached
@@ -93,9 +93,15 @@ async def test_function_without_return_annotation_is_rejected() -> None:
             return None
 
 
-async def test_aliased_field_round_trips_through_the_cache(
-    runtime_cache: InMemoryCache,
-) -> None:
+async def test_a_function_returning_a_secret_is_rejected() -> None:
+    with pytest.raises(TypeError, match="SecretStr"):
+
+        @cached(key_builder=summary_key, ttl=60)
+        async def load(user_id: int) -> SecretStr:
+            return SecretStr("hunter2")
+
+
+async def test_aliased_field_round_trips_through_the_cache() -> None:
     @cached(key_builder=summary_key, ttl=60)
     async def load(user_id: int) -> AliasedSummary:
         return AliasedSummary(full_name="Ada Lovelace")
@@ -104,9 +110,3 @@ async def test_aliased_field_round_trips_through_the_cache(
     second = await load(1)
 
     assert first == second == AliasedSummary(full_name="Ada Lovelace")
-    # Proves the stored payload uses the alias, not the field name - which is
-    # what a response_model with the same alias would re-validate against.
-    raw = await runtime_cache.get_raw(CacheKey(namespace="user:1", suffix="summary"))
-    assert raw is not None
-    assert '"fullName"' in raw
-    assert "full_name" not in raw

@@ -359,6 +359,13 @@ pickle path anywhere in this layer. A compromised or untrusted Redis instance ca
 hand back malformed JSON, which fails to decode, but it cannot make the process
 execute arbitrary code the way a pickle payload could.
 
+The declared type is the return annotation of an `@cached` function or a
+`@cached_route` endpoint, where it must equal the route's `response_model`. A payload
+it does not accept, such as one stored by the previous release, is a miss, and the
+value computed next replaces it. A type whose dump is not its value - one with a
+`SecretStr`, a `SecretBytes` or a field declared with `exclude` - is refused when the
+decorator runs, at import.
+
 Invalidation deletes a version counter over Lua, not a key scan or a tag registry —
 there is no `KEYS`/`SCAN` call and no set of members to enumerate. An entry answers
 to its namespace (`cache.invalidate(namespace)`) and to every tag its key declares

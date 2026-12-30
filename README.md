@@ -173,7 +173,7 @@ A client should expect and can rely on:
 - `Vary: Authorization` — the response is tied to the credential that produced it,
   so a shared cache must not replay it to a caller presenting different
   credentials, or none.
-- `ETag` — a weak validator computed from the cached payload. Send it back as
+- `ETag` — a weak validator computed from the response body. Send it back as
   `If-None-Match` on the next request; a match returns `304 Not Modified` with no
   body.
 - `X-Cache-Status: HIT` or `MISS` — whether the response came from the cache or was

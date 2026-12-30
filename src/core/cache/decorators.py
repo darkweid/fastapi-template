@@ -8,7 +8,7 @@ from fastapi import Request, Response, status
 
 from src.core.cache.interface import CacheKey, CacheScope
 from src.core.cache.runtime import get_cache_instance
-from src.core.cache.serializer import JsonSerializer
+from src.core.cache.serializer import JsonSerializer, type_adapter
 
 R = TypeVar("R")
 
@@ -32,6 +32,8 @@ def _return_model(func: Callable[..., Any]) -> Any:
             f"{func.__qualname__} needs a return annotation: the cache decodes "
             "cached payloads into that type."
         )
+    # A type the cache cannot store fails the import, not the first request.
+    type_adapter(model)
     return model
 
 
@@ -87,8 +89,8 @@ def _find_parameter(func: Callable[..., Any], annotation: type[Any]) -> str:
     )
 
 
-def _build_etag(payload: str) -> str:
-    return f'W/"{hashlib.sha256(payload.encode()).hexdigest()}"'
+def _build_etag(body: bytes) -> str:
+    return f'W/"{hashlib.sha256(body).hexdigest()}"'
 
 
 def _matches_if_none_match(header: str | None, etag: str) -> bool:
@@ -119,6 +121,10 @@ def cached_route(
     for a given request, the cache is bypassed entirely for that call rather than
     risk collapsing distinct, unidentifiable callers onto one shared entry.
 
+    A hit is decoded into the endpoint's return annotation, which must be the route's
+    `response_model`. A payload an older release stored under another shape is a miss
+    and is replaced.
+
     Limitations:
     - Incompatible with `response_model_exclude_unset` /
       `response_model_exclude_defaults` on the decorated route - the decorator has
@@ -135,6 +141,7 @@ def cached_route(
     def wrapper(func: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
         request_param = _find_parameter(func, Request)
         response_param = _find_parameter(func, Response)
+        model = _return_model(func)
 
         @wraps(func)
         async def inner(*args: Any, **kwargs: Any) -> Any:
@@ -159,22 +166,24 @@ def cached_route(
                     key.namespace, f"{key.suffix}:{identity_id}", tags=key.tags
                 )
 
-            raw = await cache.get_raw(key)
-            cache_status = "HIT"
-            if raw is None:
-                cache_status = "MISS"
-                # Taken before the endpoint reads, so an invalidation while it runs
-                # keeps the body it computed out of the cache.
-                reservation = await cache.reserve(key)
-                result = await func(*args, **kwargs)
-                raw = _serializer.dumps(result)
-                await cache.set_reserved(key, raw, reservation, ttl=ttl)
+            # The reservation is taken before the endpoint reads, so an invalidation
+            # while it runs keeps the body it computed out of the cache.
+            found = await cache.read_or_reserve(key, model=model)
+            value = found.value
+            if not found.is_hit:
+                raw = _serializer.dumps(await func(*args, **kwargs), model)
+                # Decoded like a hit, so both produce an identical body, and a type
+                # that cannot read its own dump fails here instead of never hitting.
+                value = _serializer.loads(raw, model)
+                await cache.set_reserved(key, raw, found.reservation, ttl=ttl)
 
-            etag = _build_etag(raw)
+            # Hashed as sent, not as stored: a release that renames an alias changes
+            # the body and leaves the payload alone.
+            etag = _build_etag(type_adapter(model).dump_json(value, by_alias=True))
             headers = {
                 CACHE_CONTROL_HEADER: f"{scope.value}, max-age={ttl}",
                 ETAG_HEADER: etag,
-                CACHE_STATUS_HEADER: cache_status,
+                CACHE_STATUS_HEADER: "HIT" if found.is_hit else "MISS",
             }
             if scope is CacheScope.PUBLIC:
                 # A PUBLIC response of an authorization-gated route is still keyed
@@ -189,9 +198,7 @@ def cached_route(
                     status_code=status.HTTP_304_NOT_MODIFIED, headers=headers
                 )
 
-            # The parsed payload is returned, not a model instance - FastAPI runs it
-            # through response_model, so a hit and a miss produce an identical body.
-            return _serializer.loads(raw)
+            return value
 
         # Marks the wrapper so a test can detect @cached_route applied outside
         # @router.get, where functools.wraps would otherwise hide the mistake.

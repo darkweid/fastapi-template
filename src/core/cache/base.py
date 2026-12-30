@@ -176,7 +176,7 @@ class BaseCache(ABC):
         reservation = await self.reserve(key) if found.is_hit else found.reservation
         value = await factory()
         await self.set_reserved(
-            key, self._serializer.dumps(value), reservation, ttl=ttl
+            key, self._serializer.dumps(value, model), reservation, ttl=ttl
         )
         return value
 
