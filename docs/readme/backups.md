@@ -153,8 +153,8 @@ the backup running at that moment, and the heartbeat goes red.
 
 | Heartbeat | Red means | Do |
 | --- | --- | --- |
-| archive | `pgbackrest check` failed: WAL is not reaching the bucket; or a segment was dropped from the queue, or skipped while backups were off, and a gap is open; or the repository holds no backup of this cluster, or its newest backup is from an old box | `make logs s=backup` and `make logs s=postgres`; test the bucket and keys with `make backup-info`; fix the cause, then `make backup-now type=diff` if the gap is still open, `type=full` if there is no backup. On `holds damaged pages` go to *Damaged pages*, on `an old box` to *Full loss* |
-| backup | the last scheduled backup failed, did not start, or holds damaged pages | `make logs s=backup`; on `damaged pages` go to *Damaged pages*, on `an old box` to *Full loss*; otherwise fix the cause, run `make backup-now type=full` |
+| archive | `pgbackrest check` failed: WAL is not reaching the bucket; or a segment was dropped from the queue, or skipped while backups were off, and a gap is open; or the repository holds no backup of this cluster, or a restore to latest cannot start from its newest backup, or follows another server | `make logs s=backup` and `make logs s=postgres`; test the bucket and keys with `make backup-info`; fix the cause, then `make backup-now type=diff` if the gap is still open, `type=full` if there is no backup. On `holds damaged pages` go to *Damaged pages*, on `a restore to latest` or `another server` to *A backup past a fork* |
+| backup | the last scheduled backup failed, did not start, or holds damaged pages | `make logs s=backup`; on `damaged pages` go to *Damaged pages*, on `a restore to latest` to *A backup past a fork*; otherwise fix the cause, run `make backup-now type=full` |
 | expire | no expire finished for days. Backups are safe; the repository only grows | `make logs s=backup`; run one between 06:00 and 20:00 UTC, not alongside a drill: `docker compose --env-file .env -f infra/docker-compose.yml --profile backup exec backup run-expire` |
 
 The archive heartbeat also goes red when the async queue hit `archive-push-queue-max`
@@ -301,7 +301,7 @@ The drill also fails on what would stop a real restore:
   closes it for the future, and the moments inside the hole are lost.
 - **A target past a fork**: see *Restore on the same box*.
 - **A backup with damaged pages**: see *Damaged pages*.
-- **A backup of an old box**: see *Full loss: a replacement box*.
+- **A backup past a fork**: see the section of that name.
 
 With no live server running (a replacement box) the two live checks are skipped, and the drill
 says so.
@@ -342,8 +342,8 @@ Stop the deploys first (*In an emergency*). `make backup-restore` refuses withou
 it replaces the live database. It first checks the repository, and while anything can still
 refuse it stops nothing: the repository must answer and hold a backup, the target must be a real
 moment between the oldest backup and now, and not lie past a fork, and the backup it starts from
-must hold no damaged page (*Damaged pages*), be of this major version, named or not, and not come
-from an old box (*Full loss*). Then it stops
+must hold no damaged page (*Damaged pages*), be of this major version, named or not, and not lie
+past a fork itself (*A backup past a fork*). Then it stops
 app, worker, scheduler, the sidecar and postgres, restores over the data directory
 (`--delta`, only the changed files), starts postgres, and waits until PostgreSQL leaves
 recovery (bounded by `RESTORE_RECOVERY_TIMEOUT_SECONDS`, default 21600, six hours). Without
@@ -384,6 +384,34 @@ The app, worker, scheduler and sidecar stay stopped. Then:
 Run the drill with the same `target` first when time allows: it proves the moment is
 recoverable without touching the live database.
 
+## A backup past a fork
+
+A restore opens a new timeline, and a later restore follows the newest one. The timeline's
+`.history` file in the repository says where each earlier timeline was left. A backup that ended
+past that point holds data the followed branch never had, and pgBackRest fails on it with
+`[058]` once the services are stopped. Two things leave such a backup as the newest one: this
+database was restored to an earlier moment and has no full backup since, or an old box still
+writes into the repository (*Full loss*).
+
+The drill and the restore refuse it before anything stops, and the archive check is red from the
+next hour until a backup of the followed branch exists. The refusal names two ways on:
+
+- `backup=<label>`: the newest clean backup of the followed branch, with all the WAL after it.
+- `backup=<label> timeline=N`: the data of the timeline that was left.
+
+pgBackRest does not choose the older backup itself, so the label has to be named. To turn the
+check green, stop the old box if there is one, then `make backup-now type=full`.
+
+`another server was restored from this repository` in the archive check means that this server is
+the old box. If the other one replaced it, stop this one. To go on with this one instead, stop the
+other and run the `make backup-restore` command the check prints: a full backup alone does not help,
+because a restore would still follow the other server.
+
+If the refusal says that it cannot read the history or cannot tell, `timeline=current` restores
+without it: the recovery stays on the timeline of the backup it starts from. The backup is the
+newest one unless `backup=<label>` names another. What later timelines hold is left out, so look
+at `make backup-info` first.
+
 ## Restore after a bad migration
 
 A deploy runs `alembic upgrade head`, so restoring and deploying the same code applies the same
@@ -417,11 +445,10 @@ Stop the deploys first (*In an emergency*): one that lands on the new box would 
 database.
 
 Then make sure the old box cannot come back. Two boxes with one `.env.backup` write into one
-repository, and a restore to latest that starts from a backup of the old box fails with
-`target timeline N forked from backup timeline M`. A restore opens a new timeline, so a backup on a
-lower timeline than one before it is from the old box: the archive check turns red within an hour,
-and the drill and the restore refuse it. That works only once the new box has a full backup of its
-own (step 6); before it, nothing tells the two apart.
+repository, and a backup the old box takes after the restore is useless to the new one (*A backup
+past a fork*). The new server ships the `.history` file of its timeline at its first start, before it
+has a backup of its own, and from then on the archive check of the old box is red, that of the new
+box turns red once the old one has backed up, and the drill and the restore refuse such a backup.
 
 - The provider's console opens: power the old server off and delete it. Keep a snapshot if you
   want to look at its disk.
@@ -430,8 +457,7 @@ own (step 6); before it, nothing tells the two apart.
 - Neither works: create a new bucket key, delete the old one, and use the new one on the new box.
 
 If it did come back, stop it and take `make backup-now type=full` on the new box. Until that is
-done, restore with `backup=<label>` of the new box's newest clean backup; the refusal names it. To
-take what the old box wrote instead, name its backup and its timeline: `backup=<label> timeline=N`.
+done, restore with the `backup=<label>` the refusal names.
 
 1. Provision the server (`make server-bootstrap`, `make server-provision`; see
    `infra/ansible/README.md`) and clone the repository.

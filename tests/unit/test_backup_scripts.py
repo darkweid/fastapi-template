@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -12,8 +13,9 @@ import yaml
 
 from scripts.ops.backup_info import (
     fork_problem,
-    history_times,
+    newest_wal,
     parse_target,
+    read_histories,
     restore_problem,
     restore_size,
 )
@@ -31,7 +33,12 @@ STUB = """#!/bin/sh
 echo "$@" >> "$STUB_LOG"
 [ -z "$STUB_SIDE_EFFECT" ] || eval "$STUB_SIDE_EFFECT"
 case " $* " in *" $STUB_FAIL_ON "*) exit "${STUB_FAIL_CODE:-1}" ;; esac
-case " $* " in *" info "*) printf '%s\\n' "$STUB_INFO" ;; esac
+case " $* " in
+  *" info "*) printf '%s\\n' "$STUB_INFO" ;;
+  *" repo-ls "*) printf '%s\\n' "$STUB_LISTING" ;;
+  *" repo-get "*) printf '%s\\n' "$STUB_HISTORY" ;;
+  *pg_walfile_name*) echo "$STUB_SEGMENT" ;;
+esac
 exit 0
 """
 
@@ -46,8 +53,8 @@ def _repository(
     versions: tuple[str, ...] = ("18", MAJOR),
     timelines: tuple[int, ...] = (),
 ) -> str:
-    """`info` over one backup per flag, a day apart, all of the same database. The
-    versions are those of the last databases of the stanza."""
+    """`info` over one backup per flag, a day apart, all of the same database, backup N
+    ending at N/128. The versions are those of the last databases of the stanza."""
     return json.dumps(
         [
             {
@@ -56,12 +63,20 @@ def _repository(
                     {"id": number, "version": versions[number - current - 1]}
                     for number in range(1, current + 1)
                 ],
+                "archive": [
+                    {
+                        "database": {"id": number},
+                        "id": f"{versions[number - current - 1]}-{number}",
+                    }
+                    for number in range(1, current + 1)
+                ],
                 "backup": [
                     {
                         "label": f"backup-{number}",
                         "database": {"id": database},
                         "error": error,
                         "archive": {"stop": f"{timeline:08X}000000000000000{number}"},
+                        "lsn": {"stop": f"{number:X}/128"},
                         "info": {"size": 1024**3},
                         "timestamp": {"stop": 1700000000 + number * 86400},
                     }
@@ -78,9 +93,22 @@ def _repository(
 CLEAN = _repository(False)
 # Timeline 9 against 10: compared as decimal text, 9 is the higher.
 OLD_BOX_NEWEST = _repository(False, False, False, timelines=(9, 10, 9))
-READ_INFO = (
-    "--stanza=main --output=json --log-level-console=off --log-level-stderr=warn info"
-)
+
+
+def _left(timeline: int, position: str) -> str:
+    """A line of a .history file: the timeline ended at this position."""
+    return f"{timeline}\t{position}\tno recovery target specified\n"
+
+
+def _listing(*timelines: int) -> str:
+    """Each branch opened in 2100, so a moment past its stop lies on the parent alone."""
+    return json.dumps(
+        {f"{number:08X}.history": {"time": 4102444800} for number in timelines}
+    )
+
+
+# What the repository holds beside OLD_BOX_NEWEST: timeline 9 was left after backup-1.
+OLD_BOX_FORK = {"STUB_LISTING": _listing(10), "STUB_HISTORY": _left(9, "1/500")}
 
 
 class Sandbox:
@@ -93,7 +121,7 @@ class Sandbox:
         self.logs.mkdir()
         stubs = root / "stubs"
         stubs.mkdir()
-        for name in ("pgbackrest", "curl"):
+        for name in ("pgbackrest", "curl", "psql"):
             stub = stubs / name
             stub.write_text(STUB.replace("$STUB_LOG", f"${name.upper()}_CALLS"))
             stub.chmod(0o755)
@@ -107,6 +135,11 @@ class Sandbox:
             "STUB_FAIL_ON": "never-matches",
             "STUB_SIDE_EFFECT": "",
             "STUB_INFO": CLEAN,
+            "STUB_LISTING": "{}",
+            "STUB_HISTORY": "",
+            "STUB_SEGMENT": "000000010000000000000001",
+            "PSQL_CALLS": str(root / "psql.calls"),
+            "PGBACKREST_PG1_USER": "user",
             "BACKUP_HEARTBEAT_URL": BACKUP_URL,
             "BACKUP_ARCHIVE_HEARTBEAT_URL": ARCHIVE_URL,
             "BACKUP_EXPIRE_HEARTBEAT_URL": EXPIRE_URL,
@@ -148,8 +181,12 @@ class Sandbox:
         )
 
     def pgbackrest_calls(self) -> list[str]:
-        """Without the reads of `info`, which change nothing."""
-        return [line for line in _lines(self.pgbackrest_log) if line != READ_INFO]
+        """Without the reads of `info` and of the .history files, which change nothing."""
+        return [
+            line
+            for line in _lines(self.pgbackrest_log)
+            if not re.search(r" (info|repo-ls|repo-get)\b", line)
+        ]
 
     def pings(self) -> list[str]:
         return [line.split()[-1] for line in _lines(self.curl_log)]
@@ -362,10 +399,14 @@ def test_a_retried_backup_closes_a_gap_of_the_failed_attempt(
     assert not retrying.gap_open()
 
 
-def test_an_old_box_learns_that_its_backup_is_foreign(sandbox: Sandbox) -> None:
-    result = sandbox.run("run-backup", "diff", STUB_INFO=OLD_BOX_NEWEST)
+OLD_SERVER = {**OLD_BOX_FORK, "STUB_SEGMENT": "000000090000000000000004"}
+NEW_SERVER = {**OLD_BOX_FORK, "STUB_SEGMENT": "0000000A0000000000000004"}
+
+
+def test_an_old_box_learns_that_a_restore_loses_its_backup(sandbox: Sandbox) -> None:
+    result = sandbox.run("run-backup", "diff", STUB_INFO=OLD_BOX_NEWEST, **OLD_SERVER)
     assert result.returncode == 1
-    assert "an old box" in result.stderr
+    assert "another server was restored" in result.stderr
     assert sandbox.pings()[-1] == f"{BACKUP_URL}/fail"
 
 
@@ -423,22 +464,104 @@ def test_a_gap_over_a_damaged_database_takes_no_differential(sandbox: Sandbox) -
 def test_an_old_box_that_came_back_is_red(sandbox: Sandbox) -> None:
     """The restore to latest would start from its backup and fail with the services
     stopped."""
-    result = sandbox.run("check-archive", STUB_INFO=OLD_BOX_NEWEST)
+    result = sandbox.run("check-archive", STUB_INFO=OLD_BOX_NEWEST, **NEW_SERVER)
     assert result.returncode == 1
     assert "backup-3" in result.stderr
-    assert "an old box" in result.stderr
+    assert "make backup-now type=full" in result.stderr
     assert sandbox.pings() == [f"{ARCHIVE_URL}/fail"]
 
 
 @pytest.mark.parametrize(
-    "timelines", [(1, 1), (1, 2), (9, 10)], ids=["same", "restored", "hexadecimal"]
+    "timelines, listing, history, red",
+    [
+        pytest.param((1, 1), (), "", False, id="never-restored"),
+        # The restored server has no backup yet, so only the .history tells.
+        pytest.param((1, 1), (2,), _left(1, "2/200"), False, id="restored-to-latest"),
+        pytest.param((1, 1), (2,), _left(1, "2/128"), False, id="to-its-very-end"),
+        pytest.param((1, 1), (2,), _left(1, "2/127"), True, id="past-the-fork"),
+        pytest.param((1,) * 16, (2,), _left(1, "F/500"), True, id="not-as-text"),
+        pytest.param((1, 2), (2,), _left(1, "1/200"), False, id="backed-up-since"),
+        pytest.param((9, 10), (10,), _left(9, "1/200"), False, id="hexadecimal"),
+        pytest.param(
+            (1, 1), (2, 3), _left(1, "1/500") + _left(2, "9/0"), True, id="older-fork"
+        ),
+        pytest.param(
+            (1, 2), (2, 3), _left(1, "1/500") + _left(2, "9/0"), False, id="chain"
+        ),
+        # Timeline 3 was opened from timeline 1, so 2 is not below it.
+        pytest.param((1, 2), (2, 3), _left(1, "1/500"), True, id="abandoned-branch"),
+        pytest.param((2, 1), (), "", True, id="history-missing"),
+        pytest.param((1, 1), (2,), "garbage", True, id="history-unreadable"),
+    ],
 )
-def test_the_backups_of_one_server_are_not_foreign(
-    sandbox: Sandbox, timelines: tuple[int, ...]
+def test_the_check_is_red_while_the_newest_backup_is_off_the_followed_branch(
+    sandbox: Sandbox,
+    timelines: tuple[int, ...],
+    listing: tuple[int, ...],
+    history: str,
+    red: bool,
 ) -> None:
+    flags = [False] * len(timelines)
     result = sandbox.run(
-        "check-archive", STUB_INFO=_repository(False, False, timelines=timelines)
+        "check-archive",
+        STUB_INFO=_repository(*flags, timelines=timelines),
+        STUB_LISTING=_listing(*listing),
+        STUB_HISTORY=history,
+        STUB_SEGMENT="000000FF0000000000000004",
     )
+    assert result.returncode == int(red), result.stderr
+
+
+@pytest.mark.parametrize("command", ["repo-ls", "repo-get"])
+def test_an_unreadable_history_is_red(sandbox: Sandbox, command: str) -> None:
+    result = sandbox.run(
+        "check-archive",
+        STUB_INFO=OLD_BOX_NEWEST,
+        STUB_FAIL_ON=command,
+        **NEW_SERVER,
+    )
+    assert result.returncode == 1
+    assert "cannot read the list of backups" in result.stderr
+
+
+def test_an_old_box_is_red_before_its_first_backup_after_the_restore(
+    sandbox: Sandbox,
+) -> None:
+    """A gap there would add a backup every hour that no restore to latest can use."""
+    sandbox.write_drops(1)
+    result = sandbox.run(
+        "check-archive",
+        STUB_INFO=_repository(False, False),
+        STUB_LISTING=_listing(2),
+        STUB_HISTORY=_left(1, "2/500"),
+    )
+    assert result.returncode == 1
+    assert sandbox.pgbackrest_calls() == ["--stanza=main check"]
+    assert "another server was restored" in result.stderr
+
+
+def test_an_operator_back_on_the_old_box_reads_the_command_that_works(
+    sandbox: Sandbox,
+) -> None:
+    """A full backup there stays off the followed branch and never turns this green."""
+    result = sandbox.run("check-archive", STUB_INFO=OLD_BOX_NEWEST, **OLD_SERVER)
+    assert result.returncode == 1
+    assert "make backup-restore backup=backup-3 timeline=9 CONFIRM=1" in result.stderr
+
+
+def test_an_open_gap_is_still_closed_on_the_server_a_restore_follows(
+    sandbox: Sandbox,
+) -> None:
+    sandbox.write_drops(1)
+    sandbox.run("check-archive", STUB_INFO=OLD_BOX_NEWEST, **NEW_SERVER)
+    assert "--stanza=main --type=diff backup" in sandbox.pgbackrest_calls()
+
+
+def test_a_backup_without_wal_does_not_stop_the_check(sandbox: Sandbox) -> None:
+    """pgBackRest records no WAL for a backup of a stopped server."""
+    [stanza] = json.loads(_repository(False, False))
+    stanza["backup"][1].update(archive={"stop": None}, lsn={"stop": None})
+    result = sandbox.run("check-archive", STUB_INFO=json.dumps([stanza]))
     assert result.returncode == 0, result.stderr
 
 
@@ -924,7 +1047,8 @@ case " $* " in
   *" ps -q "*) echo container-id ;;
   *" --output=json info "*) echo "$STUB_INFO" ;;
   *" printenv PG_MAJOR "*) echo 19 ;;
-  *" repo-ls "*) echo '{}' ;;
+  *" repo-ls "*) echo "$STUB_LISTING" ;;
+  *" repo-get "*) printf "$STUB_HISTORY" ;;
   *pg_is_in_recovery*) echo f ;;
   *pg_last_wal_replay_lsn*) echo "$STUB_REPLAY" ;;
 esac
@@ -936,7 +1060,13 @@ HOLE_INFO = json.dumps(
     [
         {
             **json.loads(HEALTHY_INFO)[0],
-            "archive": [{"id": "18-1", "max": "000000010000000000000009"}],
+            "archive": [
+                {
+                    "database": {"id": 1},
+                    "id": "19-1",
+                    "max": "000000010000000000000009",
+                }
+            ],
         }
     ]
 )
@@ -983,6 +1113,8 @@ def _restore(
             "COMPOSE_CALLS": str(calls),
             "STUB_FAIL_ON": fail_on,
             "STUB_INFO": info,
+            "STUB_LISTING": "{}",
+            "STUB_HISTORY": "",
             "CONFIRM": "1",
             **env,
         },
@@ -1023,6 +1155,8 @@ def test_make_backup_restore_hands_its_variables_to_the_script(
             "COMPOSE_CALLS": str(calls),
             "STUB_FAIL_ON": "test",
             "STUB_INFO": HEALTHY_INFO,
+            "STUB_LISTING": _listing(2),
+            "STUB_HISTORY": _left(1, "1/200"),
         },
         capture_output=True,
         text=True,
@@ -1160,7 +1294,7 @@ def test_a_restore_from_a_damaged_backup_ends_with_a_warning(tmp_path: Path) -> 
             {"RESTORE_BACKUP": "backup-1"},
             id="previous-major",
         ),
-        pytest.param(OLD_BOX_NEWEST, {}, id="old-box"),
+        pytest.param(OLD_BOX_NEWEST, OLD_BOX_FORK, id="old-box"),
     ],
 )
 def test_a_backup_this_server_cannot_start_from_stops_nothing(
@@ -1173,8 +1307,26 @@ def test_a_backup_this_server_cannot_start_from_stops_nothing(
 
 
 def test_a_restore_follows_the_timeline_of_an_old_box(tmp_path: Path) -> None:
-    restore = _restore(tmp_path, info=OLD_BOX_NEWEST, RESTORE_TIMELINE="9")
+    fork = {**OLD_BOX_FORK, "STUB_LISTING": _listing(9, 10)}
+    restore = _restore(tmp_path, info=OLD_BOX_NEWEST, RESTORE_TIMELINE="9", **fork)
     assert restore.returncode == 0, restore.stderr
+
+
+@pytest.mark.parametrize("command", ["repo-ls", "repo-get"])
+def test_an_unreadable_history_leaves_a_way_out(tmp_path: Path, command: str) -> None:
+    """The timeline of the backup itself needs no .history file."""
+    broken = partial(
+        _restore, tmp_path, f"test {command}", OLD_BOX_NEWEST, **OLD_BOX_FORK
+    )
+    refused = broken()
+    assert refused.returncode == 1
+    assert "timeline=current" in refused.stderr
+    assert not refused.has(" stop ")
+    calls = len(refused.calls)
+    restore = broken(RESTORE_TIMELINE="current")
+    assert restore.returncode == 0, restore.stderr
+    assert not any("repo-ls" in call for call in restore.calls[calls:])
+    assert restore.has("--target-timeline=current")
 
 
 def test_a_restore_without_a_named_backup_leaves_the_choice_to_pgbackrest(
@@ -1192,10 +1344,23 @@ def _problem(
     label: str = "",
     timeline: str = "",
     major: str = MAJOR,
+    histories: dict[int, str] | None = None,
 ) -> str | None:
     return restore_problem(
-        stanza, target, datetime.now(UTC), major=major, label=label, timeline=timeline
+        stanza,
+        target,
+        datetime.now(UTC),
+        partial(_repository_files, histories or {}),
+        major=major,
+        label=label,
+        timeline=timeline,
     )
+
+
+def _repository_files(histories: dict[int, str], *args: str) -> str:
+    if "repo-ls" in args:
+        return _listing(*histories)
+    return histories[int(Path(args[-1]).stem, 16)]
 
 
 def _day(number: float) -> str:
@@ -1249,60 +1414,194 @@ def test_the_clean_backup_named_is_the_newest_of_the_same_cluster() -> None:
     assert "backup=backup-2," in (_problem(stanza) or "")
 
 
+# Timeline 2 left timeline 1 between backup-1 and backup-2.
+FORK = {2: _left(1, "1/500")}
+
+
 @pytest.mark.parametrize(
-    "timelines, damaged, target, env, problem",
+    "timelines, histories, target, env, problem",
     [
-        pytest.param((1, 2, 1), (), None, {}, "backup=backup-2,", id="old-box"),
+        pytest.param((1, 2, 1), FORK, None, {}, "backup=backup-2,", id="old-box"),
+        pytest.param((1, 2, 1, 1), FORK, None, {}, "backup=backup-2,", id="twice"),
         pytest.param(
-            (1, 2, 1), (2,), None, {}, "backup=backup-1,", id="own-newest-is-damaged"
+            (1, 1), FORK, None, {}, "backup=backup-1,", id="before-the-first-own-backup"
+        ),
+        pytest.param((1, 1), {2: _left(1, "2/128")}, None, {}, None, id="at-the-fork"),
+        pytest.param(
+            (1, 1), {2: _left(1, "2/127")}, None, {}, "backup=backup-1,", id="a-byte-on"
         ),
         pytest.param(
-            (1, 2, 1, 1), (), None, {}, "backup=backup-2,", id="old-box-twice"
+            (1,) * 16,
+            {2: _left(1, "F/500")},
+            None,
+            {},
+            "backup=backup-15,",
+            id="position-as-text",
         ),
+        pytest.param((1, 2, 1), FORK, 3.5, {}, "timeline 1", id="target-after-it"),
+        pytest.param((1, 2, 1), FORK, 2.5, {}, None, id="target-before-it"),
+        pytest.param((1, 2), FORK, 1.5, {}, None, id="target-before-the-restore"),
+        pytest.param((1, 1, 2), FORK, None, {}, None, id="backed-up-since"),
+        pytest.param((1, 2), FORK, None, {"label": "backup-1"}, None, id="older-label"),
         pytest.param(
-            (1, 2, 1, 2), (4,), None, {}, "backup=backup-2,", id="damaged-after-old-box"
-        ),
-        pytest.param((1, 2, 1), (), 3.5, {}, "an old box", id="target-after-it"),
-        pytest.param((1, 2, 1), (), 2.5, {}, None, id="target-before-it"),
-        pytest.param((1, 2), (), 1.5, {}, None, id="target-before-the-restore"),
-        pytest.param((1, 1, 2), (), None, {}, None, id="restored-to-an-earlier-time"),
-        pytest.param(
-            (1, 2), (), None, {"label": "backup-1"}, None, id="label-before-the-restore"
-        ),
-        pytest.param(
-            (1, 2, 1), (), None, {"label": "backup-2"}, None, id="label-of-this-box"
-        ),
-        # Its end lies past the fork, so the newest timeline cannot be replayed onto it.
-        pytest.param(
-            (1, 2, 1), (), None, {"label": "backup-3"}, "timeline=1", id="its-label"
+            (1, 2, 1), FORK, None, {"label": "backup-2"}, None, id="label-of-this-box"
         ),
         pytest.param(
             (1, 2, 1),
-            (),
+            FORK,
+            None,
+            {"label": "backup-3"},
+            "backup=backup-3 timeline=1 ",
+            id="its-label",
+        ),
+        pytest.param(
+            (1, 2, 1),
+            FORK,
             None,
             {"label": "backup-3", "timeline": "1"},
             None,
             id="its-label-and-timeline",
         ),
-        pytest.param((1, 2, 1), (), 3.5, {"timeline": "1"}, None, id="its-timeline"),
+        pytest.param((1, 2, 1), FORK, 3.5, {"timeline": "1"}, None, id="its-timeline"),
         pytest.param(
-            (1, 2, 1), (), None, {"timeline": "2"}, "an old box", id="own-timeline"
+            (1, 2, 1),
+            FORK,
+            None,
+            {"timeline": "2"},
+            "backup=backup-2 timeline=2,",
+            id="own-timeline",
         ),
-        pytest.param((9, 10), (), None, {}, None, id="hexadecimal"),
-        pytest.param((9, 10, 9), (), None, {}, "timeline 9", id="hexadecimal-old-box"),
+        pytest.param(
+            (1, 2),
+            FORK,
+            None,
+            {"timeline": "1"},
+            "backup=backup-1 timeline=1,",
+            id="timeline-1-has-no-history",
+        ),
+        pytest.param(
+            (1, 2, 3),
+            {2: _left(1, "1/500"), 3: _left(1, "1/500") + _left(2, "2/500")},
+            None,
+            {"label": "backup-1"},
+            None,
+            id="chain",
+        ),
+        pytest.param(
+            (1, 1, 2, 2),
+            {2: _left(1, "1/500"), 3: _left(1, "1/500") + _left(2, "3/500")},
+            None,
+            {},
+            "backup=backup-3,",
+            id="chain-newest-fork",
+        ),
+        pytest.param(
+            (1, 1, 2, 2),
+            {2: _left(1, "1/500"), 3: _left(1, "1/500") + _left(2, "2/500")},
+            None,
+            {},
+            "backup=backup-1,",
+            id="chain-both-forks",
+        ),
+        # A timeline number below the followed one is not enough.
+        pytest.param(
+            (1, 2),
+            {2: _left(1, "1/500"), 3: _left(1, "1/900")},
+            None,
+            {},
+            "backup=backup-1,",
+            id="abandoned-branch",
+        ),
+        pytest.param(
+            (9, 10, 9),
+            {10: _left(9, "1/500")},
+            None,
+            {},
+            "timeline=9",
+            id="hexadecimal",
+        ),
+        pytest.param((1, 1), {}, None, {}, None, id="never-restored"),
+        pytest.param((2, 2), {}, None, {}, None, id="on-the-timeline-followed"),
+        pytest.param((2, 1), {}, None, {}, "timeline=current", id="history-missing"),
+        pytest.param(
+            (1, 1), {2: "garbage"}, None, {}, "timeline=current", id="history-garbage"
+        ),
+        pytest.param(
+            (1, 1), FORK, None, {"timeline": "current"}, None, id="history-not-needed"
+        ),
+        pytest.param(
+            (1, 1),
+            FORK,
+            None,
+            {"timeline": "7"},
+            "no history of",
+            id="no-such-timeline",
+        ),
+        pytest.param((1, 1), {}, None, {"timeline": "0x1"}, "a number", id="spelling"),
+        # The older backup cannot reach that target, so the fork of the target speaks.
+        pytest.param(
+            (1, 1),
+            {2: f"1\t1/500\tbefore {_day(1.5)}\n"},
+            2.5,
+            {},
+            "a restore left timeline 1",
+            id="target-past-the-same-fork",
+        ),
     ],
 )
-def test_a_backup_of_an_old_box_is_not_restored(
+def test_a_backup_off_the_followed_branch_is_not_restored(
     timelines: tuple[int, ...],
-    damaged: tuple[int, ...],
+    histories: dict[int, str],
     target: float | None,
     env: dict[str, str],
     problem: str | None,
 ) -> None:
-    flags = [number in damaged for number in range(1, len(timelines) + 1)]
-    [stanza] = json.loads(_repository(*flags, timelines=timelines))
-    found = _problem(stanza, _day(target) if target else None, **env)
+    [stanza] = json.loads(_repository(*[False] * len(timelines), timelines=timelines))
+    found = _problem(
+        stanza, _day(target) if target else None, histories=histories, **env
+    )
     assert (problem in found) if problem and found else found == problem
+
+
+@pytest.mark.parametrize(
+    "timelines, damaged, clean",
+    [((1, 2, 1), 2, 1), ((1, 2, 1, 2), 4, 2), ((1, 1, 2), 3, 1)],
+    ids=["own-newest-is-damaged", "damaged-after-old-box", "damaged-after-a-fork"],
+)
+def test_the_clean_backup_named_is_on_the_followed_branch(
+    timelines: tuple[int, ...], damaged: int, clean: int
+) -> None:
+    flags = [number == damaged for number in range(1, len(timelines) + 1)]
+    [stanza] = json.loads(_repository(*flags, timelines=timelines))
+    assert f"backup=backup-{clean}," in (_problem(stanza, histories=FORK) or "")
+
+
+def test_a_backup_without_wal_is_not_offered() -> None:
+    """pgBackRest records no WAL for a backup of a stopped server."""
+    [stanza] = json.loads(_repository(False, False, True))
+    stanza["backup"][1].update(archive={"stop": None}, lsn={"stop": None})
+    assert "backup=backup-1," in (_problem(stanza) or "")
+    assert "timeline=current" in (_problem(stanza, label="backup-2") or "")
+    assert _problem(stanza, label="backup-2", timeline="current") is None
+
+
+def test_the_history_and_the_wal_are_those_of_the_backups_own_cluster() -> None:
+    """After a major upgrade the last archive is of the new cluster."""
+    [stanza] = json.loads(_repository(False, current=2))
+    stanza["archive"][0]["max"] = "000000010000000000000003"
+    stanza["archive"][1]["max"] = "000000010000000000000009"
+    paths = []
+
+    def files(*args: str) -> str:
+        paths.append(args[-1])
+        return "{}"
+
+    problem = restore_problem(
+        stanza, None, datetime.now(UTC), files, major="18", label="backup-1"
+    )
+    assert problem is None
+    assert paths == ["archive/main/18-1"]
+    assert newest_wal(stanza, None, "backup-1") == "000000010000000000000003"
 
 
 def test_the_size_is_that_of_the_backup_restored() -> None:
@@ -1459,27 +1758,20 @@ def test_the_listing_gives_timelines_by_their_hexadecimal_names() -> None:
             "0000000A.history": {"type": "file", "size": 1, "time": 7},
         }
     )
-    assert history_times(listing) == {2: 5, 10: 7}
+    assert read_histories(lambda *_: listing, "19-1") == {2: 5, 10: 7}
+
+
+# Timeline 2 left timeline 1 past the only backup, long after the target.
+TARGET_FORK = {
+    "STUB_LISTING": _listing(2),
+    "STUB_HISTORY": "1\t1/200\tbefore 2026-10-30 12:00:00+00\n",
+}
 
 
 def test_a_restore_with_a_target_refuses_past_a_fork_before_stopping(
     tmp_path: Path,
 ) -> None:
-    compose = RESTORE_COMPOSE_STUB.replace(
-        'case " $* " in\n  *" ps -q "*)',
-        'case " $* " in\n'
-        """  *" repo-ls "*) echo '{"00000002.history":{"time":4102444800}}' ;;\n"""
-        "  *\" repo-get \"*) printf '1\\t0/1\\tbefore 2026-10-30 12:00:00+00\\n' ;;\n"
-        '  *" ps -q "*)',
-    )
-    assert compose != RESTORE_COMPOSE_STUB
-    info = json.dumps([{**json.loads(HEALTHY_INFO)[0], "archive": [{"id": "18-1"}]}])
-    restore = _restore(
-        tmp_path,
-        compose_stub=compose,
-        info=info,
-        RESTORE_TARGET="2026-10-30 14:03:00+00",
-    )
+    restore = _restore(tmp_path, RESTORE_TARGET="2026-10-30 14:03:00+00", **TARGET_FORK)
     assert restore.returncode == 1
     assert "a restore left timeline 1" in restore.stderr
     assert "timeline=1" in restore.stderr
@@ -1489,10 +1781,12 @@ def test_a_restore_with_a_target_refuses_past_a_fork_before_stopping(
 
 def test_a_named_timeline_skips_the_fork_check(tmp_path: Path) -> None:
     restore = _restore(
-        tmp_path, RESTORE_TARGET="2026-10-30 14:03:00+00", RESTORE_TIMELINE="2"
+        tmp_path,
+        RESTORE_TARGET="2026-10-30 14:03:00+00",
+        RESTORE_TIMELINE="2",
+        **TARGET_FORK,
     )
     assert restore.returncode == 0, restore.stderr
-    assert not restore.has("repo-ls")
     assert "--target-timeline=2" in restore.calls[restore.index("--delta")]
 
 
@@ -1558,8 +1852,8 @@ case "$1 $2" in
   "run "*)
     echo "$*" >> "$DRILL_RUNS"
     case "$*" in
-      *repo-ls*) echo '{"00000002.history":{"time":4102444800}}' ;;
-      *repo-get*) printf '1\\t0/1\\tbefore 2026-10-30 12:00:00+00\\n' ;;
+      *repo-ls*) echo "$STUB_LISTING" ;;
+      *repo-get*) printf "$STUB_HISTORY" ;;
       *--output=json*) echo "$DRILL_INFO" ;;
       *"--entrypoint printenv "*) echo 19 ;;
       *" df "*) printf 'Filesystem 1024-blocks Used Available\\nx 1 1 %s\\n' "$FREE_KIB" ;;
@@ -1568,7 +1862,6 @@ case "$1 $2" in
 esac
 exit 0
 """
-DRILL_INFO = json.dumps([{**json.loads(CLEAN)[0], "archive": [{"id": "18-1"}]}])
 EXPIRE_WARNING = "WARN: an expire is running in the sidecar"
 EXPIRE_IN_FAILURE = "an expire ran during this drill"
 
@@ -1581,8 +1874,9 @@ def _drill(
     drill_status: int = 0,
     live: str = "",
     gap_open: int = 1,
-    info: str = DRILL_INFO,
+    info: str = CLEAN,
     free_gib: int = 100,
+    fork: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess:
     """The real outer script, with docker answering for the sidecar and the drill."""
     stub = tmp_path / "docker"
@@ -1610,6 +1904,7 @@ def _drill(
             "GAP_OPEN": str(gap_open),
             "DRILL_INFO": info,
             "FREE_KIB": str(free_gib * 1024**2),
+            **(fork or {"STUB_LISTING": "{}", "STUB_HISTORY": ""}),
         },
         capture_output=True,
         text=True,
@@ -1726,18 +2021,23 @@ def test_the_drill_without_a_live_server_says_it_compares_nothing(
 
 
 def test_the_drill_refuses_a_target_past_a_fork(tmp_path: Path) -> None:
-    result = _drill(tmp_path, "--target", "2026-10-30 14:03:00+00")
+    result = _drill(tmp_path, "--target", "2026-10-30 14:03:00+00", fork=TARGET_FORK)
     assert result.returncode == 1
     assert "a restore left timeline 1" in result.stderr
     assert not any("--name" in call for call in _lines(tmp_path / "drill.runs"))
 
 
 def test_a_drill_on_a_named_timeline_skips_the_fork_check(tmp_path: Path) -> None:
-    result = _drill(tmp_path, "--target", "2026-10-30 14:03:00+00", "--timeline", "1")
+    result = _drill(
+        tmp_path,
+        "--target",
+        "2026-10-30 14:03:00+00",
+        "--timeline",
+        "1",
+        fork=TARGET_FORK,
+    )
     assert result.returncode == 0, result.stderr
-    runs = _lines(tmp_path / "drill.runs")
-    assert not any("repo-ls" in call for call in runs)
-    drill = next(call for call in runs if "--name" in call)
+    [drill] = _drill_container(tmp_path)
     assert "-e RESTORE_TIMELINE=1" in drill
 
 
@@ -1790,13 +2090,14 @@ def test_a_drill_on_a_damaged_backup_ends_with_a_warning(tmp_path: Path) -> None
 def test_the_drill_refuses_a_backup_this_server_cannot_start_from(
     tmp_path: Path, info: str, args: tuple[str, ...]
 ) -> None:
-    result = _drill(tmp_path, *args, info=info)
+    result = _drill(tmp_path, *args, info=info, fork=OLD_BOX_FORK)
     assert result.returncode == 1
     assert not _drill_container(tmp_path)
 
 
 def test_the_drill_follows_the_timeline_of_an_old_box(tmp_path: Path) -> None:
-    result = _drill(tmp_path, "--timeline", "9", info=OLD_BOX_NEWEST)
+    fork = {**OLD_BOX_FORK, "STUB_LISTING": _listing(9, 10)}
+    result = _drill(tmp_path, "--timeline", "9", info=OLD_BOX_NEWEST, fork=fork)
     assert result.returncode == 0, result.stderr
 
 

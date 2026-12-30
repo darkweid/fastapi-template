@@ -11,7 +11,7 @@
 # Before the rows, backups switched off and on again, which the hourly check has to
 # notice, and an S3 outage: the server must not restart, a long session must
 # survive, and archiving must recover when the bucket returns. After the restore,
-# what must fail: a target past a fork, a hole in the WAL, an open gap, a damaged page, a
+# what must fail: a target and a backup past a fork, a hole in the WAL, an open gap, a damaged page, a
 # hidden manifest and a damaged object; and an expire under Object Lock, which leaves delete
 # markers over locked versions and a repository the drill still restores.
 # Needs Docker and openssl, no secret and no network beyond the image registries.
@@ -289,6 +289,25 @@ parent_timeline="$((16#$(psql_smoke "SELECT substr(pg_walfile_name(pg_current_wa
 verify --target "$fork_second" --timeline "$parent_timeline" || fail "the drill on the named timeline failed"
 grep -Eq '^public\.smoke_fork -?[0-9]+ 2$' "$WORK_DIR/verify.out" \
   || fail "the drill on the named timeline does not hold the parent's rows"
+
+echo "[smoke] a backup past a fork: the check, the drill and the restore refuse it, the label they name restores"
+"${COMPOSE[@]}" run --rm --no-deps -T backup run-backup diff
+RESTORE_TARGET="$on_branch" restore || fail "the restore to the moment before the backup did not finish"
+if "${COMPOSE[@]}" run --rm --no-deps -T backup check-archive; then
+  fail "check-archive passed while a restore to latest cannot start from the newest backup"
+fi
+if verify; then
+  fail "the drill passed over a backup past a fork"
+fi
+grep -q 'is past a fork' "$WORK_DIR/verify.out" || fail "the drill failed for another reason than the backup past a fork"
+if restore 2> "$WORK_DIR/refused"; then
+  fail "a restore from a backup past a fork was not refused"
+fi
+named_backup="$(sed -nE 's/.*before it with backup=([^ ,]+),.*/\1/p' "$WORK_DIR/refused")"
+[ -n "$named_backup" ] || { cat "$WORK_DIR/refused" >&2; fail "the refusal names no backup to start from"; }
+RESTORE_BACKUP="$named_backup" restore || fail "the restore from the backup the refusal names did not finish"
+[ "$(psql_smoke "SELECT string_agg(id::text, ',' ORDER BY id) FROM smoke_fork")" = "1,100" ] \
+  || fail "the restore from the backup the refusal names holds the wrong rows"
 
 echo "[smoke] expire under Object Lock: delete markers over locked versions, a drill after"
 oldest_backup="$(pgbackrest_smoke --output=json info | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["backup"][0]["label"])')"

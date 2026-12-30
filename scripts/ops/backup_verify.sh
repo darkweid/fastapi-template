@@ -9,8 +9,8 @@
 #
 # It first checks every object in the repository (pgbackrest verify). What a live restore
 # refuses is refused here too: a backup of another major version, one with damaged pages
-# unless --backup names it, and, unless --timeline names the branch to follow, a backup of
-# an old box and a target past a fork on the newest timeline (backup_check_fork.sh).
+# unless --backup names it, and, unless --timeline names the branch to follow, a backup or
+# a target past a fork on the newest timeline (backup_info.py check-restore).
 #
 # Without --target it fails when the last replayed transaction is older than
 # VERIFY_MAX_REPLAY_AGE_SECONDS (two hours by default): the archive check runs
@@ -132,12 +132,9 @@ if ! info="$(docker run --rm -u postgres \
   exit 1
 fi
 major="$(docker run --rm --entrypoint printenv "$POSTGRES_IMAGE" PG_MAJOR)"
-warning="$(python3 scripts/ops/backup_info.py check-restore "$TARGET" "$BACKUP" "$TIMELINE" "$major" <<< "$info")"
-if [ -n "$TARGET" ] && [ -z "$TIMELINE" ]; then
-  scripts/ops/backup_check_fork.sh "$TARGET" "$info" docker run --rm -u postgres \
-    ${VERIFY_NETWORK:+--network "$VERIFY_NETWORK"} --env-file "$BACKUP_ENV_FILE" \
-    --entrypoint pgbackrest "$POSTGRES_IMAGE" --log-level-file=off
-fi
+warning="$(python3 scripts/ops/backup_info.py check-restore "$TARGET" "$BACKUP" "$TIMELINE" "$major" \
+  docker run --rm -u postgres ${VERIFY_NETWORK:+--network "$VERIFY_NETWORK"} \
+  --env-file "$BACKUP_ENV_FILE" --entrypoint pgbackrest "$POSTGRES_IMAGE" --log-level-file=off <<< "$info")"
 
 RUN_ID="backup-verify-$(date -u +%Y%m%d%H%M%S)-$$"
 VOLUME="$RUN_ID"

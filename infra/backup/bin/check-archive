@@ -73,6 +73,9 @@ if [ -f "$STATE_DIR/gap-open" ]; then
             # It would copy the same pages, close nothing, and leave one more bad backup an hour.
             echo "check-archive: a gap is open, and no differential is taken for it: backup ${newest% *} holds damaged pages and the next one would too (docs/readme/backups.md, Damaged pages)" >&2
             ;;
+        "replaced "*)
+            # No restore to latest would use it, and the next hour would add another.
+            ;;
         *)
             BACKUP_RETRY_PAUSES="" "$(dirname "$0")/run-backup" diff || true
             read_newest
@@ -80,6 +83,13 @@ if [ -f "$STATE_DIR/gap-open" ]; then
     esac
 fi
 
+case "$newest" in
+    "replaced "*)
+        echo "check-archive: another server was restored from this repository, and a restore follows that one, without what this server writes. If it replaced this one, stop this one. To go on with this one, stop that one and run here make backup-restore ${newest#replaced } CONFIRM=1, then make backup-now type=full (docs/readme/backups.md, A backup past a fork)" >&2
+        heartbeat /fail
+        exit 1
+        ;;
+esac
 if [ -f "$STATE_DIR/gap-open" ]; then
     heartbeat /fail
     exit 1
@@ -90,8 +100,8 @@ case "$newest" in
         heartbeat /fail
         exit 1
         ;;
-    *" foreign")
-        echo "check-archive: the newest backup, ${newest% *}, is from an old box that still writes into this repository: stop it, then make backup-now type=full here (docs/readme/backups.md, Full loss)" >&2
+    *" past-fork")
+        echo "check-archive: a restore to latest cannot start from the newest backup, ${newest% *}: it is from before this database was restored to an earlier moment, or from an old box that still writes into this repository. Stop such a box, then make backup-now type=full here (docs/readme/backups.md, A backup past a fork)" >&2
         heartbeat /fail
         exit 1
         ;;

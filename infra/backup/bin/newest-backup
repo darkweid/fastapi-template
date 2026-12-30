@@ -1,25 +1,69 @@
 #!/usr/bin/perl
-# Prints "<label> ok", "<label> damaged" or "<label> foreign" for the newest backup of
-# the running cluster, nothing when it has none. pgBackRest exits 0 over a page whose
-# checksum is wrong and tells only here. Perl because the image has no other JSON parser.
+# Prints the state of the newest backup of the running cluster, nothing when it has none:
+#   <label> ok
+#   <label> damaged       pgBackRest exits 0 over a page whose checksum is wrong and tells
+#                         only here
+#   <label> past-fork     a restore to latest follows a branch without the end of this backup
+#   replaced <arguments>  this server is not on that branch itself: another one was restored
+#                         from the repository. The arguments of make backup-restore bring
+#                         back the data of this one
+# Perl because the image has no other JSON parser.
 use strict;
 use warnings;
 use JSON::PP qw(decode_json);
 
-open(my $pipe, '-|', qw(pgbackrest --stanza=main --output=json
-    --log-level-console=off --log-level-stderr=warn info)) or die "pgbackrest: $!\n";
-my $info = do { local $/; <$pipe> };
-close($pipe) or die "newest-backup: pgbackrest info failed\n";
+sub run {
+    open(my $pipe, '-|', @_) or die "newest-backup: $_[0]: $!\n";
+    my $output = do { local $/; <$pipe> } // '';
+    close($pipe) or die "newest-backup: @_ failed\n";
+    return $output;
+}
 
-my $stanza = decode_json($info)->[0];
-# After a stanza-upgrade the backups of the previous major version stay in the list.
+sub pgbackrest {
+    return run(qw(pgbackrest --stanza=main --log-level-console=off --log-level-stderr=warn), @_);
+}
+
+# The halves are hexadecimal without leading zeros, so not comparable as text.
+sub position {
+    my ($high, $low) = split m{/}, $_[0];
+    return hex($high) * 2**32 + hex($low);
+}
+
+sub timeline { return hex(substr($_[0], 0, 8)) }
+
+my $stanza = decode_json(pgbackrest(qw(--output=json info)))->[0];
+# After a stanza-upgrade the backups of the previous major version stay in the list. One
+# of a stopped server has no WAL position.
 my $cluster = $stanza->{db}[-1]{id};
-my @backups = grep { $_->{database}{id} == $cluster } @{ $stanza->{backup} };
+my @backups = grep { $_->{database}{id} == $cluster && $_->{archive}{stop} } @{ $stanza->{backup} };
 exit unless @backups;
-# A restore opens a timeline above every earlier one, so the backups of one server never
-# step down: a lower timeline is a server from before the restore, still writing here.
-# Eight hexadecimal digits, which sort as text.
 my $newest = $backups[-1];
-my ($highest) = sort { $b cmp $a } map { substr($_->{archive}{stop}, 0, 8) } @backups;
-my $foreign = substr($newest->{archive}{stop}, 0, 8) lt $highest;
-print $newest->{label}, $foreign ? " foreign\n" : $newest->{error} ? " damaged\n" : " ok\n";
+my $timeline = timeline($newest->{archive}{stop});
+
+# The branch a restore to latest follows is the newest timeline. Its .history says where
+# each parent was left; a restored server ships it before it has any backup.
+my ($archive) = grep { $_->{database}{id} == $cluster } @{ $stanza->{archive} };
+my $path = "archive/main/$archive->{id}";
+my @histories = grep { /^[0-9A-F]{8}\.history$/ }
+    keys %{ decode_json(pgbackrest('--output=json', '--filter=\.history$', 'repo-ls', $path)) };
+my ($followed) = sort { $b <=> $a } map { timeline($_) } @histories, map { $_->{archive}{stop} } @backups;
+
+if ($followed > 1) {
+    my $own = timeline(run('psql', '-XAtq', '-U', $ENV{PGBACKREST_PG1_USER}, '-d', 'postgres',
+        '-c', 'SELECT pg_walfile_name(pg_current_wal_lsn())'));
+    if ($own < $followed) {
+        my ($mine) = grep { timeline($_->{archive}{stop}) == $own } reverse @backups;
+        print 'replaced ', $mine ? "backup=$mine->{label} " : '', "timeline=$own\n";
+        exit;
+    }
+}
+if ($timeline != $followed) {
+    my $file = sprintf('%08X.history', $followed);
+    my $history = (grep { $_ eq $file } @histories) ? pgbackrest('repo-get', "$path/$file") : '';
+    my ($left) = $history =~ m{^\s*$timeline\s+([0-9A-Fa-f]+/[0-9A-Fa-f]+)\s}m;
+    if (!defined $left || position($newest->{lsn}{stop}) > position($left)) {
+        print "$newest->{label} past-fork\n";
+        exit;
+    }
+}
+print $newest->{label}, $newest->{error} ? " damaged\n" : " ok\n";
