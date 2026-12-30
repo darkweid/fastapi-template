@@ -204,7 +204,13 @@ expires after 14 days.
    ```
 
    With no clean backup left, `backup=<label of the damaged one>` restores it as it is: the server
-   starts, and reading the damaged page fails as it does now.
+   starts, and reading the damaged page fails as it does now. The drill and the restore end with a
+   warning then.
+
+   When a gap is open as well, no backup closes it, and the clean one stops at the hole. Compare what
+   each way loses. A damaged backup taken after the hole keeps every later write, the damage
+   included: take one with `make backup-now type=diff` (it reports a failure, and the backup is
+   there), then `RESTORE_ACCEPT_GAP=1 make backup-restore backup=<its label> CONFIRM=1`.
 5. Deploy to start the rest of the stack.
 6. Check the disk (`dmesg`, `smartctl`, the provider's status page) before you trust the box again.
 7. `make backup-now type=full` must finish without `damaged pages`.

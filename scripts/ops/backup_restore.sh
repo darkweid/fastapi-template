@@ -58,14 +58,14 @@ if ! info="$("${RUN[@]}" pgbackrest --stanza=main --output=json info)"; then
   exit 1
 fi
 major="$("${RUN[@]}" printenv PG_MAJOR)"
-python3 "$SCRIPTS/backup_info.py" check-restore "$TARGET" "$BACKUP" "$TIMELINE" "$major" <<< "$info"
+warning="$(python3 "$SCRIPTS/backup_info.py" check-restore "$TARGET" "$BACKUP" "$TIMELINE" "$major" <<< "$info")"
 if [ -n "$TARGET" ] && [ -z "$TIMELINE" ]; then
   "$SCRIPTS/backup_check_fork.sh" "$TARGET" "$info" "${RUN[@]}" pgbackrest
 fi
 # A target with a commit after it ahead of the hole is not affected; any later one stops
 # the server in recovery.
 if [ -z "$TARGET" ] && [ "${RESTORE_ACCEPT_GAP:-}" != 1 ] && "${RUN[@]}" test -e "$PGBACKREST_DIR/state/gap-open"; then
-  echo "[restore] the WAL has a hole no backup has closed: a restore to latest stops before it and older data replaces newer. Close it with make backup-now type=diff, or accept that with RESTORE_ACCEPT_GAP=1." >&2
+  echo "[restore] the WAL has a hole no backup has closed: a restore to latest stops before it and older data replaces newer. Close it with make backup-now type=diff, or accept that with RESTORE_ACCEPT_GAP=1. On a database with damaged pages that backup fails and the hole stays open, but it lies after the hole: RESTORE_ACCEPT_GAP=1 with backup=<its label> keeps the later data, the damage included (docs/readme/backups.md, Damaged pages)" >&2
   exit 1
 fi
 newest_wal="$(python3 "$SCRIPTS/backup_info.py" newest-wal <<< "$info")"
@@ -113,6 +113,7 @@ if [ -z "$TARGET" ] && [ -z "$TIMELINE" ] && [ -n "$newest_wal" ]; then
   fi
 fi
 
+[ -z "$warning" ] || echo "[restore] WARN: $warning"
 echo "PostgreSQL runs on the restored data; with BACKUP_ENABLED=true it archives the new timeline."
 echo "App, worker, scheduler and the backup sidecar stay stopped."
 echo "Next: check the data (make psql). After a bad migration read docs/readme/backups.md before deploying:"

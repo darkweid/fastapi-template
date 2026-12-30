@@ -7,7 +7,8 @@ check-restore <target> <backup> <timeline> <major>  exits 1 with the reason unle
                         and a starting backup of this major version, of this box and
                         with no damaged page. pgBackRest and PostgreSQL find these out
                         only after the services stop. All but the major may be empty. A
-                        backup given by its label may hold damaged pages.
+                        backup given by its label may hold damaged pages: then it
+                        prints the warning to repeat at the end.
 restore-size <target> <backup>  prints the bytes the data of that backup takes.
 archive-id              prints the id of the newest archive, for reading its .history files.
 newest-wal              prints the newest segment the repository holds, if any.
@@ -189,6 +190,16 @@ def backup_problem(
     )
 
 
+def damage_warning(stanza: dict[str, Any], target: str | None, label: str) -> str:
+    backup = starting_backup(stanza, target, label)
+    if not backup or not backup.get("error"):
+        return ""
+    return (
+        f"backup {backup['label']} holds damaged pages, and so does the data restored "
+        "from it: reading one fails (docs/readme/backups.md, Damaged pages)"
+    )
+
+
 def history_times(listing: str) -> dict[int, int]:
     """Timeline number to the time its .history reached the repository, from
     `pgbackrest --output=json repo-ls`. The file's name is the number in hexadecimal."""
@@ -285,6 +296,9 @@ def main() -> int:
         if problem:
             print(problem, file=sys.stderr)
             return 1
+        warning = damage_warning(stanza, target, label)
+        if warning:
+            print(warning)
         return 0
     if command == "archive-id":
         archives = stanza.get("archive") or [{"id": ""}]

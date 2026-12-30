@@ -1144,6 +1144,14 @@ def test_a_named_backup_is_the_one_restored(tmp_path: Path) -> None:
     assert restore.has("--set=backup-2 --no-checksum-page-error")
 
 
+def test_a_restore_from_a_damaged_backup_ends_with_a_warning(tmp_path: Path) -> None:
+    damaged = _restore(tmp_path, info=DAMAGED_NEWEST, RESTORE_BACKUP="backup-2")
+    assert "[restore] WARN: backup backup-2 holds damaged pages" in damaged.stdout
+    clean = _restore(tmp_path, info=DAMAGED_NEWEST, RESTORE_BACKUP="backup-1")
+    assert clean.returncode == 0, clean.stderr
+    assert "WARN" not in clean.stdout
+
+
 @pytest.mark.parametrize(
     "info, env",
     [
@@ -1305,6 +1313,8 @@ def test_a_restore_refuses_an_open_gap(tmp_path: Path) -> None:
     restore = _restore(tmp_path, fail_on="never-matches")
     assert restore.returncode == 1
     assert "RESTORE_ACCEPT_GAP=1" in restore.stderr
+    # With damaged pages the differential fails, and this is the only way on.
+    assert "RESTORE_ACCEPT_GAP=1 with backup=" in restore.stderr
     assert not restore.has(" stop ")
 
 
@@ -1755,6 +1765,13 @@ def test_the_drill_proves_the_backup_named(tmp_path: Path) -> None:
     assert "-e RESTORE_BACKUP=backup-1 " in drill
     inner = VERIFY_SCRIPTS[1].read_text()
     assert '"--set=$RESTORE_BACKUP" --no-checksum-page-error' in inner
+    assert "[verify] WARN" not in result.stdout
+
+
+def test_a_drill_on_a_damaged_backup_ends_with_a_warning(tmp_path: Path) -> None:
+    result = _drill(tmp_path, "--backup", "backup-2", info=DAMAGED_NEWEST)
+    assert result.returncode == 0, result.stderr
+    assert "[verify] WARN: backup backup-2 holds damaged pages" in result.stdout
 
 
 @pytest.mark.parametrize(

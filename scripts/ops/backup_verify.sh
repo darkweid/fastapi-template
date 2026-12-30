@@ -132,7 +132,7 @@ if ! info="$(docker run --rm -u postgres \
   exit 1
 fi
 major="$(docker run --rm --entrypoint printenv "$POSTGRES_IMAGE" PG_MAJOR)"
-python3 scripts/ops/backup_info.py check-restore "$TARGET" "$BACKUP" "$TIMELINE" "$major" <<< "$info"
+warning="$(python3 scripts/ops/backup_info.py check-restore "$TARGET" "$BACKUP" "$TIMELINE" "$major" <<< "$info")"
 if [ -n "$TARGET" ] && [ -z "$TIMELINE" ]; then
   scripts/ops/backup_check_fork.sh "$TARGET" "$info" docker run --rm -u postgres \
     ${VERIFY_NETWORK:+--network "$VERIFY_NETWORK"} --env-file "$BACKUP_ENV_FILE" \
@@ -213,3 +213,4 @@ if [ "${status:-1}" != 0 ]; then
   fi
   exit "${status:-1}"
 fi
+[ -z "$warning" ] || echo "[verify] WARN: $warning"
