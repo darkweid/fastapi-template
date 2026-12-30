@@ -176,9 +176,8 @@ async def execute_token_rotation(
     the session's live pair (the access jti also as the one logout accepts)
     together with its index entry, in the same unit as the check. On 'REPLAY'
     the token was rotated moments ago and its successor refresh token has not
-    been rotated yet, so the
-    answer is that earlier pair: the caller signs it again and nothing changes
-    in Redis.
+    been rotated yet, so the answer is that earlier pair: the caller signs it
+    again and nothing changes in Redis.
 
     Every other verdict raises 401 under one error code. 'INVALID' means the
     session has ended. A token its live session has rotated out is a reuse and

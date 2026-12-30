@@ -244,8 +244,8 @@ async def rotate_session_tokens(
     exchanged for has not been rotated yet, it gets that same pair, byte for
     byte. Presenting a rotated-out token in any other case is theft until proven
     otherwise and ends the session, not just this request. `old_payload` comes
-    from `verify_jti`, which has checked its claims. The pair keeps the old session id,
-    so a client that refreshes does not appear as a new login.
+    from `verify_jti`, which has checked its claims. The pair keeps the old
+    session id, so a client that refreshes does not appear as a new login.
     """
 
     subject_id = old_payload["sub"]

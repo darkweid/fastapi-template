@@ -71,10 +71,11 @@ async def verify_jti(token: str, redis_client: Redis, realm: AuthRealm) -> JWTPa
     for that session, so a token that was rotated out or revoked fails here
     while verifying cryptographically. The one exception is a refresh token
     rotated inside the grace window whose successor refresh token has not been
-    rotated yet: it passes, and rotation answers it with that pair. Expiry raises TokenExpiredError, whose
-    own error code lets a client tell "refresh and retry" apart from "this
-    token is not ours"; everything else answers the generic 401, a reuse that
-    ended a session included, which raises RefreshTokenReuseError.
+    rotated yet: it passes, and rotation answers it with that pair. Expiry raises
+    TokenExpiredError, whose own error code lets a client tell "refresh and
+    retry" apart from "this token is not ours"; everything else answers the
+    generic 401, a reuse that ended a session included, which raises
+    RefreshTokenReuseError.
 
     The `Bearer ` prefix is optional - callers hand over whatever the transport
     gave them, header or cookie.

@@ -227,9 +227,9 @@ async def logout_user(
 
     Works with an expired access token, so a client can always log out. An access token
     that is not the session's newest one clears the cookies and leaves the session
-    alive, so refresh before logging out. Ending all
-    sessions needs the newest access token of a live session: with any other the
-    answer is 401 and the cookies stay, so the client can refresh and try again.
+    alive, so refresh before logging out. Ending all sessions needs the newest access
+    token of a live session: with any other the answer is 401 and the cookies stay, so
+    the client can refresh and try again.
     """
     terminate_all_sessions = data is not None and data.terminate_all_sessions
     if identity is not None:
