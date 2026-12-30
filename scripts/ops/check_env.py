@@ -35,8 +35,9 @@ FORBIDDEN_BOOLEANS = {
 # keeps the example value here mails every user a link to their own machine.
 PUBLIC_URL_KEYS = ("PUBLIC_BASE_URL",)
 CORS_ORIGINS_KEY = "CORS_ALLOWED_ORIGINS"
-# The app takes a JSON list or one separated by commas or semicolons.
-CORS_LIST_SYNTAX = re.compile(r"""[\s,;\[\]"'\\]+""")
+# The host of each origin, whatever separates them: the app takes a JSON list or one
+# separated by commas or semicolons.
+CORS_ORIGIN_HOST = re.compile(r"""://(\[[^\]]*\]|[^\s,;:/\[\]"'\\]+)""")
 
 # May not be blank on a deployed box. RESOURCE_PROFILE picks
 # infra/resources/<profile>/; deploy.sh also refuses a name with no profile behind it.
@@ -109,17 +110,28 @@ BACKUP_CIPHER_PASS_PATTERN = re.compile(r"^[A-Za-z0-9]{32,}$")
 # `DEBUG=true # temp` reach as_bool as "true # temp", parse as neither boolean,
 # and pass the gate while the container runs with DEBUG on.
 DOUBLE_QUOTED_VALUE = re.compile(r'"((?:[^"\\]|\\.)*)"')
-SINGLE_QUOTED_VALUE = re.compile(r"'([^']*)'")
+SINGLE_QUOTED_VALUE = re.compile(r"'((?:[^'\\]|\\.)*)'")
+ESCAPED_CHARACTER = re.compile(r"\\(.)")
 INLINE_COMMENT = re.compile(r"\s#")
 # `$name` and `${name}` become that variable, usually nothing, and `$$` becomes `$`.
 COMPOSE_EXPANSION = re.compile(r"\$[A-Za-z_{$]")
 
 
-def parse_value(raw: str) -> str:
+def match_quoted(raw: str) -> tuple[re.Match[str] | None, str]:
+    """The quoted value a raw one starts with, and the characters a backslash
+    escapes in it."""
     value = raw.strip()
-    for quoted in (DOUBLE_QUOTED_VALUE, SINGLE_QUOTED_VALUE):
-        if match := quoted.match(value):
-            return match.group(1)
+    if match := DOUBLE_QUOTED_VALUE.match(value):
+        return match, '"$\\'
+    return SINGLE_QUOTED_VALUE.match(value), "'"
+
+
+def parse_value(raw: str) -> str:
+    match, escapable = match_quoted(raw)
+    if match:
+        return ESCAPED_CHARACTER.sub(
+            lambda escape: escape[1] if escape[1] in escapable else escape[0], match[1]
+        )
     # Split before stripping: in `KEY= # note` the whitespace ahead of "#" is
     # what makes it a comment.
     return INLINE_COMMENT.split(raw, maxsplit=1)[0].strip()
@@ -141,15 +153,28 @@ def parse_env(path: Path) -> dict[str, str]:
     return {key: parse_value(raw) for key, raw in parse_raw_env(path).items()}
 
 
-def collect_expansion_problems(raw_env: dict[str, str]) -> list[str]:
+def collect_quoting_problems(raw_env: dict[str, str]) -> list[str]:
     """Checks raw values (parse_raw_env): the containers would get another value than
-    the one written, and than the one every other check here reads."""
-    return [
-        f"{key} holds a $ that compose expands: put the value in single quotes"
-        for key, raw in sorted(raw_env.items())
-        if not SINGLE_QUOTED_VALUE.match(raw.strip())
-        and COMPOSE_EXPANSION.search(parse_value(raw))
-    ]
+    the one written, or compose would refuse the file and print the value."""
+    problems = []
+    for key, raw in sorted(raw_env.items()):
+        value = raw.strip()
+        match, _ = match_quoted(raw)
+        rest = value[match.end() :].strip() if match else ""
+        if (value[:1] in ("'", '"') and not match) or (rest and rest[0] != "#"):
+            problems.append(
+                f"{key} has an unclosed quote or text after the closing one"
+            )
+        elif value.startswith("'"):
+            continue
+        # A backslash protects a $ in double quotes only.
+        elif COMPOSE_EXPANSION.search(
+            ESCAPED_CHARACTER.sub("_", match[1]) if match else parse_value(raw)
+        ):
+            problems.append(
+                f"{key} holds a $ that compose expands: put the value in single quotes"
+            )
+    return problems
 
 
 def as_bool(value: str) -> bool | None:
@@ -163,10 +188,11 @@ def as_bool(value: str) -> bool | None:
 
 
 def points_at_localhost(value: str) -> bool:
-    hostname = urlparse(value.strip()).hostname
-    if not hostname:
-        return False
-    hostname = hostname.lower()
+    return is_local_hostname(urlparse(value.strip()).hostname or "")
+
+
+def is_local_hostname(hostname: str) -> bool:
+    hostname = hostname.lower().rstrip(".")
     return hostname in LOCAL_HOSTNAMES or hostname.startswith("127.")
 
 
@@ -322,7 +348,8 @@ def collect_problems(example: dict[str, str], actual: dict[str, str]) -> list[st
             problems.append(f"{key} still holds the example value from .env.example")
 
         if key == CORS_ORIGINS_KEY and any(
-            points_at_localhost(origin) for origin in CORS_LIST_SYNTAX.split(value)
+            is_local_hostname(host.strip("[]"))
+            for host in CORS_ORIGIN_HOST.findall(value)
         ):
             problems.append(
                 f"{key} names localhost: list the deployed front-end's origins only"
@@ -354,7 +381,7 @@ def check_env_file() -> None:
         print(f"File not found: {e}")
         raise SystemExit(1) from e
 
-    problems = collect_expansion_problems(parse_raw_env(ENV_FILE))
+    problems = collect_quoting_problems(parse_raw_env(ENV_FILE))
     problems.extend(collect_problems(example, actual))
     if backup_example is not None:
         backup_actual = (

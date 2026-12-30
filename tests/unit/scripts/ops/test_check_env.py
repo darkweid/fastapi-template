@@ -10,6 +10,7 @@ from scripts.ops.check_env import (
     main,
     parse_env,
     parse_raw_env,
+    parse_value,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -122,6 +123,9 @@ def test_a_blank_password_is_reported(key: str) -> None:
         "https://app.example.com,http://localhost:3000",
         "https://app.example.com;http://LOCALHOST",
         r"[\"http://localhost:3000\"]",
+        "http://[::1]:3000",
+        '["http://[::1]:3000"]',
+        "http://localhost.",
     ],
 )
 def test_a_localhost_cors_origin_is_reported(value: str) -> None:
@@ -170,6 +174,11 @@ def test_sentry_without_a_dsn_is_reported(
         ('"pa$word1"', True),
         ("pa${word}1", True),
         ("pa$$word", True),
+        ("pa$$1", True),
+        (r"pa\$word1", True),
+        (r'"pa\$word1"', False),
+        (r'"pa\\$word1"', True),
+        (r"'pa\'$word1'", False),
         ("x'pa$word1'", True),
         ("'pa$word1'", False),
         ("'pa$word1' # note", False),
@@ -200,6 +209,42 @@ def test_a_dollar_compose_expands_is_reported(
     output = capsys.readouterr().out
     assert ("REDIS_PASSWORD holds a $" in output) is expanded
     assert "word" not in output
+
+
+@pytest.mark.parametrize(
+    "raw", ["'hidden", '"hidden', '"hidden$', r"'hidden\'", "'hid' 'den'", '"hid" $den']
+)
+def test_a_value_compose_cannot_read_is_reported_without_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    raw: str,
+) -> None:
+    """compose refuses the file and prints the value, into the log of the deploy."""
+    (tmp_path / ".env.example").write_text("REDIS_PASSWORD=\n")
+    (tmp_path / ".env").write_text(f"REDIS_PASSWORD={raw}\n")
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(SystemExit):
+        main([])
+
+    output = capsys.readouterr().out
+    assert "REDIS_PASSWORD has an unclosed quote" in output
+    assert "hid" not in output
+
+
+@pytest.mark.parametrize(
+    ("raw", "value"),
+    [
+        (r"'it\'s$x'", "it's$x"),
+        (r"'a\$b\\'", r"a\$b\\"),
+        (r'"pa\$word"', "pa$word"),
+        (r'"q\"r\\"', 'q"r\\'),
+        ('"a"  # note', "a"),
+    ],
+)
+def test_a_quoted_value_is_read_as_compose_reads_it(raw: str, value: str) -> None:
+    assert parse_value(raw) == value
 
 
 def test_debug_enabled_is_reported() -> None:
@@ -457,7 +502,7 @@ def test_parse_env_reads_quotes_comments_and_embedded_equals(tmp_path: Path) -> 
         ("PASSWORD=abc#def", "abc#def"),
         ('QUOTED="a # b" # note', "a # b"),
         ("SINGLE='a # b' # note", "a # b"),
-        ('ESCAPED="say \\"hi\\"" # note', 'say \\"hi\\"'),
+        ('ESCAPED="say \\"hi\\"" # note', 'say "hi"'),
         ("EMPTY= # nothing", ""),
     ],
 )
