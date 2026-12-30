@@ -1,22 +1,25 @@
 """Repository rules that need tables the application does not have: a tenant scope,
-a collection loaded by a join.
+a collection loaded by a join, a foreign key that refuses a delete.
 
 The tables live in the transaction of each test and go away with it.
 """
 
 from collections.abc import AsyncGenerator
+import json
 from typing import Any
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import ForeignKey, String, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.core.database.base import Base
 from src.core.database.filters import FilterCondition
 from src.core.database.mixins import IntegerIDMixin, SoftDeleteMixin
-from src.core.database.repositories import SoftDeleteRepository
+from src.core.database.repositories import BaseRepository, SoftDeleteRepository
+from src.core.middleware import handle_postgresql_error
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -35,6 +38,14 @@ class Member(Base, IntegerIDMixin):
     project_id: Mapped[int] = mapped_column(ForeignKey("scope_projects.id"))
 
 
+class Invoice(Base, IntegerIDMixin):
+    __tablename__ = "scope_invoices"
+
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("scope_projects.id", ondelete="RESTRICT")
+    )
+
+
 class ProjectRepository(SoftDeleteRepository[Project]):
     model = Project
 
@@ -44,9 +55,17 @@ class TenantProjectRepository(ProjectRepository):
         return {"tenant": "own", **super()._scope_filters(filters)}
 
 
+class HardDeleteProjectRepository(BaseRepository[Project]):
+    model = Project
+
+
+class MemberRepository(BaseRepository[Member]):
+    model = Member
+
+
 @pytest_asyncio.fixture(loop_scope="session")
 async def session(db_session: AsyncSession) -> AsyncGenerator[AsyncSession]:
-    tables = [model.__table__ for model in (Project, Member)]
+    tables = [model.__table__ for model in (Project, Member, Invoice)]
     connection = await db_session.connection()
     await connection.run_sync(Base.metadata.create_all, tables=tables)
     db_session.add_all(
@@ -98,3 +117,40 @@ async def test_writes_accept_a_collection_loaded_by_a_join(
     assert updated is not None
     assert len(updated.members) == 2
     assert await ProjectRepository().delete(session, id=project_id) is updated
+
+
+@pytest.mark.parametrize("child", [Member, Invoice], ids=["no-action", "restrict"])
+async def test_deleting_a_parent_still_in_use_is_a_conflict(
+    session: AsyncSession, child: type[Member | Invoice]
+) -> None:
+    parent = await session.scalar(
+        select(Project.id).where(
+            Project.tenant == ("own" if child is Member else "foreign"),
+            Project.is_deleted.is_(False),
+        )
+    )
+    if child is Invoice:
+        session.add(Invoice(project_id=parent))
+    await HardDeleteProjectRepository().delete(session, id=parent)
+
+    with pytest.raises(IntegrityError) as caught:
+        await session.flush()
+
+    handled = handle_postgresql_error(caught.value)
+    assert handled.response.status_code == 409
+    assert json.loads(handled.response.body) == {
+        "code": "in_use",
+        "message": "Resource is still in use.",
+    }
+    assert not handled.send_to_sentry
+
+
+async def test_a_missing_parent_is_a_bad_reference(session: AsyncSession) -> None:
+    await MemberRepository().create(session, {"name": "Eve", "project_id": 0})
+
+    with pytest.raises(IntegrityError) as caught:
+        await session.flush()
+
+    handled = handle_postgresql_error(caught.value)
+    assert handled.response.status_code == 400
+    assert json.loads(handled.response.body)["code"] == "invalid_reference"

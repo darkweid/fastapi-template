@@ -217,6 +217,23 @@ def handle_postgresql_error(
             send_to_sentry=False,
             is_server_error=False,
         )
+    # One SQLSTATE covers both ends of a foreign key, and only the server's text,
+    # which is localized, tells them apart, so the statement decides. A RESTRICT
+    # key has a state of its own.
+    if sqlstate == "23001" or (
+        sqlstate == "23503"
+        and (error.statement or "").lstrip().upper().startswith("DELETE")
+    ):
+        return PostgresqlErrorHandlingResult(
+            response=JSONResponse(
+                status_code=409,
+                content=format_error_response(
+                    ErrorCode.IN_USE, "Resource is still in use."
+                ),
+            ),
+            send_to_sentry=False,
+            is_server_error=False,
+        )
     if sqlstate == "23503":  # ForeignKeyViolation
         return PostgresqlErrorHandlingResult(
             response=JSONResponse(
