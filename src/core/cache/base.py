@@ -30,13 +30,11 @@ class BaseCache(ABC):
         *,
         prefix: str,
         default_ttl: int,
-        version_ttl: int,
         enabled: bool,
     ) -> None:
         self._serializer = serializer
         self._prefix = prefix
         self._default_ttl = default_ttl
-        self._version_ttl = version_ttl
         self._enabled = enabled
 
     def _counter_keys(self, key: CacheKey) -> list[str]:
@@ -58,12 +56,6 @@ class BaseCache(ABC):
         if resolved <= 0:
             raise ValueError(
                 f"Cache ttl must be a positive number of seconds, got {resolved}."
-            )
-        if resolved > self._version_ttl:
-            raise ValueError(
-                f"Cache ttl {resolved}s exceeds version_ttl {self._version_ttl}s: "
-                "a value outliving its version counter is unreachable and only "
-                "holds memory until it expires."
             )
         return resolved
 

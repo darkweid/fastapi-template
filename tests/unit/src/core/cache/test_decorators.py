@@ -21,9 +21,7 @@ class AliasedSummary(Base):
 
 @pytest.fixture(autouse=True)
 def runtime_cache() -> InMemoryCache:
-    cache = InMemoryCache(
-        serializer=JsonSerializer(), default_ttl=60, version_ttl=604800
-    )
+    cache = InMemoryCache(serializer=JsonSerializer(), default_ttl=60)
     set_cache(cache)
     yield cache
     reset_cache()

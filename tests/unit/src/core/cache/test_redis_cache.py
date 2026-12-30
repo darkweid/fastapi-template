@@ -39,7 +39,6 @@ def cache(fake_redis: InMemoryRedis) -> RedisCache:
         serializer=JsonSerializer(),
         prefix="cache",
         default_ttl=60,
-        version_ttl=604800,
         # The quiet window would mask a recovery reported by the wrong operation.
         reporter=RedisDegradationReporter("Cache", recovery_quiet_ms=0),
     )
@@ -102,31 +101,6 @@ async def test_tagged_value_key_composes_every_version(
     await cache.set(TAGGED_KEY, {"name": "ada"}, ttl=30)
 
     assert await fake_redis.ttl(await _value_key(fake_redis, TAGGED_KEY)) == 30
-
-
-async def test_write_pushes_every_counter_back_to_the_full_version_ttl(
-    cache: RedisCache, fake_redis: InMemoryRedis
-) -> None:
-    # A counter expiring under a live value makes that value unreachable; the
-    # refresh keeps a namespace that is still written to readable.
-    await cache.set(TAGGED_KEY, {"name": "ada"}, ttl=60)
-    for counter in ("cache-ver:user:1", "cache-tag:users", "cache-tag:roles"):
-        await fake_redis.expire(counter, 10)
-
-    await cache.set(TAGGED_KEY, {"name": "ada"}, ttl=60)
-
-    assert await fake_redis.ttl("cache-ver:user:1") == 604800
-    assert await fake_redis.ttl("cache-tag:users") == 604800
-    assert await fake_redis.ttl("cache-tag:roles") == 604800
-
-
-async def test_write_creates_missing_counters_with_the_version_ttl(
-    cache: RedisCache, fake_redis: InMemoryRedis
-) -> None:
-    await cache.set(KEY, {"name": "ada"}, ttl=60)
-
-    assert await fake_redis.get("cache-ver:user:1") is not None
-    assert await fake_redis.ttl("cache-ver:user:1") == 604800
 
 
 async def test_writes_on_a_pinned_clock_still_start_distinct_generations(
@@ -234,7 +208,6 @@ async def test_disabled_cache_never_touches_redis(fake_redis: InMemoryRedis) -> 
         serializer=JsonSerializer(),
         prefix="cache",
         default_ttl=60,
-        version_ttl=604800,
         enabled=False,
     )
 
@@ -358,7 +331,6 @@ async def test_a_successful_write_reports_recovery_after_the_quiet_window(
         serializer=JsonSerializer(),
         prefix="cache",
         default_ttl=60,
-        version_ttl=604800,
         reporter=RedisDegradationReporter("Cache", clock=lambda: now_ms[0]),
     )
     fake_redis.fail_next_commands(1)

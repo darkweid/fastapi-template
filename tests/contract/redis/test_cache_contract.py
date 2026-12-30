@@ -15,19 +15,17 @@ from tests.fakes.redis import InMemoryRedis
 
 PREFIX = "contract"
 DEFAULT_TTL_SECONDS = 60
-VERSION_TTL_SECONDS = 600
+# Above the reservation's, which a counter starts with.
+LONG_TTL_SECONDS = 600
 SHRUNK_TTL_SECONDS = 5
 
 
-def _cache(
-    redis_client: Redis, *, version_ttl: int = VERSION_TTL_SECONDS
-) -> RedisCache:
+def _cache(redis_client: Redis) -> RedisCache:
     return RedisCache(
         redis_client=redis_client,
         serializer=JsonSerializer(),
         prefix=PREFIX,
         default_ttl=DEFAULT_TTL_SECONDS,
-        version_ttl=version_ttl,
         # The quiet window would mask a recovery reported by the wrong operation.
         reporter=RedisDegradationReporter("Cache", recovery_quiet_ms=0),
     )
@@ -127,12 +125,11 @@ async def test_delete_drops_one_entry(redis_backend: Redis) -> None:
     assert await cache.get(kept) == {"n": 2}
 
 
-async def test_a_write_pushes_its_counters_back_to_the_version_ttl(
+async def test_a_write_raises_its_counters_to_the_value_ttl(
     redis_backend: Redis,
 ) -> None:
-    """A counter expiring under a live value makes that value unreachable; a
-    namespace that is still written to must stay readable, on the generation it
-    already has."""
+    """A counter expiring under a live value makes that value unreachable; it must
+    last as long as the value, on the generation it already has."""
     cache = _cache(redis_backend)
     key = CacheKey("users", "1", tags=("profile",))
     counters = (version_key(PREFIX, "users"), tag_version_key(PREFIX, "profile"))
@@ -141,12 +138,30 @@ async def test_a_write_pushes_its_counters_back_to_the_version_ttl(
     for counter in counters:
         await redis_backend.expire(counter, SHRUNK_TTL_SECONDS)
 
-    await cache.set(CacheKey("users", "2", tags=("profile",)), {"name": "Grace"})
+    await cache.set(
+        CacheKey("users", "2", tags=("profile",)),
+        {"name": "Grace"},
+        ttl=LONG_TTL_SECONDS,
+    )
 
     assert [await redis_backend.get(counter) for counter in counters] == generations
     for counter in counters:
-        assert await redis_backend.ttl(counter) >= VERSION_TTL_SECONDS - 1
+        assert await redis_backend.ttl(counter) >= LONG_TTL_SECONDS - 1
     assert await cache.get(key) == {"name": "Ada"}
+
+
+async def test_a_short_lived_write_does_not_cut_its_counters_short(
+    redis_backend: Redis,
+) -> None:
+    """The counter is shared: lowered to the new value's ttl it would take every
+    longer-lived value of the namespace along."""
+    cache = _cache(redis_backend)
+    await cache.set(CacheKey("users", "1"), {"n": 1}, ttl=LONG_TTL_SECONDS)
+
+    await cache.set(CacheKey("users", "2"), {"n": 2}, ttl=SHRUNK_TTL_SECONDS)
+
+    counter = version_key(PREFIX, "users")
+    assert await redis_backend.ttl(counter) >= LONG_TTL_SECONDS - 1
 
 
 async def test_a_value_misses_once_its_namespace_counter_is_gone(
@@ -209,7 +224,7 @@ async def test_a_retired_value_stays_unreachable_after_a_sibling_write(
     assert await cache.get(key) is None
 
 
-async def test_a_write_starts_absent_counters_with_the_version_ttl(
+async def test_a_write_starts_absent_counters_that_outlast_the_value(
     redis_backend: Redis,
 ) -> None:
     """A generation is the server clock in microseconds: digits only, never the
@@ -221,13 +236,17 @@ async def test_a_write_starts_absent_counters_with_the_version_ttl(
         tag_version_key(PREFIX, "team"),
     )
 
-    await cache.set(CacheKey("users", "1", tags=("profile", "team")), {"n": 1})
+    await cache.set(
+        CacheKey("users", "1", tags=("profile", "team")),
+        {"n": 1},
+        ttl=LONG_TTL_SECONDS,
+    )
 
     for counter in counters:
         generation = await redis_backend.get(counter)
         assert generation is not None and generation.isdigit()
         assert len(generation) >= 16
-        assert await redis_backend.ttl(counter) >= VERSION_TTL_SECONDS - 1
+        assert await redis_backend.ttl(counter) >= LONG_TTL_SECONDS - 1
 
 
 async def test_invalidation_deletes_only_the_named_counters(
@@ -357,9 +376,9 @@ async def test_a_reservation_returns_the_generations_it_started(
     for counter in RACE_COUNTERS:
         remaining = await redis_backend.ttl(counter)
         assert RESERVATION_TTL_SECONDS - 1 <= remaining <= RESERVATION_TTL_SECONDS
-    await cache.set_reserved(RACE_KEY, '{"n": 1}', reservation)
+    await cache.set_reserved(RACE_KEY, '{"n": 1}', reservation, ttl=LONG_TTL_SECONDS)
     for counter in RACE_COUNTERS:
-        assert await redis_backend.ttl(counter) >= VERSION_TTL_SECONDS - 1
+        assert await redis_backend.ttl(counter) >= LONG_TTL_SECONDS - 1
     assert await cache.get(RACE_KEY) == {"n": 1}
 
 
@@ -404,8 +423,8 @@ async def test_a_value_is_not_stored_once_any_counter_restarted(
 async def test_a_factory_that_raises_leaves_only_short_lived_counters(
     redis_backend: Redis,
 ) -> None:
-    """A scan over missing ids reserves a namespace per id and stores nothing; at
-    the version ttl that fills a Redis that evicts nothing."""
+    """A scan over missing ids reserves a namespace per id and stores nothing; long
+    lived, those counters fill a Redis that evicts nothing."""
 
     async def missing() -> None:
         raise LookupError
@@ -415,17 +434,6 @@ async def test_a_factory_that_raises_leaves_only_short_lived_counters(
 
     for counter in RACE_COUNTERS:
         assert 0 < await redis_backend.ttl(counter) <= RESERVATION_TTL_SECONDS
-
-
-async def test_a_reservation_does_not_outlive_the_version_ttl(
-    redis_backend: Redis,
-) -> None:
-    cache = _cache(redis_backend, version_ttl=DEFAULT_TTL_SECONDS)
-
-    await cache.reserve(RACE_KEY)
-
-    for counter in RACE_COUNTERS:
-        assert 0 < await redis_backend.ttl(counter) <= DEFAULT_TTL_SECONDS
 
 
 async def test_a_reservation_extends_a_counter_about_to_expire(
@@ -468,12 +476,12 @@ async def test_a_reservation_leaves_a_longer_lived_counter_alone(
 ) -> None:
     """A counter cut short would take the values stored under it along."""
     cache = _cache(redis_backend)
-    await cache.set(RACE_KEY, {"n": 1})
+    await cache.set(RACE_KEY, {"n": 1}, ttl=LONG_TTL_SECONDS)
 
     await cache.reserve(RACE_KEY)
 
     for counter in RACE_COUNTERS:
-        assert await redis_backend.ttl(counter) >= VERSION_TTL_SECONDS - 1
+        assert await redis_backend.ttl(counter) >= LONG_TTL_SECONDS - 1
 
 
 async def test_a_value_is_not_stored_once_its_reservation_expired(

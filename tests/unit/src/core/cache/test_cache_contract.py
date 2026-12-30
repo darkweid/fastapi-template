@@ -26,7 +26,6 @@ KEY = CacheKey(namespace="user:1", suffix="summary")
 OTHER_KEY = CacheKey(namespace="user:1", suffix="contacts")
 TAGGED_KEY = CacheKey(namespace="user:1", suffix="summary", tags=("users",))
 OTHER_TAGGED_KEY = CacheKey(namespace="user:2", suffix="summary", tags=("users",))
-VERSION_TTL = 604800
 
 
 class Sample(Base):
@@ -49,13 +48,11 @@ def make_cache(
             serializer=JsonSerializer(),
             prefix="cache",
             default_ttl=60,
-            version_ttl=VERSION_TTL,
         )
     return partial(
         InMemoryCache,
         serializer=JsonSerializer(),
         default_ttl=60,
-        version_ttl=VERSION_TTL,
     )
 
 
@@ -224,11 +221,6 @@ async def test_non_positive_ttl_is_rejected(cache: Cache, ttl: int) -> None:
 
     with pytest.raises(ValueError, match="positive"):
         await cache.set_raw(KEY, '{"name": "ada"}', ttl=ttl)
-
-
-async def test_ttl_above_version_ttl_is_rejected(cache: Cache) -> None:
-    with pytest.raises(ValueError, match="version_ttl"):
-        await cache.set(KEY, {"name": "ada"}, ttl=VERSION_TTL + 1)
 
 
 async def test_get_or_set_runs_the_factory_once(cache: Cache) -> None:

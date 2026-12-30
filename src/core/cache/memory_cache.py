@@ -32,7 +32,6 @@ class InMemoryCache(BaseCache):
         serializer: Serializer,
         *,
         default_ttl: int,
-        version_ttl: int,
         prefix: str = "cache",
         enabled: bool = True,
     ) -> None:
@@ -40,7 +39,6 @@ class InMemoryCache(BaseCache):
             serializer,
             prefix=prefix,
             default_ttl=default_ttl,
-            version_ttl=version_ttl,
             enabled=enabled,
         )
         self._entries: dict[str, _Entry] = {}

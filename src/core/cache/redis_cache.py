@@ -44,7 +44,7 @@ class RedisCache(BaseCache):
     key composes from - the namespace and each of its tags - and touching the
     value happen in a single round trip. Transport failures and OOM refusals are
     swallowed (a cache outage must not fail a request); programmer errors -
-    unserializable values, a ttl outside (0, version_ttl], a rejected command -
+    unserializable values, a ttl that is not positive, a rejected command -
     are raised. Only a stored value reports recovery.
     """
 
@@ -55,7 +55,6 @@ class RedisCache(BaseCache):
         *,
         prefix: str,
         default_ttl: int,
-        version_ttl: int,
         enabled: bool = True,
         reporter: RedisDegradationReporter | None = None,
     ) -> None:
@@ -63,7 +62,6 @@ class RedisCache(BaseCache):
             serializer,
             prefix=prefix,
             default_ttl=default_ttl,
-            version_ttl=version_ttl,
             enabled=enabled,
         )
         self._redis = redis_client
@@ -99,7 +97,7 @@ class RedisCache(BaseCache):
             versions = await self._eval(
                 CACHE_RESERVE_SCRIPT,
                 counters,
-                str(min(self._version_ttl, RESERVATION_TTL_SECONDS)),
+                str(RESERVATION_TTL_SECONDS),
             )
         except FAIL_OPEN_ERRORS as error:
             self._on_counters_outage("reserve", counters, error)
@@ -119,7 +117,6 @@ class RedisCache(BaseCache):
                 key.suffix,
                 raw,
                 str(ttl),
-                str(self._version_ttl),
                 *reservation,
             )
         except FAIL_OPEN_ERRORS as error:

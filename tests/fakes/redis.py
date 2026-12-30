@@ -477,7 +477,7 @@ class InMemoryRedis:
 
     def _eval_cache_set(self, counters: list[str], *args: Any) -> int:
         self.cache_eval_calls += 1
-        reserved = [_normalize_value(version) for version in args[5:]]
+        reserved = [_normalize_value(version) for version in args[4:]]
         if self._cache_versions(counters) != reserved:
             return 0
         self._refuse_write_when_full()
@@ -486,7 +486,8 @@ class InMemoryRedis:
         )
         self._write(key, _normalize_value(args[2]), ttl_seconds=int(args[3]))
         for counter in counters:
-            self._expire(counter, int(args[4]))
+            if self._expires[counter] < _now() + int(args[3]):
+                self._expire(counter, int(args[3]))
         return 1
 
     def _eval_cache_delete(self, counters: list[str], *args: Any) -> int:

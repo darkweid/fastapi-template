@@ -21,7 +21,6 @@ def cache() -> InMemoryCache:
     return InMemoryCache(
         serializer=JsonSerializer(),
         default_ttl=60,
-        version_ttl=604800,
     )
 
 
