@@ -20,12 +20,24 @@ class WaitingConnectionPool(BlockingConnectionPool):
     Queues callers above `max_connections` for up to `timeout` seconds.
 
     Raises `MaxConnectionsError` when the wait runs out, where redis-py raises the
-    same bare `ConnectionError` as for an unreachable Redis.
+    same bare `ConnectionError` as for an unreachable Redis. `aclose` fails the
+    callers still in the queue, which would open a released connection again.
     """
+
+    _is_closed = False
+
+    async def aclose(self) -> None:
+        self._is_closed = True
+        async with self._condition:
+            self._condition.notify_all()
+        await super().aclose()
 
     def can_get_connection(self) -> bool:
         # The wait loop evaluates this in the waiting task itself.
         is_free = bool(super().can_get_connection())
+        if self._is_closed and (_waiting_for_connection.get() or not is_free):
+            _waiting_for_connection.set(False)
+            raise redis_exc.ConnectionError("The Redis client is closed")
         _waiting_for_connection.set(not is_free)
         return is_free
 
