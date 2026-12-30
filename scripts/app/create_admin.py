@@ -106,7 +106,7 @@ async def ensure_admin(
         # Locked: a second run waits here and finds the admin the first one made,
         # and a sign-in holding the row has its session in Redis before the wipe.
         existing_user = await uow.users.get_single(
-            uow.session, for_update=True, populate_existing=True, email=normalized_email
+            uow.session, for_update=True, email=normalized_email
         )
         if existing_user and existing_user.role == UserRole.ADMIN:
             logger.warning(

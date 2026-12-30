@@ -225,8 +225,9 @@ async def test_base_repository_get_single_applies_for_update_scope() -> None:
     await repo.get_single(session=session, for_update=True, id=1)
 
     query = session.execute.await_args.args[0]
-    assert query._for_update_arg is not None
-    assert query._for_update_arg.of == [RepositoryModel.__table__.c.id]
+    compiled = str(query.compile(dialect=postgresql.dialect()))
+    assert compiled.endswith("FOR NO KEY UPDATE OF repository_models")
+    assert query.get_execution_options()["populate_existing"] is True
 
 
 @pytest.mark.asyncio
@@ -339,8 +340,11 @@ async def test_base_repository_get_list_applies_for_update_scope() -> None:
     await repo.get_list(session=session, for_update=True)
 
     query = session.execute.await_args.args[0]
-    assert query._for_update_arg is not None
-    assert query._for_update_arg.of == [RepositoryModel.__table__.c.id]
+    compiled = str(query.compile(dialect=postgresql.dialect()))
+    # One lock order for every caller, or two lists over the same rows deadlock.
+    assert "ORDER BY repository_models.id ASC" in compiled
+    assert compiled.endswith("FOR NO KEY UPDATE OF repository_models")
+    assert query.get_execution_options()["populate_existing"] is True
 
 
 @pytest.mark.asyncio
@@ -856,6 +860,23 @@ async def test_soft_delete_repository_batch_soft_delete_requires_filters_async()
 
 
 @pytest.mark.asyncio
+async def test_soft_delete_repository_batch_soft_delete_needs_more_than_any_state() -> (
+    None
+):
+    """ANY_STATE opts out of a filter; alone it would delete the whole table."""
+    repo = RepositorySoftDeleteRepository()
+    session = RepositorySession()
+
+    with pytest.raises(ValueError):
+        await repo.batch_soft_delete(
+            session=session,
+            filters=FilterCondition(eq={"is_deleted": repository_module.ANY_STATE}),
+        )
+
+    session.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_soft_delete_repository_batch_soft_delete_validates_filters_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1074,8 +1095,7 @@ async def test_an_update_that_finds_nothing_logs_the_filter_names_only(
 ) -> None:
     repo = RepositorySoftDeleteRepository()
     session = RepositorySession()
-    session.execute.return_value = MagicMock()
-    session.execute.return_value.scalar_one_or_none.return_value = None
+    session.execute.return_value = FakeResult(items=[])
 
     with capture_logger(caplog, repository_module.logger):
         await repo.update(session, {"name": "x"}, name="secret@example.com")

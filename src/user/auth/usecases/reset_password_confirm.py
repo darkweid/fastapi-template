@@ -98,7 +98,6 @@ class ResetPasswordConfirmUseCase:
             locked_user = await uow.users.get_single(
                 uow.session,
                 for_update=True,
-                populate_existing=True,
                 email=normalized_email,
             )
             if not locked_user or account_blocked(locked_user):

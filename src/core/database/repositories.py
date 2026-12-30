@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any, Generic, TypeVar, cast
 
 from sqlalchemy import (
@@ -222,6 +223,7 @@ class BaseRepository(Generic[T]):
     ) -> T | None:
         """Retrieve a single record using the provided session.
 
+        `for_update=True` locks the row FOR NO KEY UPDATE and reads it fresh.
         `populate_existing=True` overwrites an instance the session already
         holds, relationships included. Without it an eager option skips a
         relationship that is loaded already, so a re-read after changing a
@@ -234,7 +236,7 @@ class BaseRepository(Generic[T]):
             query = query.options(*eager)
         if for_update:
             query = self._apply_for_update(query)
-        if populate_existing:
+        elif populate_existing:
             query = query.execution_options(populate_existing=True)
 
         result = await session.execute(query)
@@ -248,7 +250,12 @@ class BaseRepository(Generic[T]):
         conditions: FilterCondition | None = None,
         **filters: Any,
     ) -> list[T]:
-        """Retrieve a list of records using the provided session without pagination."""
+        """Retrieve a list of records using the provided session without pagination.
+
+        `for_update=True` locks as in `get_single` and returns the rows by
+        ascending primary key: callers that lock overlapping rows in different
+        orders deadlock.
+        """
         filters = self._scope_filters(filters)
         where_clauses = (
             conditions.build_where_clauses(self.model)
@@ -259,8 +266,11 @@ class BaseRepository(Generic[T]):
         if eager:
             query = query.options(*eager)
         if for_update:
-            query = self._apply_for_update(query)
-        query = self._apply_default_ordering(query)
+            query = self._apply_for_update(query).order_by(
+                *(column.asc() for column in self._primary_key_columns())
+            )
+        else:
+            query = self._apply_default_ordering(query)
 
         result = await session.execute(query)
         return list(result.unique().scalars().all())
@@ -361,8 +371,8 @@ class BaseRepository(Generic[T]):
                 f"Unknown fields for {self.model.__name__}: {sorted(unknown_fields)}"
             )
         try:
-            result = await session.execute(self._locked_select(filters, key_share=True))
-            instance: T | None = result.scalar_one_or_none()
+            result = await session.execute(self._locked_select(filters))
+            instance: T | None = result.unique().scalar_one_or_none()
             if instance:
                 for key, value in data.items():
                     setattr(instance, key, value)
@@ -399,8 +409,10 @@ class BaseRepository(Generic[T]):
         self._ensure_filters_present(filters)
         filters = self._scope_filters(filters)
         try:
-            result = await session.execute(self._locked_select(filters))
-            instance: T | None = result.scalar_one_or_none()
+            result = await session.execute(
+                self._locked_select(filters, key_share=False)
+            )
+            instance: T | None = result.unique().scalar_one_or_none()
             if instance:
                 await session.delete(instance)
                 if commit:
@@ -420,36 +432,44 @@ class BaseRepository(Generic[T]):
             raise
 
     def _locked_select(
-        self, filters: dict[str, Any], *, key_share: bool = False
+        self, filters: dict[str, Any], *, key_share: bool = True
     ) -> Select[Any]:
         # The flush writes by primary key alone, so only the lock keeps the
-        # filters true until then. `populate_existing`: an instance the session
-        # already holds would otherwise keep values older than the lock, and
-        # assigning one equal to them emits no UPDATE.
-        # `key_share` takes FOR NO KEY UPDATE, the lock an UPDATE takes itself:
-        # FOR UPDATE also waits for every transaction that inserted a child row,
-        # so two that did and then write the parent would deadlock.
-        query: Select[Any] = self._apply_for_update(
+        # filters true until then.
+        return self._apply_for_update(
             select(self.model).filter_by(**filters), key_share=key_share
         )
-        return query.execution_options(populate_existing=True)
 
     @staticmethod
     def _ensure_filters_present(filters: dict[str, Any]) -> None:
         if not filters:
             raise ValueError("At least one filter must be provided for update/delete")
 
-    def _apply_for_update(self, query: Any, *, key_share: bool = False) -> Any:
-        """Limit row locking to the current model table to avoid outer-join issues."""
+    def _primary_key_columns(self) -> tuple[ColumnElement[Any], ...]:
         # cast, not plain attribute access: SQLAlchemy's declarative stubs type
         # __table__ narrowly enough that direct access loses .primary_key.columns.
         table = cast(Table, self.model.__table__)
-        pk_columns = tuple(
+        return tuple(
             cast("ColumnElement[Any]", column) for column in table.primary_key.columns
         )
-        if pk_columns:
-            return query.with_for_update(of=pk_columns, key_share=key_share)
-        return query.with_for_update(of=(table,), key_share=key_share)
+
+    def _apply_for_update(
+        self, query: Select[Any], *, key_share: bool = True
+    ) -> Select[Any]:
+        """
+        Lock the rows of the model's own table, not of an outer join, and read
+        them fresh: an instance the session already holds would otherwise keep
+        values older than the lock, and assigning one equal to them emits no
+        UPDATE.
+
+        `key_share` takes FOR NO KEY UPDATE, the lock an UPDATE takes itself. FOR
+        UPDATE, which only a hard delete needs, also waits for every transaction
+        that inserted a child row, so two that did and then lock the parent
+        would deadlock.
+        """
+        return query.with_for_update(
+            of=self._primary_key_columns(), key_share=key_share
+        ).execution_options(populate_existing=True)
 
     def _apply_default_ordering(
         self,
@@ -496,8 +516,8 @@ class SoftDeleteRepository(BaseRepository[T], Generic[T]):
         # write when it was the caller's only condition.
         self._ensure_filters_present(filters)
         try:
-            result = await session.execute(self._locked_select(filters, key_share=True))
-            instance: T | None = result.scalar_one_or_none()
+            result = await session.execute(self._locked_select(filters))
+            instance: T | None = result.unique().scalar_one_or_none()
             if instance:
                 # cast, not plain attribute access: T is bound to the declarative
                 # base only, not to SoftDeleteMixin, so mypy cannot see these
@@ -533,15 +553,7 @@ class SoftDeleteRepository(BaseRepository[T], Generic[T]):
             self._ensure_commit_allowed(session)
         if not filters.has_conditions():
             raise ValueError("At least one filter condition must be provided")
-        merged = FilterCondition(
-            eq={**{"is_deleted": False}, **filters.eq},
-            ne=filters.ne,
-            lt=filters.lt,
-            gt=filters.gt,
-            lte=filters.lte,
-            gte=filters.gte,
-            in_=filters.in_,
-        )
+        merged = replace(filters, eq=self._scope_filters(dict(filters.eq)))
         try:
             stmt = update(self.model).values(is_deleted=True, deleted_at=get_utc_now())
             for clause in merged.build_where_clauses(self.model):

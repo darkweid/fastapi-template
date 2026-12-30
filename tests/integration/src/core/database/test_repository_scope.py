@@ -1,0 +1,100 @@
+"""Repository rules that need tables the application does not have: a tenant scope,
+a collection loaded by a join.
+
+The tables live in the transaction of each test and go away with it.
+"""
+
+from collections.abc import AsyncGenerator
+from typing import Any
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import ForeignKey, String, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from src.core.database.base import Base
+from src.core.database.filters import FilterCondition
+from src.core.database.mixins import IntegerIDMixin, SoftDeleteMixin
+from src.core.database.repositories import SoftDeleteRepository
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+class Project(Base, IntegerIDMixin, SoftDeleteMixin):
+    __tablename__ = "scope_projects"
+
+    tenant: Mapped[str] = mapped_column(String(10))
+    members: Mapped[list[Member]] = relationship(lazy="joined", passive_deletes="all")
+
+
+class Member(Base, IntegerIDMixin):
+    __tablename__ = "scope_members"
+
+    name: Mapped[str] = mapped_column(String(10))
+    project_id: Mapped[int] = mapped_column(ForeignKey("scope_projects.id"))
+
+
+class ProjectRepository(SoftDeleteRepository[Project]):
+    model = Project
+
+
+class TenantProjectRepository(ProjectRepository):
+    def _scope_filters(self, filters: dict[str, Any]) -> dict[str, Any]:
+        return {"tenant": "own", **super()._scope_filters(filters)}
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def session(db_session: AsyncSession) -> AsyncGenerator[AsyncSession]:
+    tables = [model.__table__ for model in (Project, Member)]
+    connection = await db_session.connection()
+    await connection.run_sync(Base.metadata.create_all, tables=tables)
+    db_session.add_all(
+        [
+            Project(tenant="own", members=[Member(name="Ada"), Member(name="Bob")]),
+            Project(tenant="own", members=[Member(name="Bob")]),
+            Project(tenant="own", is_deleted=True),
+            Project(tenant="foreign"),
+        ]
+    )
+    await db_session.flush()
+    db_session.expunge_all()
+    yield db_session
+    await db_session.rollback()
+
+
+async def test_a_batch_delete_stays_inside_the_scope(session: AsyncSession) -> None:
+    deleted = await TenantProjectRepository().batch_soft_delete(
+        session, FilterCondition(gte={"id": 0})
+    )
+
+    assert deleted == 2
+    assert await ProjectRepository().count(session) == 1
+    assert await ProjectRepository().count(session, tenant="foreign") == 1
+
+
+async def test_count_and_a_strict_exists_see_only_matching_rows(
+    session: AsyncSession,
+) -> None:
+    projects = ProjectRepository()
+
+    assert await projects.count(session, tenant="own") == 2
+    assert await projects.exists(session, strict_single=True, tenant="foreign")
+    assert not await projects.exists(session, strict_single=True, tenant="own")
+    assert not await projects.exists(session, strict_single=True, tenant="missing")
+    assert not await projects.exists(session, tenant="missing")
+
+
+async def test_writes_accept_a_collection_loaded_by_a_join(
+    session: AsyncSession,
+) -> None:
+    project_id = await session.scalar(
+        select(Member.project_id).group_by(Member.project_id).having(func.count() == 2)
+    )
+
+    updated = await ProjectRepository().update(
+        session, {"tenant": "new"}, id=project_id
+    )
+    assert updated is not None
+    assert len(updated.members) == 2
+    assert await ProjectRepository().delete(session, id=project_id) is updated

@@ -307,7 +307,6 @@ async def test_a_password_changed_before_the_lock_refuses_the_sign_in(
     issue.assert_not_awaited()
     assert get_single.await_args_list[1].kwargs == {
         "for_update": True,
-        "populate_existing": True,
         "id": user.id,
     }
     uow.commit.assert_awaited_once()

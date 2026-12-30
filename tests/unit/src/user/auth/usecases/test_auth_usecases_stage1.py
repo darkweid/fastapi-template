@@ -735,7 +735,7 @@ async def test_reset_password_confirm_refuses_a_blocked_account(
     assert result == SuccessResponse(success=False)
     hashed.assert_awaited_once()
     users_repo.get_single.assert_awaited_once_with(
-        fake_session, for_update=True, populate_existing=True, email=user.email
+        fake_session, for_update=True, email=user.email
     )
     users_repo.update.assert_not_awaited()
     wipe.assert_not_awaited()

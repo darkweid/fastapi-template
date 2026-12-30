@@ -113,7 +113,6 @@ class VerifyEmailUseCase:
             row = await uow.users.get_single(
                 uow.session,
                 for_update=True,
-                populate_existing=True,
                 email=email,
             )
             user = self._pending_account(row, email)

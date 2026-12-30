@@ -93,7 +93,7 @@ class UpdateUserPasswordUseCase:
         new_password_hash = await hash_password(data.password)
         async with self.uow as uow:
             locked_user = await uow.users.get_single(
-                uow.session, for_update=True, populate_existing=True, id=user_id
+                uow.session, for_update=True, id=user_id
             )
             if not locked_user:
                 logger.info("[UpdateUserPassword] User deleted during the change.")

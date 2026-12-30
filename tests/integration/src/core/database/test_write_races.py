@@ -230,7 +230,22 @@ async def test_a_repository_delete_deletes_nothing_its_filters_no_longer_match(
     assert stored.is_deleted is False
 
 
-@pytest.mark.parametrize("write", ["update", "soft-delete"])
+@pytest.mark.parametrize("read", ["get_single", "get_list"])
+async def test_a_locked_read_returns_what_the_lock_returned(
+    race: Race, read: str
+) -> None:
+    async def locked_title(session: AsyncSession) -> str:
+        async with session.begin():
+            found = await getattr(NoteRepository(), read)(
+                session, for_update=True, id=race.note.id
+            )
+            note: Note = found[0] if read == "get_list" else found
+            return note.title
+
+    assert await race(Note, {"title": "Meanwhile"}, locked_title) == "Meanwhile"
+
+
+@pytest.mark.parametrize("write", ["update", "soft-delete", "locked-read"])
 async def test_transactions_that_inserted_children_can_both_write_the_parent(
     race: Race, write: str
 ) -> None:
@@ -244,6 +259,10 @@ async def test_transactions_that_inserted_children_can_both_write_the_parent(
             session.add(Note(title=name, content="", owner_id=race.owner.id))
             await session.flush()
             await both_inserted.wait()
+            if write == "locked-read":
+                return await users.get_single(
+                    session, for_update=True, id=race.owner.id
+                )
             if write == "update":
                 return await users.update(
                     session, {"first_name": name}, id=race.owner.id
@@ -254,7 +273,7 @@ async def test_transactions_that_inserted_children_can_both_write_the_parent(
         results = await asyncio.gather(transaction("first"), transaction("second"))
 
     # The second soft delete waits, then finds no active row.
-    assert results.count(None) == (0 if write == "update" else 1)
+    assert results.count(None) == (1 if write == "soft-delete" else 0)
     async with race.sessions() as session:
         titles = await session.scalars(
             select(Note.title).where(Note.owner_id == race.owner.id)

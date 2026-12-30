@@ -143,7 +143,6 @@ class LoginUserUseCase:
             user = await uow.users.get_single(
                 uow.session,
                 for_update=True,
-                populate_existing=True,
                 id=candidate.id,
             )
             if user is None or not await password_still_matches(
