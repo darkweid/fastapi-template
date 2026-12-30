@@ -166,6 +166,16 @@ def test_an_example_mail_value_is_reported(key: str) -> None:
     ]
 
 
+def test_the_example_login_as_the_sender_is_reported() -> None:
+    """It is a well-formed address, so the address check alone lets it through."""
+    example = parse_env(REPO_ROOT / ".env.example")
+    actual = _deployable_env() | {"EMAIL_FROM_ADDRESS": example["EMAIL_USER"]}
+
+    assert collect_problems(EXAMPLE, actual) == [
+        "EMAIL_FROM_ADDRESS still holds the example value from .env.example"
+    ]
+
+
 @pytest.mark.parametrize("key", ["POSTGRES_PASSWORD", "REDIS_PASSWORD"])
 def test_a_blank_password_is_reported(key: str) -> None:
     """Redis does not start on `--requirepass` with nothing after it."""

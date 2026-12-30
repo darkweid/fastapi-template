@@ -51,7 +51,11 @@ REQUIRED_IN_DEPLOY_KEYS = (RESOURCE_PROFILE_KEY, "POSTGRES_PASSWORD", "REDIS_PAS
 
 # No secrets, so nothing else tells them from a real value. Spelled out rather than
 # read from .env.example, which a fork fills with its own.
-EXAMPLE_MAIL_VALUES = {"EMAIL_USER": "user@gmail.com", "EMAIL_FROM_NAME": "string"}
+EXAMPLE_MAIL_VALUES = {
+    "EMAIL_USER": "user@gmail.com",
+    "EMAIL_FROM_ADDRESS": "user@gmail.com",
+    "EMAIL_FROM_NAME": "string",
+}
 
 # `make init-project` renames these to the project; a box still carrying the
 # template's name accepts tokens of every other fork that skipped it too.
