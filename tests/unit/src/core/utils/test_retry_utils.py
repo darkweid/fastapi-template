@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Awaitable
 from unittest.mock import AsyncMock, Mock
 
@@ -39,7 +40,7 @@ def test_with_retries_sync_success(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("src.core.utils.retry.time.sleep", sleep_mock)
 
     counter = SyncCounter(fail_times=2, result=7)
-    wrapped = with_retries(max_retries=3, delay=1)(counter.run)
+    wrapped = with_retries(ValueError, max_attempts=3, delay=1)(counter.run)
 
     result = wrapped()
 
@@ -54,7 +55,7 @@ async def test_with_retries_async_success(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr("src.core.utils.retry.asyncio.sleep", sleep_mock)
 
     counter = AsyncCounter(fail_times=1, result=5)
-    wrapped = with_retries(max_retries=2, delay=1)(counter.run)
+    wrapped = with_retries(ValueError, max_attempts=2, delay=1)(counter.run)
 
     result = await wrapped()
 
@@ -71,13 +72,48 @@ async def test_with_retries_async_raises_after_max(
     monkeypatch.setattr("src.core.utils.retry.asyncio.sleep", sleep_mock)
 
     counter = AsyncCounter(fail_times=3, result=1)
-    wrapped = with_retries(max_retries=2, delay=1)(counter.run)
+    wrapped = with_retries(ValueError, max_attempts=2, delay=1)(counter.run)
 
     with pytest.raises(ValueError, match="fail"):
         await wrapped()
 
     assert counter.calls == 2
     sleep_mock.assert_awaited_once()
+
+
+@pytest.mark.parametrize("counter_class", [SyncCounter, AsyncCounter])
+async def test_an_error_the_caller_did_not_name_is_not_retried(
+    counter_class: type[SyncCounter | AsyncCounter],
+) -> None:
+    """A bug or a refusal repeated three times only hides behind the pauses."""
+    counter = counter_class(fail_times=1, result=1)
+
+    with pytest.raises(ValueError, match="fail"):
+        outcome = with_retries((TimeoutError, ConnectionError))(counter.run)()
+        if isinstance(outcome, Awaitable):
+            await outcome
+
+    assert counter.calls == 1
+
+
+async def test_a_cancelled_call_is_not_repeated() -> None:
+    calls: list[int] = []
+
+    async def cancelled() -> None:
+        calls.append(1)
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await with_retries(Exception)(cancelled)()
+
+    assert calls == [1]
+
+
+@pytest.mark.parametrize("max_attempts", [0, -1])
+def test_a_function_that_would_never_run_is_refused(max_attempts: int) -> None:
+    """It used to return None without a call."""
+    with pytest.raises(ValueError, match="max_attempts"):
+        with_retries(ValueError, max_attempts=max_attempts)
 
 
 @pytest.mark.parametrize("kind", ["sync", "async"])
@@ -96,7 +132,7 @@ async def test_with_retries_logs_no_error_text(
         capture_logger(caplog, retry_module.logger),
         pytest.raises(ValueError, match="fail"),
     ):
-        outcome = with_retries(max_retries=2, delay=0)(counter.run)()
+        outcome = with_retries(ValueError, max_attempts=2, delay=0)(counter.run)()
         if isinstance(outcome, Awaitable):
             await outcome
 
