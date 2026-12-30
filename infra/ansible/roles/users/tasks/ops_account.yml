@@ -21,3 +21,22 @@
     group: root
     mode: "0440"
     validate: /usr/sbin/visudo -cf %s
+
+# authorized_key would set the mode of the link's target, which may be another
+# account's file, and put a file of its own in place of the link.
+- name: Look at the key files this role writes
+  ansible.builtin.stat:
+    path: "/home/{{ item }}/.ssh/authorized_keys"
+  loop: [ops, deploy]
+  register: users_key_files
+
+- name: Refuse a key file that is a link
+  ansible.builtin.assert:
+    that: not (item.stat.islnk | default(false))
+    fail_msg: >-
+      /home/{{ item.item }}/.ssh/authorized_keys is a symbolic link. No key was changed.
+      Replace the link with a file that holds the same keys, and run this again.
+    quiet: true
+  loop: "{{ users_key_files.results }}"
+  loop_control:
+    label: "{{ item.item }}"

@@ -161,7 +161,8 @@ run first logs in with only the listed keys accepted, and then writes the list. 
 that login fails - your own key is not on the list, has a typo or is of a type the
 server's sshd does not accept - the run stops and no key was changed: fix the list
 and run it again. To replace your own key, have the new private key available to ssh
-before the run. A hardware key has 60 seconds to be touched.
+before the run. A hardware key has 60 seconds to be touched. An `authorized_keys` that
+is a symbolic link stops the run too: put a file with the same keys in its place.
 
 That login comes through the server itself, so a key with a `from=` or `command=`
 option never passes it, even when the option is right: run a change of the list with

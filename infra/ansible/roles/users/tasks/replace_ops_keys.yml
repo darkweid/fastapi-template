@@ -8,23 +8,40 @@
   check_mode: true
   register: users_ops_keys_difference
 
-# The sshd role stops reading it, so a key that is only there needs the same proof.
-- name: Look for keys in authorized_keys2
-  ansible.builtin.file:
+- name: Look for authorized_keys2
+  ansible.builtin.stat:
     path: /home/ops/.ssh/authorized_keys2
-    state: absent
-  check_mode: true
   register: users_ops_second_file
+
+# For the address this run comes from, so a Match block counts as it will at the
+# next login.
+- name: Read what the server requires of a key
+  ansible.builtin.shell: >-
+    sudo -n /usr/sbin/sshd -T
+    -C "user=ops,host=${SSH_CONNECTION%% *},addr=${SSH_CONNECTION%% *}"
+  become: false
+  register: users_ops_sshd_effective
+  changed_when: false
+  check_mode: false
+  failed_when: >-
+    users_ops_sshd_effective.rc != 0
+    or (users_ops_key_settings + ['authorizedkeysfile'])
+    | difference(users_ops_sshd_effective.stdout_lines | map('split') | map('first')) != []
 
 # Before the first write: authorized_key replaces an entry whose options differ, so
 # even adding a listed key can break the one in use. The operator may also hold both
 # an old and a new key, and the old one opens every ordinary login. So this login goes
 # to an sshd of its own, started through the connection that already works, which
-# accepts the listed keys and nothing else.
+# accepts the listed keys and nothing else. The sshd role leaves authorized_keys as the
+# only file sshd reads, so a key that is in another one needs the same proof.
 - name: Prove a login with a listed key
   when:
-    - users_ops_keys_difference is changed or users_ops_second_file is changed
+    - users_ops_keys_difference is changed or users_ops_other_key_files != []
     - not ansible_check_mode
+  vars:
+    users_ops_other_key_files: >-
+      {{ (users_ops_sshd_effective.stdout_lines | select('match', 'authorizedkeysfile ') | first).split()[1:]
+         | difference(['.ssh/authorized_keys'] + ([] if users_ops_second_file.stat.exists else ['.ssh/authorized_keys2'])) }}
   block:
     - name: Write the listed keys to a file of their own
       ansible.posix.authorized_key:
@@ -33,20 +50,6 @@
         manage_dir: false
         key: "{{ users_ops_authorized_keys | join('\n') }}"
         exclusive: true
-
-    # For the address this run comes from, so a Match block counts as it will at the
-    # next login.
-    - name: Read what the server requires of a key
-      ansible.builtin.shell: >-
-        sudo -n /usr/sbin/sshd -T
-        -C "user=ops,host=${SSH_CONNECTION%% *},addr=${SSH_CONNECTION%% *}"
-      become: false
-      register: users_ops_sshd_effective
-      changed_when: false
-      failed_when: >-
-        users_ops_sshd_effective.rc != 0
-        or users_ops_key_settings
-        | difference(users_ops_sshd_effective.stdout_lines | map('split') | map('first')) != []
 
     - name: Hold the listed keys to the same requirements
       ansible.builtin.copy:
@@ -93,8 +96,3 @@
     user: ops
     key: "{{ users_ops_authorized_keys | join('\n') }}"
     exclusive: true
-
-- name: Remove the keys outside the list
-  ansible.builtin.file:
-    path: /home/ops/.ssh/authorized_keys2
-    state: absent

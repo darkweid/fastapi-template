@@ -16,11 +16,16 @@ fail() {
     exit 1
 }
 
+# The run comes from 127.0.0.2, which only a check of the operator's own address sees.
+# Without ControlPath=none it would reuse the last run's connection from 127.0.0.1.
+from_second_address="-o BindAddress=127.0.0.2 -o ControlPath=none"
+
 provision_with() {
     local login="$1" listed="$2" options="${3:-}"
     .venv/bin/ansible-playbook -i tests/ci/inventory playbooks/site.yml \
         -e "ansible_ssh_private_key_file=$keys/$login" \
         -e "ansible_ssh_extra_args='-i $keys/rsa'" \
+        -e "ansible_ssh_common_args='${common_args:-}'" \
         -e "{\"users_ops_authorized_keys\": [\"$options$(cat "$keys/$listed.pub")\"]}"
 }
 
@@ -57,13 +62,22 @@ echo "== a list with a key of a type the server does not accept"
 echo "PubkeyAcceptedAlgorithms ssh-ed25519" | sudo tee "$planted" >/dev/null
 refuse ops rsa
 echo "== the same setting in a Match block for the operator's address"
-printf 'Match Address 127.0.0.1\n    PubkeyAcceptedAlgorithms ssh-ed25519\n' | sudo tee "$planted" >/dev/null
-refuse ops rsa
+printf 'Match Address 127.0.0.2\n    PubkeyAcceptedAlgorithms ssh-ed25519\n' | sudo tee "$planted" >/dev/null
+common_args="$from_second_address" refuse ops rsa
 
 echo "== a server whose sshd settings cannot be read"
 echo "NoSuchKeyword yes" | sudo tee "$planted" >/dev/null
 refused_with="Bad configuration option" refuse ops ops2
 sudo rm -f "$planted"
+
+echo "== authorized_keys is a link to a file of another account"
+ssh_dir=/home/ops/.ssh
+sudo install -m 0644 "$keys/ops.pub" "$ssh_dir/authorized_keys2"
+sudo mv "$ssh_dir/authorized_keys" "$ssh_dir/authorized_keys.ci"
+sudo ln -s authorized_keys2 "$ssh_dir/authorized_keys"
+refused_with="is a symbolic link" refuse ops ops
+sudo mv -T "$ssh_dir/authorized_keys.ci" "$ssh_dir/authorized_keys"
+sudo rm "$ssh_dir/authorized_keys2"
 
 echo "== a list with the operator on it"
 provision_with ops2 ops2
@@ -81,9 +95,11 @@ echo "== and back to both keys"
     -e "ansible_ssh_private_key_file=$keys/ops2"
 ops_login ops || fail "ops cannot log in with a key added back"
 ops_login ops2 || fail "ops lost a key that is still listed"
-if sudo test -e /home/ops/.ssh/authorized_keys2; then fail "keys outside the list are still on the server"; fi
-sudo install -o ops -g ops -m 0600 "$keys/rsa.pub" /home/ops/.ssh/authorized_keys2
 if ops_login rsa; then fail "sshd still reads authorized_keys2"; fi
+
+echo "== an authorized_keys2 that sshd no longer reads changes nothing"
+sudo test -e /home/ops/.ssh/authorized_keys2 || fail "the run deleted authorized_keys2"
+tests/ci/idempotence.sh
 sudo rm /home/ops/.ssh/authorized_keys2
 
 echo "OK"
