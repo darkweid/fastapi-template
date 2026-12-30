@@ -1,8 +1,5 @@
-"""What the SDK really sends, from a process of its own.
-
-Sentry patches Starlette, FastAPI and aiohttp for the whole process and cannot be
-taken back, so nothing here may run inside the suite's own.
-"""
+"""What the SDK really sends. In a process of its own: Sentry patches Starlette, FastAPI
+and aiohttp for good."""
 
 import json
 import os
@@ -453,10 +450,9 @@ def test_log_records_never_reach_sentry_logs() -> None:
 
 
 def test_every_data_collection_setting_reaches_the_client() -> None:
-    """The SDK ignores a key of `data_collection` it does not know, so a
-    misspelt one would collect that category with nothing failing, and turns
-    on every category it knows but was not given, so one a new SDK adds would
-    collect too. `frame_context_lines` is source code, not request data."""
+    """The SDK ignores a key it does not know, so a misspelt one would collect that
+    category, and it turns on every category it was not given. `frame_context_lines`
+    is source code, not request data."""
     outcome = run(RESOLVED_DATA_COLLECTION)
 
     source_lines = {"frame_context_lines"}
@@ -471,10 +467,9 @@ def test_every_data_collection_setting_reaches_the_client() -> None:
 
 
 def test_a_failing_request_sends_none_of_its_secrets() -> None:
-    """A request's body, query, credentials, cookies, client IP and the locals
-    of the failing frame hold phone numbers, OTP codes and passwords; the SDK's
-    own denylist matches neither a cookie named `pref`, a query parameter named
-    `phone` nor a proxy header."""
+    """These hold phone numbers, OTP codes and passwords, and the SDK's own denylist
+    matches neither a cookie named `pref`, a query parameter named `phone` nor a
+    proxy header."""
     outcome = run(FAILING_REQUEST)
 
     assert outcome["status"] == 500

@@ -55,8 +55,8 @@ async def test_execute_rotates_the_refresh_token_and_keeps_the_session_id(
 async def test_execute_hands_out_a_live_pair_and_retires_the_old_access_token(
     fake_redis: InMemoryRedis,
 ) -> None:
-    """The use case no longer registers the access token itself, so the pair the
-    rotation script stored must be the one that verifies."""
+    """The rotation script registers the access token, so the pair it stored must be the
+    one that verifies."""
     old_tokens = await issue_session_pair(
         realm=REALM,
         subject_id=SUBJECT_ID,

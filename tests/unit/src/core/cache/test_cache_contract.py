@@ -1,13 +1,8 @@
-"""
-One suite, both Cache implementations.
+"""One suite, both Cache implementations.
 
-Everything a caller may rely on regardless of which implementation is bound runs
-here against RedisCache (on the fake Redis) and InMemoryCache alike, so a
-semantic divergence between the two - the in-memory one is what every other test
-in this repository actually exercises - fails immediately instead of surfacing in
-production. Storage mechanics that only one of them has (Redis round-trip
-counting, Sentry degradation reporting, clock-driven expiry) stay in the
-per-implementation modules.
+Whatever a caller may rely on runs here against RedisCache (on the fake Redis) and
+InMemoryCache alike: most tests run on the second, so a divergence would surface
+only in production.
 """
 
 from collections.abc import Callable

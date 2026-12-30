@@ -127,8 +127,7 @@ async def test_rate_limiter_key_qualifies_endpoint_by_module(
     limiter_state: None,
     fake_redis: InMemoryRedis,
 ) -> None:
-    # Two modules can both expose an endpoint named `create` - a bare __name__
-    # would silently merge their buckets into one shared limit.
+    # A bare __name__ would merge the buckets of two endpoints named `create`.
     FastAPILimiter.redis = fake_redis
     FastAPILimiter.lua_sha = await fake_redis.script_load(FastAPILimiter.lua_script)
     limiter = RateLimiter(times=1, seconds=1, callback=AsyncMock())
@@ -450,8 +449,8 @@ async def test_a_failed_start_keeps_the_text_of_the_redis_error_out(
 async def test_two_limits_on_one_route_count_apart(
     limiter_state: None, fake_redis: InMemoryRedis, redis_down: bool
 ) -> None:
-    """Sharing a counter, each request counted twice and the short window's end
-    reset the long one."""
+    """Sharing a counter, each request would count twice and the short window's end
+    would reset the long one."""
     FastAPILimiter.redis = ErrorRedis() if redis_down else fake_redis
     FastAPILimiter.lua_sha = await fake_redis.script_load(FastAPILimiter.lua_script)
     request = build_request(path="/test", endpoint=sample_endpoint)

@@ -101,8 +101,8 @@ def scene(fake_redis: InMemoryRedis, cache: InMemoryCache, flow: str) -> Scene:
 
 @each_flow
 async def test_a_refused_invalidation_ends_no_session_and_no_link(scene: Scene) -> None:
-    """Raised after them, it rolled the change back and left the user signed out with
-    a spent link."""
+    """Raised after them, it would roll the change back and leave the user signed out
+    with a spent link."""
     run = await scene.prepare()
     before = set(scene.redis.keys_snapshot())
     scene.cache.invalidate = AsyncMock(  # type: ignore[method-assign]

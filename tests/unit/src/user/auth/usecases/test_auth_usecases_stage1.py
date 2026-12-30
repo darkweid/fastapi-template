@@ -153,8 +153,8 @@ async def test_resend_verification_returns_success_on_missing_user(
     assert result == SuccessResponse(success=True)
     notifier.send.assert_not_awaited()
     uow.commit.assert_not_awaited()
-    # The response is a lie by design (anti-enumeration), and the log is where
-    # it must not be repeated: nothing was requested for any account here.
+    # The response hides that nothing was requested for any account; the log
+    # must not claim otherwise.
     assert uow.published == []
 
 

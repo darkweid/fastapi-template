@@ -137,8 +137,7 @@ async def test_send_email_with_s3_attachments_task_cleanup_failure_does_not_rese
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # The production logger is propagate=False; swap in a plain
-    # logger so caplog can observe the warning, mirroring test_route_logging.py.
+    # The production logger does not propagate, so caplog needs a plain one.
     test_logger = logging.getLogger("email_tasks_cleanup_test")
     test_logger.handlers = []
     test_logger.setLevel(logging.WARNING)

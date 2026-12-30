@@ -11,11 +11,6 @@ from taskiq_worker.middlewares import SentryMiddleware
 def test_on_error_reports_exception_with_task_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """
-    Given: a task raises inside the worker.
-    When: SentryMiddleware.on_error handles the failed attempt.
-    Then: the exception is captured with the task name tagged and task id in context.
-    """
     captured: dict[str, Any] = {}
 
     def fake_capture_exception(exception: BaseException) -> None:

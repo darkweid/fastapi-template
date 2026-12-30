@@ -102,10 +102,8 @@ async def test_update_password_rejects_wrong_current_password(
     monkeypatch: pytest.MonkeyPatch,
     cache: InMemoryCache,
 ) -> None:
-    """
-    A valid access token alone must not be enough to take over the account: the
-    change also wipes every session, so an attacker would lock the owner out.
-    """
+    """A stolen access token alone must not take over the account and lock the owner
+    out."""
     user = build_user(password=CURRENT_PASSWORD)
     users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
@@ -138,10 +136,7 @@ async def test_update_password_rejects_reusing_the_current_password(
     monkeypatch: pytest.MonkeyPatch,
     cache: InMemoryCache,
 ) -> None:
-    """
-    Going through with it would still sign every session out, so a mistyped form
-    would look exactly like a hijack to the user.
-    """
+    """It would still sign every session out, which looks like a hijack."""
     user = build_user(password=CURRENT_PASSWORD)
     users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)

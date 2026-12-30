@@ -1,8 +1,4 @@
-"""UnitOfWork transaction boundaries against a real transaction.
-
-Commit durability and rollback are properties of PostgreSQL, not of the UoW object: only a
-second connection can tell whether the first one's work actually landed.
-"""
+"""Only a second connection can tell whether the first one's work landed."""
 
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -42,11 +38,8 @@ def build_user_data(username: str) -> dict[str, Any]:
 async def committed_user_ids(
     integration_engine: AsyncEngine,
 ) -> AsyncGenerator[list[UUID]]:
-    """Ids of rows a test committed on purpose, removed afterwards.
-
-    The `db_session` fixture's rollback cannot undo these — they are the point of the
-    test — so they have to be deleted, or they stay visible to every later test.
-    """
+    """Ids of rows a test commits: the rollback of `db_session` cannot undo them, so
+    they are deleted here."""
     user_ids: list[UUID] = []
     yield user_ids
     if user_ids:
@@ -108,8 +101,8 @@ async def test_repository_commit_inside_a_uow_is_refused(
         # The refusal left the UoW's own transaction usable.
         await uow.commit()
 
-    # Committing above would have made the row durable had the guard let the write
-    # through, so its absence is what proves the refusal happened before the INSERT.
+    # Had the guard let the write through, the commit above would have made the
+    # row durable.
     async with AsyncSession(integration_engine) as other_session:
         persisted = await UserRepository().get_single(other_session, username=username)
 

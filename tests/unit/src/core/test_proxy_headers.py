@@ -80,10 +80,7 @@ async def test_trusted_peer_takes_rightmost_untrusted_hop() -> None:
 
 @pytest.mark.asyncio
 async def test_spoofed_left_entries_are_ignored() -> None:
-    """
-    nginx appends the real peer to the right, so anything the client injects on
-    the left must never win.
-    """
+    """nginx appends the real peer to the right."""
     scope = await call_middleware(
         client=("10.0.0.5", 40000),
         headers={"X-Forwarded-For": "9.9.9.9, 198.51.100.9"},
@@ -114,10 +111,8 @@ async def test_malformed_hop_keeps_direct_peer() -> None:
 
 @pytest.mark.asyncio
 async def test_client_written_garbage_left_of_the_chain_is_not_read() -> None:
-    """
-    nginx appends the peer to whatever the client sent, so a client could void
-    the whole chain - and be rate-limited as the proxy - by prepending junk.
-    """
+    """A client could void the whole chain, and be rate-limited as the proxy, by
+    prepending junk."""
     scope = await call_middleware(
         client=("10.0.0.5", 40000),
         headers={"X-Forwarded-For": "garbage, 203.0.113.7"},
@@ -159,11 +154,8 @@ async def test_trusted_peer_without_forwarded_for_keeps_client() -> None:
 
 @pytest.mark.asyncio
 async def test_wildcard_entry_trusts_nothing() -> None:
-    """
-    AppConfig rejects "*" outright, so the only way one reaches the middleware
-    is a direct instantiation. It must not become a blanket trust: that would
-    let the caller hand us their own address.
-    """
+    """AppConfig rejects "*", so only a direct instantiation gets here, and it must not
+    trust every hop."""
     scope = await call_middleware(
         client=("203.0.113.7", 40000),
         headers={"X-Forwarded-For": "9.9.9.9, 198.51.100.9"},
@@ -206,10 +198,7 @@ async def test_ipv6_hop_is_accepted() -> None:
 async def test_hop_shapes_collapse_onto_one_address(
     forwarded_for: str, expected: str
 ) -> None:
-    """
-    Proxies write the same client in several shapes. All of them have to land on
-    one address, or one caller occupies several rate-limit buckets.
-    """
+    """Otherwise one caller occupies several rate-limit buckets."""
     scope = await call_middleware(
         client=("10.0.0.5", 40000),
         headers={"X-Forwarded-For": forwarded_for},
@@ -220,10 +209,7 @@ async def test_hop_shapes_collapse_onto_one_address(
 
 @pytest.mark.asyncio
 async def test_repeated_forwarded_for_headers_are_read_in_order() -> None:
-    """
-    A proxy that appends its hop as a second header line, rather than extending
-    the first, must still win over what the client sent.
-    """
+    """A proxy may append its hop as a second header line."""
     recorder = ScopeRecorder()
     middleware = TrustedProxyHeadersMiddleware(recorder, trusted_hosts=TRUSTED_HOSTS)
     scope: dict[str, Any] = {
@@ -325,7 +311,7 @@ def test_middleware_accepts_ranges_at_the_prefix_floor(entry: str) -> None:
 @pytest.mark.asyncio
 async def test_an_ipv4_mapped_peer_is_matched_as_ipv4() -> None:
     """A server that listens on `::` names its IPv4 proxy `::ffff:10.0.0.5`; not
-    recognized, it became the client of every request behind it."""
+    recognized, it would become the client of every request behind it."""
     scope = await call_middleware(
         client=("::ffff:10.0.0.5", 40000), headers={"X-Forwarded-For": "198.51.100.9"}
     )

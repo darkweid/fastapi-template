@@ -50,10 +50,7 @@ def test_resolve_request_id_generates_when_inbound_has_unsafe_characters(
 
 
 def test_resolve_request_id_rejects_trailing_newline() -> None:
-    # Regression: re's $ matches just before a trailing "\n", so match()
-    # (unlike fullmatch()) would accept "valid-id\n" and let the newline
-    # reach logs/headers. Named separately from the parametrized case above
-    # to pin this exact regression.
+    # `$` with match() accepts a trailing newline.
     resolved = resolve_request_id("valid-id-123\n")
     assert resolved != "valid-id-123\n"
     assert uuid.UUID(hex=resolved)

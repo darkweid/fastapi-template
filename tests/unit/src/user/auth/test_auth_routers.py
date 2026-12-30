@@ -77,11 +77,7 @@ def _get_route_rate_limiters(route: APIRoute) -> list[RateLimiter]:
 
 
 def _get_route_dependency_calls(route: APIRoute) -> list[Any]:
-    """Every callable the route resolves, route-level and nested alike.
-
-    A gate declared on a sub-dependency counts as declared on the route, so the
-    whole tree is walked rather than only its first level.
-    """
+    """Every callable the route resolves, route-level and nested alike."""
     calls: list[Any] = []
     pending = list(route.dependant.dependencies)
     while pending:
@@ -178,9 +174,8 @@ async def test_login_of_blocked_user_masks_the_reason(
     dependency_overrides: DependencyOverrides,
     fake_redis: InMemoryRedis,
 ) -> None:
-    # The real LoginUserUseCase must run here (not FakeUseCase) so the assertion
-    # proves the route surfaces exactly what the use case raises for a blocked
-    # account - the same masked response as any other invalid credentials.
+    # The real use case, so the assertion proves what the route shows for a
+    # blocked account.
     user = build_user(is_active=False)
     uow = FakeUnitOfWork(
         session=FakeAsyncSession(),
@@ -275,8 +270,8 @@ async def test_logout_endpoint_expires_both_auth_cookies(
     async_client,
     dependency_overrides: DependencyOverrides,
 ) -> None:
-    # A logout that leaves the auth cookies in place is a silent security regression:
-    # the browser would keep replaying a refresh token the server has already retired.
+    # The browser would keep replaying a refresh token the server has already
+    # retired.
     user = build_user()
     dependency_overrides.set(
         get_logout_identity,
@@ -404,14 +399,9 @@ def test_verify_email_route_has_rate_limit() -> None:
 
 
 def test_logout_route_has_no_csrf_gate() -> None:
-    """verify_csrf resolves a refresh token first, and none reaches this route.
-
-    The refresh cookie is path-scoped to the refresh endpoint, so a browser
-    arrives at logout with its access token in the Authorization header - the
-    one transport the double submit skips. The gate would check nothing here
-    and would 401 the credential-less logout, which exists so a client can shed
-    the httponly cookies it cannot clear itself.
-    """
+    """verify_csrf resolves a refresh token first, and the refresh cookie never reaches
+    logout: the gate would check nothing and would answer 401 to a client that only
+    wants its cookies cleared."""
     logout_dependencies = _get_route_dependency_calls(
         _get_auth_route(path="/logout", method="POST")
     )
@@ -527,9 +517,7 @@ async def test_logout_with_an_expired_access_token_still_clears_the_cookies(
     dependency_overrides: DependencyOverrides,
     fake_redis: InMemoryRedis,
 ) -> None:
-    # The identity dependency is deliberately not overridden here: the expired token
-    # has to survive the real dependency, or a cookie-transport client that lets its
-    # access token lapse can never log out and cannot drop the httponly cookie itself.
+    # The real identity dependency: an expired token has to survive it.
     logout_use_case = FakeUseCase(SuccessResponse(success=True))
     dependency_overrides.set(get_logout_use_case, ProvideValue(logout_use_case))
     dependency_overrides.set(get_redis_client, ProvideValue(fake_redis))
@@ -588,7 +576,7 @@ async def test_logout_without_credentials_clears_cookies_and_revokes_nothing(
 async def test_logout_everywhere_without_credentials_is_refused(
     async_client_with_fakes,
 ) -> None:
-    """A success here told the user that their other devices were signed out."""
+    """A success would tell the user that their other devices were signed out."""
     response = await async_client_with_fakes.post(
         "/v1/users/auth/logout", json={"terminate_all_sessions": True}
     )

@@ -40,12 +40,7 @@ async def test_login_blocked_at_the_failure_limit_before_password_verify(
     fake_session: FakeAsyncSession,
     fake_redis: InMemoryRedis,
 ) -> None:
-    """
-    Given: the per-email failure counter has reached the limit.
-    When: another login for that email arrives.
-    Then: it answers 429 with the window's remaining TTL, without spending a
-    password hash verification or touching the database.
-    """
+    """It answers 429 without a password hash or a query."""
     user = build_user()
     uow = build_uow(user, fake_session)
     verify_mock = AsyncMock(return_value=True)

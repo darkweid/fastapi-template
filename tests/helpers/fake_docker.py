@@ -1,14 +1,11 @@
-"""
-A stateful `docker` for the deploy tests: containers, image tags, the nginx routing
+"""A stateful `docker` for the deploy tests: containers, image tags, the nginx routing
 and the database revision live in $FAKE_DOCKER_STATE, and every call changes them the
 way Docker and compose would.
 
-An image whose last tag moves away is gone at once, as in the containerd image store
-of Docker 29. A command it does not know, a request nobody could have answered and
-a container stopped under nginx land in `violations`.
-
-An image id is the version it holds. A build with attestations adds the number of the
-build, since those record its time; compose compares only what the image holds.
+An image whose last tag moves away is gone at once, as in the containerd image
+store. A command it does not know, a request nobody could have answered and a
+container stopped under nginx land in `violations`. An image id is the version it
+holds; a build with attestations adds its number, since those record the time.
 """
 
 import json

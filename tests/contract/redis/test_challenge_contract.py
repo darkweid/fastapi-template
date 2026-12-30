@@ -35,8 +35,8 @@ async def test_a_challenge_is_taken_once(redis_backend: Redis) -> None:
 
 
 async def test_a_wrong_value_consumes_nothing(redis_backend: Redis) -> None:
-    """Anyone presenting a stale value must not retire the challenge the owner is
-    still waiting on - that is why the script compares before it deletes."""
+    """Presenting a stale value must not retire the challenge the owner is still waiting
+    on."""
     identifier, value = await _issued(redis_backend)
 
     with pytest.raises(UnauthorizedException):

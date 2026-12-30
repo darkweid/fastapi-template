@@ -39,11 +39,7 @@ def _reset_tasks_redis_singleton() -> Generator[None]:
 
 @pytest.fixture
 def override_tasks_redis_client(fake_redis: InMemoryRedis) -> Generator[None]:
-    """Point the shared broker's redis provider at the fake client for one test.
-
-    The broker singleton is imported by every test module, so the override
-    must be removed afterwards or it leaks into unrelated tests.
-    """
+    """The broker is shared by every test module, so the override is removed afterwards."""
     broker.dependency_overrides[get_tasks_redis_client] = ProvideAsyncValue(fake_redis)
     yield
     del broker.dependency_overrides[get_tasks_redis_client]
@@ -55,11 +51,6 @@ async def test_kiq_resolves_redis_client_through_broker_dependency_injection(
     override_tasks_redis_client: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """
-    Given: get_tasks_redis_client is overridden on the broker for a fake client.
-    When: send_verification_email_task is queued through .kiq(), not called directly.
-    Then: the task body receives the fake client via TaskiqDepends and sends the email.
-    """
     mock_mailer = MockMailer()
     monkeypatch.setattr("src.user.auth.tasks.get_mailer", ProvideValue(mock_mailer))
 

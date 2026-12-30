@@ -6,11 +6,9 @@ from tests.contract.redis.backends import REAL_INSTANCE_FLAG
 def nested_pytest_env(**overrides: str) -> dict[str, str]:
     """The environment for a pytest run started from inside a test.
 
-    What belongs to the outer run is dropped: PYTEST_ADDOPTS (a replayed seed,
-    `-k` or `-x` would change what the nested run collects or reject its
-    arguments), the PYTEST_XDIST_* variables of a worker, and REDIS_TEST_INSTANCE,
-    which vouches for the outer run's Redis only. `TESTING=true` and `overrides`
-    are applied on top.
+    PYTEST_ADDOPTS and the PYTEST_XDIST_* variables of the outer run would change
+    what the nested one collects, and REDIS_TEST_INSTANCE vouches for the outer
+    run's Redis only.
     """
     env = {
         name: value

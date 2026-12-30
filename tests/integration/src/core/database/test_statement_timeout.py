@@ -1,8 +1,5 @@
-"""Transaction-local statement timeout against a real PostgreSQL.
-
-Whether the setting reverts at the end of the transaction, and whether the server really
-cancels a statement over it, are both server behaviour that a fake session cannot show.
-"""
+"""Whether the setting reverts with the transaction and the server cancels a statement
+over it is server behaviour."""
 
 from collections.abc import AsyncGenerator
 
@@ -21,8 +18,8 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 async def connection(
     integration_engine: AsyncEngine,
 ) -> AsyncGenerator[AsyncConnection]:
-    # One connection for the whole test, so "after the transaction" reads the same
-    # backend the setting was applied on rather than whichever one the pool hands out.
+    # One connection for the whole test, so "after the transaction" reads the
+    # backend the setting was applied on.
     async with integration_engine.connect() as connection:
         yield connection
 

@@ -394,9 +394,8 @@ def test_error_response_still_carries_request_id() -> None:
 def test_timing_log_record_carries_the_response_request_id(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # Pins middleware registration order: RequestIdMiddleware must wrap
-    # RequestTimingMiddleware so the id is still set in the contextvar
-    # when the timing log line is emitted.
+    # RequestIdMiddleware must wrap RequestTimingMiddleware, or the timing line
+    # has no id.
     app = _make_app(lambda: None)
     client = TestClient(app)
 
@@ -440,8 +439,7 @@ def _asyncpg_check_violation() -> IntegrityError:
 def test_integrity_error_reaches_logs_and_sentry_without_row_values(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The DETAIL line echoes the row, so a check violation once shipped a
-    user's email and phone to the log and to Sentry."""
+    """The DETAIL line echoes the row."""
     captured: list[BaseException] = []
     monkeypatch.setattr(middleware.sentry_sdk, "capture_exception", captured.append)
     app = _make_app(_asyncpg_check_violation)
@@ -622,8 +620,7 @@ def test_a_driver_error_reaches_logs_and_sentry_without_its_text(
 def test_the_error_middlewares_responses_carry_the_security_headers(
     factory: Any,
 ) -> None:
-    """The headers middleware was the innermost one, so a response an outer
-    middleware made went out without them."""
+    """A response an outer middleware makes must carry them too."""
     resp = TestClient(_make_app(factory)).get("/boom")
 
     assert resp.status_code >= 400

@@ -1,8 +1,5 @@
-"""Sign-in against a concurrent password change or reset.
-
-Each race is forced: one side is paused at a known point while the other runs to
-completion, or to a lock wait PostgreSQL itself reports.
-"""
+"""Sign-in against a concurrent password change or reset. One side is paused at a known
+point while the other runs to completion, or to a lock wait PostgreSQL reports."""
 
 import asyncio
 from collections.abc import AsyncGenerator

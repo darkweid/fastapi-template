@@ -9,10 +9,7 @@ import pytest
 def capture_logger(
     caplog: pytest.LogCaptureFixture, logger: logging.Logger
 ) -> Iterator[None]:
-    """`caplog` for a project logger, which does not propagate to the root one.
-
-    `caplog.text` then holds whatever reached it, tracebacks included.
-    """
+    """`caplog` for a project logger, which does not propagate to the root one."""
     caplog.set_level(logging.DEBUG)
     level = logger.level
     logger.setLevel(logging.DEBUG)

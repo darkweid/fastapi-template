@@ -29,8 +29,8 @@ class AliasedSummary(Base):
 
 
 def route_key(request: Request) -> CacheKey:
-    # Deliberately identity-blind, like the template's own builder: separating
-    # callers under PRIVATE is the decorator's job, not the builder's.
+    # Identity-blind, like the template's own builder: separating callers under
+    # PRIVATE is the decorator's job.
     return CacheKey(
         namespace=f"user:{request.path_params['user_id']}", suffix="summary"
     )
@@ -391,8 +391,8 @@ async def test_response_model_with_aliased_field_does_not_500() -> None:
 async def test_a_body_stored_by_an_older_release_is_replaced(
     runtime_cache: InMemoryCache,
 ) -> None:
-    """A response model that gained a required field answered 500 to every request
-    until the old entry's ttl ran out."""
+    """A response model that gained a required field must not answer 500 until the old
+    entry's ttl runs out."""
     counter: list[int] = []
     key = CacheKey(namespace="user:1", suffix="summary")
     await runtime_cache.set_raw(key, '{"nickname": "ada"}')

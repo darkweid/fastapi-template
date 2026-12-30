@@ -1,8 +1,4 @@
-"""The Alembic chain against a real, empty database.
-
-Only a live PostgreSQL can answer these: whether every revision applies from scratch, and
-whether the models and the migrations still describe the same schema.
-"""
+"""The Alembic chain against a real, empty database."""
 
 import asyncio
 from pathlib import Path
@@ -24,12 +20,8 @@ EXPECTED_TABLES = {"users", "event_logs", "outbox_messages"}
 async def test_chain_applies_to_a_clean_database(
     integration_engine: AsyncEngine,
 ) -> None:
-    """`migrated_database` ran `alembic upgrade head` against an empty database.
-
-    The container carries no volume, so the run really did start from nothing; a
-    non-zero exit would already have failed the fixture. What is left to check is that
-    the chain ended on a single revision and produced the tables the models declare.
-    """
+    """The fixture ran the chain; what is left is that it ended on one revision and made
+    the tables the models declare."""
     async with integration_engine.connect() as connection:
         revisions = (
             (await connection.execute(text("SELECT version_num FROM alembic_version")))
@@ -53,13 +45,9 @@ async def test_chain_applies_to_a_clean_database(
 async def test_models_and_migrations_do_not_drift(
     migrated_database: None, alembic_env: dict[str, str]
 ) -> None:
-    """`alembic check` must find nothing to autogenerate.
-
-    This is the test that catches a model edited without a migration: the diff exists
-    only against a database that has the whole chain applied, so no fake can stand in.
-    """
-    # to_thread, not a bare call: `subprocess.run` blocks, and the engine fixture shares
-    # this event loop with every other test in the session.
+    """Catches a model edited without a migration."""
+    # `subprocess.run` blocks, and the engine fixture shares this event loop
+    # with every other test in the session.
     result = await asyncio.to_thread(
         subprocess.run,
         [sys.executable, "-m", "alembic", "check"],
@@ -78,13 +66,11 @@ async def test_models_and_migrations_do_not_drift(
 async def test_the_chain_reverses_and_reapplies(
     scratch_database: ScratchDatabase,
 ) -> None:
-    """Nothing in this repository ever runs a downgrade, so a wrong reverse direction -
-    a DROP ordered against a foreign key, an enum type left behind - reaches a release
-    unnoticed.
+    """Nothing else runs a downgrade, so a wrong one (a DROP ordered against a foreign
+    key, an enum type left behind) reaches a release unnoticed.
 
-    Runs on a database of its own: a downgrade fails over rows other tests left
-    behind, and taking the schema away would pull it out from under whatever test the
-    random order runs next.
+    On a database of its own: a downgrade fails over rows other tests left behind,
+    and takes the schema away from the next one.
     """
     for command in (["downgrade", "base"], ["upgrade", "head"]):
         result = await asyncio.to_thread(

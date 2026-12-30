@@ -1,8 +1,6 @@
-"""Repository rules that need tables the application does not have: a tenant scope,
-a collection loaded by a join, a foreign key that refuses a delete.
-
-The tables live in the transaction of each test and go away with it.
-"""
+"""Rules that need tables the application does not have: a tenant scope, a collection
+loaded by a join, a foreign key that refuses a delete. The tables live in the
+transaction of each test."""
 
 from collections.abc import AsyncGenerator
 import json

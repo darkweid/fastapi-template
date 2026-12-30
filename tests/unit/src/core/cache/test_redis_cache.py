@@ -1,10 +1,5 @@
-"""
-RedisCache mechanics only.
-
-Behaviour shared with InMemoryCache (hits, misses, invalidation, ttl validation,
-the enabled switch, payloads of an older shape) is asserted for both implementations in
-test_cache_contract.py.
-"""
+"""RedisCache mechanics only; what it shares with InMemoryCache is in
+test_cache_contract.py."""
 
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
@@ -88,8 +83,7 @@ async def test_invalidate_deletes_the_namespace_counter(
 async def test_tagged_get_still_uses_a_single_round_trip(
     cache: RedisCache, fake_redis: InMemoryRedis
 ) -> None:
-    # Every tag adds a counter to resolve, but all of them are read inside the one
-    # script call - a tag must not cost a round trip.
+    # A tag must not cost a round trip.
     await cache.set(TAGGED_KEY, {"name": "ada"}, ttl=60)
     fake_redis.cache_eval_calls = 0
 
@@ -110,8 +104,8 @@ async def test_tagged_value_key_composes_every_version(
 async def test_writes_on_a_pinned_clock_still_start_distinct_generations(
     fake_redis: InMemoryRedis, cache: RedisCache
 ) -> None:
-    # Real Redis's clock moves between scripts; a fake whose pinned clock handed
-    # out one generation twice would let a retired value come back in tests only.
+    # Real Redis's clock moves between scripts; a pinned clock that handed out
+    # one generation twice would let a retired value come back.
     fake_redis.wall_clock = lambda: 1_700_000_000.0
     await cache.set(KEY, {"name": "ada"}, ttl=60)
     first = await fake_redis.get("cache-ver:user:1")
@@ -195,9 +189,8 @@ async def test_redis_failure_is_reported_once(
 async def test_command_error_propagates_instead_of_faking_an_outage(
     cache: RedisCache, fake_redis: InMemoryRedis, sentry_capture: MagicMock
 ) -> None:
-    # A ResponseError is a bug in the command or the script, not a cache outage:
-    # swallowing it would drop the write silently and burn the degradation
-    # reporter's cooldown, muting the report of a genuine Redis failure.
+    # A ResponseError is a bug in the command, not an outage: swallowed, it
+    # would drop the write and burn the degradation cooldown.
     fake_redis.fail_next_commands(1, error=redis_exc.ResponseError("invalid expire"))
 
     with pytest.raises(redis_exc.ResponseError):
@@ -282,8 +275,8 @@ async def test_a_deletion_a_live_redis_refused_is_raised(
 async def test_a_deletion_refused_after_the_commit_reaches_sentry(
     cache: RedisCache, fake_redis: InMemoryRedis, sentry_capture: MagicMock
 ) -> None:
-    """The hook runner swallows what a hook raises, so a log line was all that told
-    of a stale value left serving."""
+    """The hook runner swallows what a hook raises, so the report is the only sign of a
+    stale value left serving."""
     uow = SQLAlchemyUnitOfWork(FakeAsyncSession())  # type: ignore[arg-type]
     async with uow:
         uow.add_after_commit_hook(lambda: cache.invalidate(KEY.namespace))
@@ -335,8 +328,8 @@ def hung_cache(hung_redis: HungRedis) -> RedisCache:
 async def test_a_hung_redis_costs_a_miss_one_deadline(
     hung_cache: RedisCache, hung_redis: HungRedis, sentry_capture: MagicMock
 ) -> None:
-    """A read, a reservation and a write each waiting out the client's timeouts
-    held a request for 10 to 20 seconds."""
+    """Waiting out the client's timeouts for the read, the reservation and the write
+    would hold a request for 10 to 20 seconds."""
     async with asyncio.timeout(5):
         value = await hung_cache.get_or_set(
             KEY, AsyncMock(return_value={"name": "ada"})

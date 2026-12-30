@@ -1,8 +1,5 @@
-"""A mailed link spent while the account behind it is blocked or deleted.
-
-The other session holds its change uncommitted until PostgreSQL reports the
-link's flow waiting on the row; the flow's own session has loaded the old row.
-"""
+"""A mailed link spent while the account behind it is blocked or deleted. The other
+session holds its change uncommitted until the link's flow waits on the row."""
 
 import asyncio
 from collections.abc import AsyncGenerator

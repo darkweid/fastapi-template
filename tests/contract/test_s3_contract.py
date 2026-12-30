@@ -105,8 +105,7 @@ async def sign(s3: S3ClientProtocol, method: str, key: str, **kwargs: Any) -> st
 async def test_a_link_lifetime_s3_cannot_sign_is_refused(
     s3: S3ClientProtocol, method: str, expires_in: int
 ) -> None:
-    """Zero used to mean the default lifetime, and S3 refuses a longer link only
-    when somebody opens it."""
+    """S3 refuses a longer link only when somebody opens it."""
     with pytest.raises(ValueError, match="expires_in"):
         await sign(s3, method, "a", expires_in=expires_in)
 

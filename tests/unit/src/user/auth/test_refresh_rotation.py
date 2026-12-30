@@ -53,12 +53,6 @@ def _patch_config(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.asyncio
 async def test_rotate_session_tokens_success(fake_redis: InMemoryRedis) -> None:
-    """
-    Given: old refresh key exists for an active refresh payload.
-    When: refresh token rotation is executed.
-    Then: a new token is issued, the session refresh key points to the new jti,
-    and the used marker is created.
-    """
     payload = _base_payload()
     await fake_redis.set(
         AUTH_KEYS.refresh(str(payload["sub"]), str(payload["session_id"])),

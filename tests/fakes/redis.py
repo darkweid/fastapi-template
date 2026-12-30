@@ -42,13 +42,9 @@ def _now() -> float:
 
 
 async def _round_trip() -> None:
-    """Yield the way a real command does, so concurrent callers interleave.
-
-    Without this every method here runs start to finish before the event loop
-    looks at anyone else, and a race test passes against an implementation that
-    reads and writes in two round trips - which is the bug those tests exist to
-    catch. Script bodies must not call this: Redis runs a script as one unit.
-    """
+    """Yield the way a real command does: without it a race test passes against code
+    that reads and writes in two round trips. Script bodies must not call this: Redis
+    runs a script as one unit."""
     await asyncio.sleep(0)
 
 
@@ -115,11 +111,9 @@ class InMemoryRedis:
         self.cache_eval_calls = 0
         self._failures = 0
         self._failure_error: Exception = redis_exc.ConnectionError("fake redis down")
-        # A full instance under noeviction. Real Redis refuses only commands that
-        # may grow memory, so only the SETs of the cache reserve and set scripts
-        # are refused: reads, DEL and EXPIRE keep working, and a fake refusing them
-        # too would hide code that treats a successful read as proof the instance
-        # recovered.
+        # A full instance under noeviction: only the SETs of the cache scripts
+        # are refused, while reads, DEL and EXPIRE keep working as on a real
+        # Redis.
         self.out_of_memory = False
 
     def set_evalsha_result(self, key: str, result: int) -> None:
@@ -413,9 +407,8 @@ class InMemoryRedis:
             self._expire(key, int(keys_and_args[2]))
             return 1
 
-        # The cache scripts take a variable number of key arguments - one version
-        # counter for the namespace plus one per tag - so the split follows numkeys
-        # exactly as Redis does, not a fixed position.
+        # One counter for the namespace plus one per tag, so the split follows
+        # numkeys.
         counters = [_normalize_key(key) for key in keys_and_args[:numkeys]]
         args = keys_and_args[numkeys:]
         if normalized == CACHE_GET_SCRIPT.strip():
@@ -430,13 +423,9 @@ class InMemoryRedis:
             return self._eval_cache_invalidate(counters, *args)
         raise NotImplementedError("Script not supported in fake Redis.")
 
-    # Every script body below is synchronous, and a new one must be too: an
-    # await between the read that decides and the write that acts would let two
-    # callers interleave where real Redis - which runs a script as one unit -
-    # cannot. A race test would then pass against an implementation that does
-    # not hold, and a cache test would see a version counter Redis can never
-    # produce. They reach the store through _read/_write/_drop/_expire for the
-    # same reason: the public commands yield.
+    # Every script body below is synchronous, as Redis runs a script as one
+    # unit: an await inside would let two callers interleave. So they use
+    # _read/_write/_drop/_expire, since the public commands yield.
     def _cache_versions(self, counters: list[str]) -> list[str] | None:
         versions: list[str] = []
         for counter in counters:
@@ -648,10 +637,7 @@ class InMemoryRedis:
         return True
 
     def keys_snapshot(self) -> list[str]:
-        """All keys currently held, string and sorted-set alike.
-
-        For tests asserting a value never leaked into a key, not a Redis API.
-        """
+        """All keys held, string and sorted-set alike. Not a Redis API."""
         return list({*self._store.keys(), *self._zsets.keys()})
 
     async def aclose(self) -> None:

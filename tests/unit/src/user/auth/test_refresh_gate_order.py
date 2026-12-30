@@ -1,12 +1,8 @@
-"""
-Pins the order of the refresh route's gates against the *real* rate limiter.
+"""The order of the refresh route's gates against the real rate limiter.
 
-Every other refresh test replaces `RateLimiter.__call__` with a no-op, which also
-skips the limiter's identifier - and the identifier is precisely what must not run
-before the CSRF check. `get_session_id_from_refresh_token` reads the refresh cookie and calls
-`verify_jti` on it, so a forged cross-site request that reached it would consume one
-of the refresh slots of the victim's session (enough of them lock the legitimate
-client out) and could trigger reuse detection, all before the 403.
+Other refresh tests replace `RateLimiter.__call__`, and with it the identifier,
+which reads the refresh cookie. Run before the CSRF check, it would let a forged
+request burn the victim's slots or trigger reuse detection before the 403.
 """
 
 from collections.abc import AsyncGenerator
@@ -47,13 +43,8 @@ class FakeUseCase:
 async def live_limiter(
     app: FastAPI, fake_redis: InMemoryRedis
 ) -> AsyncGenerator[InMemoryRedis]:
-    """
-    Point the real limiter at the fake redis, and put it back afterwards.
-
-    `app.state.redis_client` is set too: `get_session_id_from_refresh_token` calls
-    `get_redis_client(request)` directly rather than through DI, so a dependency
-    override would not reach it.
-    """
+    """The real limiter on the fake redis. `app.state.redis_client` is set too: the
+    identifier reads it past DI."""
     previous_redis = FastAPILimiter.redis
     previous_sha = FastAPILimiter.lua_sha
     previous_state_client = getattr(app.state, "redis_client", None)
@@ -103,9 +94,8 @@ async def test_csrf_failure_does_not_consume_the_session_rate_limit(
     assert response.json()["message"] == "CSRF validation failed"
 
     keys = _limiter_keys(live_limiter)
-    # The IP-scoped limiter is in front of the CSRF gate on purpose: it still bounds
-    # an unauthenticated flood. Asserting it ran proves the limiter really is live
-    # here, so the assertion below is about ordering and not about a disabled limiter.
+    # The IP-scoped limiter stands in front of the CSRF gate, so its key proves
+    # the limiter is live here.
     assert keys, "The rate limiter never ran - this test would pass vacuously"
     assert not any(
         SESSION_ID in key for key in keys

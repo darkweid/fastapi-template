@@ -1072,11 +1072,9 @@ def test_base_repository_rejects_enum_searchable_field() -> None:
 
 
 def test_base_repository_rejects_hybrid_property_sortable_field() -> None:
-    # A hybrid property passes search validation (it compiles to a usable
-    # ILIKE expression) but is not column-shaped, so it must not pass the
-    # orderable check: `build_order_by` cannot dedupe it against the primary
-    # key and `.desc()`/`.asc()` on its expression is not what the caller
-    # expects.
+    # A hybrid property compiles to a usable ILIKE expression but is not
+    # column-shaped, so `build_order_by` cannot dedupe it against the primary
+    # key.
     class BrokenRepository(BaseRepository[HybridModel]):
         model = HybridModel
         sortable_fields = ("full_name",)

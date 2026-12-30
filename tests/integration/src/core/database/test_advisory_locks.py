@@ -1,9 +1,5 @@
-"""Advisory transaction locks between two real connections.
-
-`pg_advisory_xact_lock` only means anything when a second backend is contending for the
-same key, and only PostgreSQL releases it at COMMIT/ROLLBACK. Both halves are invisible to
-a single-session or mocked test.
-"""
+"""Only a second backend contending for the same key, on a real PostgreSQL, shows an
+advisory lock and its release at COMMIT or ROLLBACK."""
 
 import asyncio
 from collections.abc import AsyncGenerator
@@ -18,8 +14,8 @@ from src.user.repositories import UserRepository
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-# Long enough that a slow machine does not report a lock as blocking when it merely was
-# not scheduled yet, short enough that a broken lock fails the suite instead of hanging it.
+# A slow machine must not report a lock as blocking, and a broken lock must fail
+# the suite instead of hanging it.
 BLOCKED_TIMEOUT_SECONDS = 0.5
 RELEASE_TIMEOUT_SECONDS = 10.0
 
@@ -68,8 +64,8 @@ async def test_blocking_lock_waits_for_the_holder_to_finish(
     await repository.xact_lock(holder_session, key)
     waiter = asyncio.create_task(repository.xact_lock(contender_session, key))
 
-    # shield keeps the acquisition alive when the wait times out, so the same attempt
-    # can be awaited again below instead of being restarted after the release.
+    # shield keeps the acquisition alive past the timeout, so the same attempt
+    # is awaited again below.
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(asyncio.shield(waiter), BLOCKED_TIMEOUT_SECONDS)
     assert not waiter.done()
@@ -83,11 +79,7 @@ async def test_blocking_lock_waits_for_the_holder_to_finish(
 async def test_lock_keys_are_namespaced_per_model(
     holder_session: AsyncSession, contender_session: AsyncSession
 ) -> None:
-    """The same key under two models must not contend.
-
-    `_namespaced_lock_key` prefixes the table name before hashing, and only a real
-    `pg_try_advisory_xact_lock` can show that the two prefixes land on different locks.
-    """
+    """The table name is hashed into the key."""
     key = uuid4().hex
 
     assert await UserRepository().try_xact_lock(holder_session, key) is True

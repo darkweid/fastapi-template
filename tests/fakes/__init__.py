@@ -1,1 +1,1 @@
-"""Test fakes package."""
+pass

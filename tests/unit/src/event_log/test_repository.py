@@ -20,8 +20,8 @@ from tests.helpers.logs import capture_logger
 
 
 class SomethingHappened(DomainEvent):
-    # Deliberately not a `user.*` code: the catalog test asserts
-    # that a module's codes match its package, and this class lives in tests.
+    # Not a `user.*` code: the catalog test asserts that a code matches its
+    # package, and this class lives in tests.
     code = "test.something_happened"
     object_type = ObjectType.USER
 

@@ -8,12 +8,10 @@ from unittest.mock import AsyncMock
 
 from dotenv import dotenv_values
 
-# An xdist worker works in a PostgreSQL database of its own, `<POSTGRES_DB>_<worker>`,
-# which tests/integration/conftest.py creates. Set here, before any src import, because
-# the settings and the application engine read POSTGRES_DB at import time. A subprocess
-# that keeps the worker's environment inherits POSTGRES_DB already renamed, so the name
-# this file set is kept in TEST_WORKER_DATABASE; a suffix alone proves nothing, since a
-# base database may itself be called `<name>_gw0`.
+# Set before any src import: the settings and the application engine read
+# POSTGRES_DB then. A subprocess that keeps the worker's environment inherits
+# the renamed value, so TEST_WORKER_DATABASE holds the name set here; a suffix
+# proves nothing, since a base database may itself be called `<name>_gw0`.
 _POSTGRES_IDENTIFIER_BYTES = 63
 _XDIST_WORKER = os.environ.get("PYTEST_XDIST_WORKER")
 if _XDIST_WORKER:
@@ -88,9 +86,7 @@ def dependency_overrides(app: FastAPI) -> Generator[DependencyOverrides]:
 
 @pytest.fixture(autouse=True)
 def cache() -> Generator[InMemoryCache]:
-    # Autouse for every test, not only app_with_fakes: @cached_route resolves the
-    # cache via get_cache_instance() at call time, so any test hitting a decorated
-    # route through the plain async_client fixture needs a bound instance too.
+    # For every test: @cached_route resolves the cache at call time.
     instance = InMemoryCache(
         serializer=JsonSerializer(),
         default_ttl=60,

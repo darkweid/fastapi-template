@@ -25,16 +25,9 @@ REPO_ROOT = INTEGRATION_ROOT.parents[1]
 
 
 def pytest_itemcollected(item: pytest.Item) -> None:
-    """Mark everything collected under tests/integration as `integration`.
-
-    A module-level `pytestmark` would do the same, but forgetting it in one new file is
-    enough to leak a database-dependent test into `make test`, which runs without Docker.
-    Marking by location makes that impossible.
-
-    `pytest_itemcollected` fires as each item is created, so the marker is in place before
-    anything reads it — no assumption about how this hook orders against the `-m`
-    deselection pass, which `pytest_collection_modifyitems` would need.
-    """
+    """Mark everything under tests/integration as `integration`: a forgotten
+    `pytestmark` would leak a database test into `make test`. This hook fires as each
+    item is created, before the `-m` deselection reads the marker."""
     if item.path is not None and INTEGRATION_ROOT in item.path.resolve().parents:
         item.add_marker(pytest.mark.integration)
 
@@ -42,34 +35,25 @@ def pytest_itemcollected(item: pytest.Item) -> None:
 def _alembic_environment(**overrides: str) -> dict[str, str]:
     """Environment for an Alembic subprocess.
 
-    `TESTING=true` selects `.env.test`, while POSTGRES_HOST/POSTGRES_PORT inherited
-    from the caller (`make test-integration` or the CI job) override the file's values
-    — the throwaway container's host port is only known at run time. A variable in
-    `overrides` wins the same way, which is how a scratch database is named.
+    The caller's POSTGRES_HOST and POSTGRES_PORT win over `.env.test`: the
+    container's port is known only at run time. So does a variable in `overrides`,
+    which is how a scratch database is named.
     """
     return {**os.environ, "TESTING": "true", **overrides}
 
 
 @pytest.fixture(scope="session")
 def alembic_env() -> dict[str, str]:
-    """Alembic against the session's test database.
-
-    `migrated_database` does not take it: a module running on a scratch database
-    overrides this fixture at function scope, and a session fixture depending on it
-    would then fail with ScopeMismatch.
-    """
+    """Alembic against the session's test database. `migrated_database` does not take
+    it: a module on a scratch database overrides this fixture at function scope, and
+    that would be a ScopeMismatch."""
     return _alembic_environment()
 
 
 @pytest.fixture(scope="session")
 def migrated_database(worker_database: None) -> None:
-    """Apply the whole Alembic chain to a clean database once per session.
-
-    The database is empty when a run starts — a throwaway container without a volume
-    locally, a fresh service container in CI, a database of its own for an xdist
-    worker — so this both prepares the schema and proves the chain still applies from
-    scratch.
-    """
+    """Apply the whole Alembic chain to an empty database once per session, which also
+    proves that it still applies from scratch."""
     get_settings.cache_clear()
     subprocess.run(
         [sys.executable, "-m", "alembic", "upgrade", "head"],
@@ -80,10 +64,9 @@ def migrated_database(worker_database: None) -> None:
 
 
 async def _run_on_server(statement: str) -> None:
-    """CREATE/DROP DATABASE cannot run inside a transaction, nor while anyone is
-    connected to the database it copies or drops, so it goes through a maintenance
-    database with autocommit: `postgres`, or `template1` when `postgres` is itself
-    the test database being copied."""
+    """CREATE and DROP DATABASE run outside a transaction, with nobody connected to the
+    database they copy or drop: hence a maintenance database, `template1` when
+    `postgres` is itself the one copied."""
     source = get_settings().postgres.POSTGRES_DB
     maintenance = "template1" if source == "postgres" else "postgres"
     url = make_url(get_settings().postgres.dsn_async).set(database=maintenance)
@@ -109,12 +92,8 @@ def _quoted(name: str) -> str:
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def worker_database() -> AsyncGenerator[None]:
-    """Create the database of this xdist worker, named by tests/conftest.py, and drop
-    it after the session; a serial run uses the server's own test database untouched.
-
-    Dropped first as well: a killed run leaves it behind on a server that outlives
-    the run, and the chain must apply to an empty database.
-    """
+    """The database of this xdist worker, dropped after the session; a serial run uses
+    the server's own. Dropped first as well: a killed run leaves it behind."""
     if not os.environ.get("PYTEST_XDIST_WORKER"):
         yield
         return
@@ -136,13 +115,12 @@ async def worker_database() -> AsyncGenerator[None]:
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def database_template(migrated_database: None) -> AsyncGenerator[str]:
-    """A copy of the test database as the migrations leave it, before any test writes
-    a row: what `scratch_database` clones.
+    """A copy of the test database before any test writes a row: what `scratch_database`
+    clones.
 
-    Taken here, ahead of `integration_engine`, because PostgreSQL refuses to copy a
-    database anyone is connected to. The name is generated rather than derived from
-    the source: a derived one past the 63-byte identifier limit is truncated, and
-    could come back as the source itself.
+    Taken ahead of `integration_engine`, because PostgreSQL refuses to copy a
+    database anyone is connected to. The name is generated: a derived one past 63
+    bytes is truncated and could be the source itself.
     """
     source = get_settings().postgres.POSTGRES_DB
     name = f"template_{_worker_tag()}{uuid4().hex}"
@@ -163,16 +141,12 @@ class ScratchDatabase:
 async def scratch_database(
     database_template: str,
 ) -> AsyncGenerator[ScratchDatabase]:
-    """A database of the test's own, freshly migrated and holding no test's rows,
-    dropped afterwards.
+    """A database of the test's own, freshly migrated and dropped afterwards.
 
-    For the few tests that cannot share the session database: a migration run
-    backwards and forwards over whatever the other tests left behind, or a data
-    migration asserting what an untouched database ends up with. Every other test
-    cleans up after itself instead - this is not a way around that. A test takes it
-    directly, or its module overrides `integration_engine` (and `alembic_env`, when
-    it runs Alembic) with this fixture's fields, so `db_session` and every fixture
-    built on the engine follow it there.
+    Only for a test that cannot share the session database: a migration run
+    backwards, or a data migration asserting an untouched result. A module may
+    override `integration_engine` (and `alembic_env`) with this fixture's fields,
+    and `db_session` follows.
     """
     name = f"scratch_{_worker_tag()}{uuid4().hex}"
     await _run_on_server(
@@ -198,16 +172,11 @@ async def integration_engine(
 ) -> AsyncGenerator[AsyncEngine]:
     """Real engine against the test database, shared by the whole session.
 
-    `loop_scope="session"` is not optional: an asyncpg connection cannot cross event
-    loops, so a session-scoped engine has to be created on the session-scoped loop.
-    Every test drawing on it therefore declares
-    `pytestmark = pytest.mark.asyncio(loop_scope="session")` as well.
-
-    Prepared-statement caching is off because the pool outlives DDL the suite performs
-    on itself: a migration test can drop and recreate tables under connections that
-    already cached plans against the old ones, and the resulting
-    `InvalidCachedStatementError` would surface in whichever later test happens to draw
-    that connection — far from the cause, and moving with collection order.
+    An asyncpg connection cannot cross event loops, so every test drawing on it
+    declares `pytestmark = pytest.mark.asyncio(loop_scope="session")` as well.
+    Prepared-statement caching is off: a migration test recreates tables under
+    pooled connections, and the InvalidCachedStatementError would surface in some
+    later test.
     """
     engine = create_async_engine(
         get_settings().postgres.dsn_async,

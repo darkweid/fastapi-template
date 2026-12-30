@@ -77,11 +77,6 @@ def _patch_config(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_create_access_token_stores_jti(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """
-    Given: fixed time and an empty Redis state for user sessions.
-    When: an access token is created for subject "user".
-    Then: token payload contains access mode and Redis stores jti by (sub, session_id).
-    """
     fixed_now = datetime(2024, 1, 1, tzinfo=timezone.utc)
     monkeypatch.setattr(tokens, "get_utc_now", ProvideValue(fixed_now))
 
@@ -121,11 +116,6 @@ async def test_create_access_token_ignores_removed_family_claim(
 async def test_create_refresh_token_stores_jti(
     fake_redis: InMemoryRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """
-    Given: fixed time and an empty Redis state for refresh data.
-    When: a refresh token is created for subject "user".
-    Then: refresh jti is stored under the active session key.
-    """
     fixed_now = datetime(2024, 1, 1, tzinfo=timezone.utc)
     monkeypatch.setattr(tokens, "get_utc_now", ProvideValue(fixed_now))
 
@@ -356,10 +346,7 @@ async def test_execute_token_rotation_treats_an_unknown_verdict_as_reuse(
     monkeypatch: pytest.MonkeyPatch,
     verdict: str | list[str],
 ) -> None:
-    """Only 'OK' and a readable 'REPLAY' may return. A verdict this code does
-    not recognise means the script, the client or something between them is
-    not what the caller thinks it is, and rotation is where reading it as
-    success hands out a session."""
+    """Reading an unrecognized verdict as success would hand out a session."""
     monkeypatch.setattr(fake_redis, "eval", AsyncMock(return_value=verdict))
     invalidate_mock = AsyncMock()
     monkeypatch.setattr(token_helpers, "invalidate_session", invalidate_mock)
@@ -428,13 +415,8 @@ def test_parse_used_marker_refuses_anything_the_script_did_not_write(
 
 @pytest.mark.asyncio
 async def test_invalidate_all_sessions(fake_redis: InMemoryRedis) -> None:
-    """
-    Given: user sessions are registered in the sessions:{uid} index.
-    When: user session invalidation is executed.
-    Then: every indexed session's access/refresh keys and the index itself are
-    deleted without a keyspace SCAN; used markers are left to their TTL - the
-    refresh keys are gone, so a replayed token cannot rotate anyway.
-    """
+    """Without a keyspace SCAN. Used markers are left to their TTL: the refresh keys are
+    gone, so a replayed token cannot rotate."""
     await fake_redis.set(access_jti_key("1", "s1"), "x", ex=60)
     await fake_redis.set(refresh_jti_key("1", "s1"), "x", ex=60)
     await fake_redis.set(access_jti_key("1", "s2"), "x", ex=60)
@@ -493,11 +475,6 @@ async def test_a_session_created_during_a_wipe_stays_in_the_index(
 async def test_invalidate_session_removes_only_target_session(
     fake_redis: InMemoryRedis,
 ) -> None:
-    """
-    Given: Redis contains auth keys for multiple sessions of the same user.
-    When: a single session is invalidated.
-    Then: the target session access/refresh keys are removed.
-    """
     await fake_redis.set(access_jti_key("1", "s1"), "x", ex=60)
     await fake_redis.set(refresh_jti_key("1", "s1"), "x", ex=60)
     await fake_redis.set(access_jti_key("1", "s2"), "y", ex=60)
@@ -580,11 +557,6 @@ async def test_refresh_rotation_invalidates_previous_access_token_for_same_sessi
 async def test_invalidate_all_sessions_keeps_other_users_keys(
     fake_redis: InMemoryRedis,
 ) -> None:
-    """
-    Given: session keys exist for target user and another user.
-    When: invalidation is executed for only the target user.
-    Then: target user keys are deleted and other user keys remain untouched.
-    """
     await fake_redis.set(access_jti_key("1", "a1"), "x", ex=60)
     await fake_redis.set(refresh_jti_key("1", "a1"), "x", ex=60)
     await fake_redis.set(access_jti_key("2", "a2"), "x", ex=60)

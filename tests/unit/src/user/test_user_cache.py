@@ -112,7 +112,7 @@ async def test_profile_update_invalidates_cached_summary(
     fake_session: FakeAsyncSession,
     cache: InMemoryCache,
 ) -> None:
-    # The GET/PATCH pair below targets the same user on purpose: PATCH /me only
+    # The GET/PATCH pair below targets one user: PATCH /me only
     # ever updates the caller's own row, so proving invalidation requires the
     # cached summary and the mutated profile to belong to the same identity.
     user = build_user(role=UserRole.ADMIN)
@@ -142,9 +142,8 @@ async def test_cache_invalidation_ignores_uuid_spelling_in_the_url(
     fake_session: FakeAsyncSession,
     cache: InMemoryCache,
 ) -> None:
-    # Regression for F1: the route key builder used to namespace by the raw path
-    # text, so an uppercase spelling of the same id cached under a distinct
-    # namespace that PATCH /me's canonical-UUID invalidation never touched.
+    # A route key built from the raw path text would cache an uppercase id under
+    # a namespace no invalidation addresses.
     user = build_user(role=UserRole.ADMIN)
     dependency_overrides.set(get_current_user, ProvideValue(user))
     dependency_overrides.set(get_user_service, ProvideValue(FakeUserService(user)))
@@ -165,10 +164,7 @@ async def test_cache_invalidation_ignores_uuid_spelling_in_the_url(
     )
     assert patch_response.status_code == 200
 
-    # Re-query with the exact same non-canonical spelling: if the route key
-    # builder namespaced by raw URL text instead of a canonical UUID, this would
-    # still be a HIT serving the pre-PATCH name from a namespace PATCH's
-    # canonical-UUID invalidation never reached.
+    # The same spelling again: a HIT would serve the old name.
     after = await async_client.get(f"/v1/users/{non_canonical_id}")
 
     assert after.headers["X-Cache-Status"] == "MISS"

@@ -12,7 +12,6 @@ from src.main.config import config
 async def test_a_burst_above_the_pool_size_is_served(
     real_redis: Redis, redis_client_factory: Callable[[], Redis]
 ) -> None:
-    """Each command here used to be a 500 once the pool's connections were taken."""
     client = redis_client_factory()
 
     answers = await asyncio.gather(*(client.incr("burst") for _ in range(300)))

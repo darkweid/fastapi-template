@@ -148,10 +148,8 @@ async def test_a_locked_read_returns_what_the_lock_returned(
 async def test_transactions_that_inserted_children_can_both_write_the_parent(
     scratch_database: ScratchDatabase, write: str
 ) -> None:
-    """Each insert holds KEY SHARE on the owner. A lock stronger than the write
-    needs waits for the other transaction's, and the two deadlock.
-
-    The child table is made here: the application's own ones may all go."""
+    """Each insert holds KEY SHARE on the owner, so a lock stronger than the write needs
+    makes the two deadlock."""
     owner = _user()
     engine = scratch_database.engine
     async with AsyncSession(engine, expire_on_commit=False) as session:

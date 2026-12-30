@@ -24,7 +24,6 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Redis:
 
 
 async def test_a_caller_waits_for_a_busy_connection(client: Redis) -> None:
-    """A burst above the pool size used to fail at once on a healthy Redis."""
     pool = client.connection_pool
     held = await pool.get_connection()
     waiter = asyncio.create_task(pool.get_connection())

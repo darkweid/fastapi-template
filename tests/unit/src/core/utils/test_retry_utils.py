@@ -136,7 +136,6 @@ async def test_a_cancelled_call_is_not_repeated() -> None:
 
 @pytest.mark.parametrize("max_attempts", [0, -1])
 def test_a_function_that_would_never_run_is_refused(max_attempts: int) -> None:
-    """It used to return None without a call."""
     with pytest.raises(ValueError, match="max_attempts"):
         with_retries(ValueError, max_attempts=max_attempts)
 

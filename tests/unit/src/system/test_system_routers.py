@@ -49,8 +49,7 @@ async def test_check_liveness_survives_a_dead_redis(
     app: FastAPI,
     dependency_overrides: DependencyOverrides,
 ) -> None:
-    """The regression this split exists to prevent: a dependency outage must
-    not make the container look dead."""
+    """A dependency outage must not make the container look dead."""
     dependency_overrides.set(get_redis_client, ProvideValue(DeadRedis()))
 
     transport = httpx2.ASGITransport(app=app)

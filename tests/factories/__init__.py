@@ -1,1 +1,1 @@
-"""Test factories package."""
+pass

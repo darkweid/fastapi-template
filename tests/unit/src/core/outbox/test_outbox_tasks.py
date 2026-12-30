@@ -232,8 +232,8 @@ class RefusingBroker(InMemoryBroker):
 async def test_an_unavailable_broker_ends_the_run_and_spends_no_attempt(
     error: Exception, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A Redis outage says nothing about the message; counting it moved every
-    pending row to FAILED within ten sweeps of a flapping Redis."""
+    """A Redis outage says nothing about the message, so counting it would move every
+    pending row to FAILED."""
     first = make_message(attempts=MAX_PUBLISH_ATTEMPTS - 1)
     full = [first, *(make_message() for _ in range(SWEEPER_BATCH_SIZE - 1))]
     uow, repo = make_uow(full)

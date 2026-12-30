@@ -124,9 +124,7 @@ async def test_get_user_info_by_id_denies_without_view_users_permission(
     async_client,
     dependency_overrides: DependencyOverrides,
 ) -> None:
-    # When a VIEWER tries to access another user's ID without VIEW_USERS permission,
-    # the BOLA guard returns 404 to prevent enumeration: the response is indistinguishable
-    # from a genuinely missing user, so the endpoint cannot be used to discover valid IDs.
+    # 404, so the endpoint cannot be used to discover valid ids.
     viewer_user = build_user(role=UserRole.VIEWER)
     target_user = build_user()
     dependency_overrides.set(get_current_user, ProvideValue(viewer_user))
@@ -188,10 +186,8 @@ async def test_update_user_password_expires_the_auth_cookies(
     async_client,
     dependency_overrides: DependencyOverrides,
 ) -> None:
-    """
-    Every session is gone server-side, so leaving the browser holding a refresh
-    cookie only turns the next refresh into an unexplainable logout.
-    """
+    """A refresh cookie left in the browser turns the next refresh into an unexplainable
+    logout."""
     user = build_user()
     dependency_overrides.set(get_current_user, ProvideValue(user))
     dependency_overrides.set(get_token_transport, ProvideValue(TokenTransport.COOKIE))

@@ -175,8 +175,8 @@ async def test_login_refresh_access_flow(
         get_refresh_access_use_case, ProvideValue(refresh_use_case)
     )
     dependency_overrides.set(get_access_by_refresh_token, refresh_dependency)
-    # GET /users/me opts out of the admission gate (get_authenticated_user), so it is
-    # the dependency this end-to-end flow must authorize against, not get_current_user.
+    # GET /users/me authorizes through get_authenticated_user, past the
+    # admission gate.
     dependency_overrides.set(get_authenticated_user, access_dependency)
 
     # X-Token-Transport: body keeps the refresh token in the JSON body so this flow

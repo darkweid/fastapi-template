@@ -47,8 +47,8 @@ def test_at_capacity_the_window_that_ends_first_makes_room(
 
 
 def test_one_call_removes_a_bounded_number_of_expired_windows() -> None:
-    """Every call once walked the whole table, on the event loop and exactly when
-    Redis was down."""
+    """Walking the whole table on every call would block the event loop exactly when
+    Redis is down."""
     windows = InMemoryWindows()
     crowd = 2 * MAX_REMOVED_PER_CALL + 50
     for index in range(crowd):

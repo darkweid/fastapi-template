@@ -73,8 +73,7 @@ async def test_an_unjournaled_event_writes_no_row(
 async def test_rolled_back_savepoint_takes_the_subscriber_write_with_it(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The point of running subscribers in the publisher's transaction: an
-    outbox row a subscriber wrote disappears with a rolled-back SAVEPOINT."""
+    """An outbox row a subscriber wrote disappears with a rolled-back SAVEPOINT."""
     object_id = uuid4()
     task_name = f"test.subscriber_write.{object_id}"
 

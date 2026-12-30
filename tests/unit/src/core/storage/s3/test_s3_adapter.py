@@ -139,12 +139,6 @@ def s3_mocks(
 async def test_build_s3_adapter_constructs_client_from_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """build_s3_adapter maps config fields onto the aioboto3 client kwargs.
-
-    Entering/exiting the returned adapter, and get_s3_adapter's disabled/enabled
-    branches, are covered separately (test_s3_dependencies.py, test_lifespan.py) -
-    the adapter is now built once in lifespan and reused, not per-request.
-    """
     client = AsyncMock()
     cm = FakeClientCM(client)
     session = FakeSession(client, cm)

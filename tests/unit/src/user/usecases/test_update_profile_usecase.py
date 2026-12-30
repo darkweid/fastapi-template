@@ -45,10 +45,8 @@ async def test_profile_update_bumps_cache_namespace(
 async def test_profile_update_bumps_cache_before_and_after_commit(
     fake_session: FakeAsyncSession, cache: InMemoryCache
 ) -> None:
-    # Pre-commit bump covers the crash direction; the post-commit bump closes
-    # the race where a reader re-caches stale data between bump and commit.
-    # The interleaving matters: two bumps both before commit would silently
-    # reintroduce that race, so the test records the order of events.
+    # The second bump, after the commit, retires what a reader cached in
+    # between, so the order is what the test records.
     user = build_user()
     users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)

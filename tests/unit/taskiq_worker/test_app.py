@@ -38,15 +38,9 @@ _LIST_REGISTERED_TASKS_SCRIPT = (
 
 
 def test_app_registers_every_task() -> None:
-    """`taskiq_worker.app`'s own registration imports must register every task.
-
-    This runs in a fresh subprocess that imports only `taskiq_worker.app`. In
-    the full suite, other test modules import the task modules at collection
-    time and populate the shared `broker` singleton before this test would
-    run, so an in-process assertion here would pass even if `app.py` were
-    missing a registration import - it would silently stop registering tasks
-    for the real worker CLI target without any test catching it.
-    """
+    """In a fresh process that imports only `taskiq_worker.app`: other test modules
+    import the task modules themselves, and an in-process assertion would pass
+    without a registration."""
     result = subprocess.run(
         [sys.executable, "-c", _LIST_REGISTERED_TASKS_SCRIPT],
         capture_output=True,
@@ -56,9 +50,7 @@ def test_app_registers_every_task() -> None:
     )
     assert result.returncode == 0, result.stderr
 
-    # loggers.get_logger writes to stdout by design (containers own log
-    # shipping), so any import-time log line lands ahead of the JSON payload;
-    # the payload is always the script's last printed line.
+    # Import-time log lines go to stdout too, ahead of the script's JSON.
     json_line = result.stdout.strip().splitlines()[-1]
     registered_tasks = set(json.loads(json_line))
     assert EXPECTED_TASKS <= registered_tasks
@@ -226,10 +218,7 @@ async def test_worker_shutdown_closes_every_client_when_one_close_raises(
     clean_cache_singleton: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The cache client closes before the tasks client it may be borrowing, the
-    receiver's after both, and
-    the retry schedule source - whose pool RetryMiddleware writes every
-    retry through - closes too, even when another close raises."""
+    """RetryMiddleware writes every retry through the pool of the retry schedule source."""
     closed: list[str] = []
     retry_source = AsyncMock()
 

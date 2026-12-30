@@ -9,10 +9,9 @@ class StringAnnotatedSummary(Base):
     name: str
 
 
-# Every annotation below is a forward-reference string at runtime, exactly as
-# `from __future__ import annotations` produces in a fork's module - this module
-# exists only so cached_route's parameter lookup can be exercised against that,
-# which is why the --py314-plus pyupgrade hook leaves it alone.
+# Forward-reference strings, as `from __future__ import annotations` makes them
+# in a fork's module. The --py314-plus pyupgrade hook skips this file for that
+# reason.
 async def read_user(
     user_id: str, request: Request, response: Response
 ) -> StringAnnotatedSummary:

@@ -958,12 +958,8 @@ async def test_verify_csrf_skips_the_check_for_header_borne_credentials() -> Non
 async def test_verify_csrf_ignores_a_declared_body_transport_for_a_cookie_borne_token() -> (
     None
 ):
-    """
-    The adversarial case this task exists for: a client holding the refresh cookie
-    declares X-Token-Transport: body to try to shed the CSRF check while still relying
-    on the cookie the browser attaches automatically. The declared transport must not
-    influence whether CSRF is enforced - only the actual token source does.
-    """
+    """A client must not shed the CSRF check by declaring X-Token-Transport: body while
+    the browser still attaches the cookie."""
     request = _csrf_request(cookie="refresh-token-value", declared_transport="body")
     credentials = RefreshCredentials(token="refresh-token-value", from_cookie=True)
 
@@ -985,13 +981,8 @@ async def _live_logout_session(fake_redis: InMemoryRedis) -> None:
 async def test_get_logout_identity_accepts_an_expired_access_token(
     fake_redis: InMemoryRedis,
 ) -> None:
-    """
-    The reason this dependency exists: with cookie transport the refresh cookie is
-    scoped to the refresh route and never reaches logout, and the browser cannot drop
-    an httponly cookie itself. Rejecting an expired access token here would leave a
-    user who logs out after access expiry holding a session they can neither use nor
-    clear.
-    """
+    """With cookie transport the refresh cookie never reaches logout, so a refusal would
+    leave the user with a session they can neither use nor clear."""
     await _live_logout_session(fake_redis)
     payload = build_access_payload(
         "user-1",
@@ -1092,8 +1083,8 @@ async def test_get_logout_identity_ignores_a_token_of_an_ended_session(
 async def test_get_logout_identity_ignores_an_access_token_rotated_out_of_a_live_session(
     fake_redis: InMemoryRedis,
 ) -> None:
-    """A leaked access token a refresh has since replaced once logged the victim
-    out of every session: the session was live, and nothing compared the jti."""
+    """The session is live, so only comparing the jti stops a leaked, already replaced
+    access token from ending every session."""
     await _live_logout_session(fake_redis)
     payload = build_access_payload(
         "user-1", session_id="session-1", jti="rotated-out-jti"

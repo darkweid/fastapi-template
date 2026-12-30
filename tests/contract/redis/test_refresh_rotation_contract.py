@@ -234,10 +234,9 @@ async def test_rotation_prunes_lapsed_sessions_from_the_index(
 async def test_a_rotation_renews_every_lifetime_of_the_session(
     redis_backend: Redis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A wipe finds sessions through the index, so the index and the session's
-    score in it must last as long as its longest key. Logout names the session
-    by its newest access token, expired or not. A used marker has no use past
-    the grace window, and `noeviction` would keep each one."""
+    """A wipe finds sessions through the index, so the index must last as long as its
+    longest key. Logout names the session by its newest access token, expired or not.
+    `noeviction` would keep a used marker without an expiry."""
     monkeypatch.setattr(config.jwt, "REFRESH_TOKEN_REUSE_GRACE_SECONDS", 30)
     access_seconds = config.jwt.ACCESS_TOKEN_EXPIRE_MINUTES * 60
     refresh_seconds = config.jwt.REFRESH_TOKEN_EXPIRE_MINUTES * 60
@@ -349,9 +348,7 @@ async def test_concurrent_rotations_of_one_token_register_exactly_one_pair(
     redis_client_factory: Callable[[], Redis],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two tabs refreshing at once must not register two live pairs - that is
-    the race the rotation script exists to close; the ones that lose it are
-    answered with the pair the winner registered."""
+    """Two tabs refreshing at once must not register two live pairs."""
     monkeypatch.setattr(config.jwt, "REFRESH_TOKEN_REUSE_GRACE_SECONDS", 30)
     subject_id = str(uuid4())
     old = await _login(real_redis, subject_id)

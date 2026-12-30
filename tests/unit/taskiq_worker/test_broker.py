@@ -45,8 +45,8 @@ def test_production_broker_assembly() -> None:
 
 
 def test_a_new_consumer_group_starts_at_the_first_message() -> None:
-    """taskiq_redis starts one at the newest: every message sent before the first
-    worker started, or after Redis lost its data, was skipped without a trace."""
+    """taskiq_redis starts one at the newest, which skips every message sent before the
+    first worker started or after Redis lost its data."""
     production = create_production_broker()
 
     assert isinstance(production, RedisStreamBroker)
@@ -111,8 +111,8 @@ def _retry_delays(labels: dict[str, Any], attempts: int) -> list[float]:
 def test_a_mail_is_retried_for_an_hour_and_a_half(
     task: Any, label_type: type[str] | None
 ) -> None:
-    """Three attempts a minute apart lost every mail of a longer SMTP outage. A
-    scheduled retry comes back with its labels as text."""
+    """A longer SMTP outage must not lose the mail. A scheduled retry comes back with
+    its labels as text."""
     labels = {
         name: label_type(value) if label_type else value
         for name, value in task.labels.items()

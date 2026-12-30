@@ -221,9 +221,9 @@ class FakeUnitOfWork:
         return [event.code for _, event in self.published]
 
     async def __aenter__(self) -> FakeUnitOfWork:
-        # Same refusals as SQLAlchemyUnitOfWork, so route tests running on this
-        # fake catch a handler that enters a completed unit of work, or any
-        # unit of work after a raw read.
+        # The refusals of SQLAlchemyUnitOfWork, so a route test on this fake
+        # catches a handler that enters a completed unit of work, or any after a
+        # raw read.
         self._ensure_not_completed()
         if self._session.in_transaction():
             raise RuntimeError(

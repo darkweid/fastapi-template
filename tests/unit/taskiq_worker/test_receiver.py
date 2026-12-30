@@ -375,7 +375,7 @@ def delivery(
 async def test_an_unknown_task_waits_for_a_worker_that_knows_it(
     captured: MagicMock,
 ) -> None:
-    """taskiq acks it at once: during a deploy the old worker dropped the tasks of
+    """taskiq acks it at once, so during a deploy the old worker would drop the tasks of
     the new release."""
     client = InMemoryRedis()
     receiver = make_receiver(client)  # type: ignore[arg-type]

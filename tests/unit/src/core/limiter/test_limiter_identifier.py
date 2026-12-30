@@ -81,8 +81,8 @@ async def test_path_ids_share_one_limit_window(
     limiter_state: None,
     fake_redis: InMemoryRedis,
 ) -> None:
-    """Keying on the concrete path gave a guest a fresh budget per id, so
-    enumerating /items/{id} was never throttled."""
+    """Keyed on the concrete path, a guest would get a fresh budget per id and could
+    enumerate /items/{id}."""
     FastAPILimiter.redis = fake_redis
     FastAPILimiter.lua_sha = await fake_redis.script_load(FastAPILimiter.lua_script)
     limiter = RateLimiter(times=2, seconds=60, callback=AsyncMock())
@@ -128,7 +128,7 @@ async def test_different_endpoints_keep_separate_limit_windows(
     ],
 )
 async def test_an_ipv6_client_is_its_64_network(host: str, expected: str) -> None:
-    """One subscriber owns a whole /64: counted by address, they got a fresh
+    """One subscriber owns a whole /64: counted by address, they would get a fresh
     budget for every request."""
     request = build_request(path="/test")
     request.scope["client"] = (host, 1)

@@ -11,7 +11,6 @@ class Account:
 
 
 def test_only_real_changes_are_reported() -> None:
-    """A PATCH that resends the stored value must not fabricate a log entry."""
     account = Account(first_name="Maria", is_active=True, password_hash="x")
 
     changes = changed_fields(account, {"first_name": "Maria", "is_active": False})

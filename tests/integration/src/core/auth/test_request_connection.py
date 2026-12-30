@@ -1,11 +1,6 @@
-"""What an authenticated request holds on to after the auth dependency ran.
-
-A handler that waits on something slow outside any unit of work (an upload, a
-probe, a third-party call) must not keep a pooled connection checked out and
-idle in transaction for that whole wait: a few such requests at once drain a
-worker's pool, and the open transaction holds back vacuum. Only a real engine
-and `pg_stat_activity` can show what the connection is doing.
-"""
+"""A handler that waits on something slow must not keep a pooled connection idle in
+transaction: a few such requests drain a worker's pool. Only a real engine and
+`pg_stat_activity` can show it."""
 
 import asyncio
 from collections.abc import AsyncGenerator
@@ -232,9 +227,8 @@ async def test_slow_handler_after_authentication_holds_no_connection(
     integration_engine: AsyncEngine,
     application_name: str,
 ) -> None:
-    """The auth dependency's SELECT used to autobegin a transaction on the
-    request session that lived until the response: the whole wait below ran
-    with a checked-out connection sitting idle in transaction."""
+    """A transaction begun by the auth dependency's SELECT would live until the
+    response."""
     held = await _wait_in_handler(
         client,
         "/slow",
@@ -257,9 +251,8 @@ async def test_slow_handler_after_a_dependency_read_holds_no_connection(
     integration_engine: AsyncEngine,
     application_name: str,
 ) -> None:
-    """A dependency reading after authentication begins a transaction of its
-    own on the idle request session; without `detached_read` ending it, the
-    connection is held idle in transaction for the handler's whole wait."""
+    """Without `detached_read` the dependency's transaction lives for the handler's
+    whole wait."""
     held = await _wait_in_handler(
         client,
         "/slow-dependency",
@@ -279,10 +272,8 @@ async def test_principal_stays_readable_after_a_unit_of_work_rolls_back(
     client: tuple[httpx2.AsyncClient, InMemoryRedis, SlowWork],
     stored_user: User,
 ) -> None:
-    """A unit of work in an authenticated request is a top-level transaction,
-    and rolling one back expires every instance its session holds. The principal
-    must not be one of them, or the next attribute read lazy-loads outside any
-    greenlet."""
+    """A rollback expires every instance its session holds. The principal must not be
+    one of them, or the next attribute read lazy-loads outside any greenlet."""
     http_client, redis, _ = client
     token = await build_access_token({"sub": str(stored_user.id)}, redis)
 

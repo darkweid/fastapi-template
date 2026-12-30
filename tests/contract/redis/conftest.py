@@ -22,12 +22,8 @@ REAL_ONLY_FIXTURES = frozenset({"real_redis", "redis_client_factory"})
 
 
 def pytest_itemcollected(item: pytest.Item) -> None:
-    """Mark every contract test that asks for the real instance directly.
-
-    The backend param marks the `real` half of a parametrized scenario; a
-    race scenario takes `real_redis` itself and has no param to carry the
-    marker, so it is marked by the fixtures it requests, never by hand.
-    """
+    """Mark a contract test that takes `real_redis` itself: it has no backend param to
+    carry the marker."""
     if item.path is None or CONTRACT_ROOT not in item.path.resolve().parents:
         return
     if REAL_ONLY_FIXTURES & set(getattr(item, "fixturenames", ())):
@@ -40,10 +36,8 @@ def _one_worker_at_a_time(
 ) -> Iterator[None]:
     """Hold the run's real Redis for this test alone across xdist workers.
 
-    A database index per worker would not keep them apart: the tests FLUSHALL, and
-    some change server-wide state, such as `maxmemory` and the script cache. The
-    lock file sits in the directory every worker's basetemp shares; a serial run
-    takes no lock.
+    The tests FLUSHALL, and some change server-wide state such as `maxmemory`, so a
+    database index per worker would not keep them apart. A serial run takes no lock.
     """
     if not os.environ.get("PYTEST_XDIST_WORKER"):
         yield
@@ -95,8 +89,8 @@ async def redis_client_factory(
 
 @pytest.fixture(params=REDIS_BACKENDS)
 def redis_backend(request: pytest.FixtureRequest) -> Redis:
-    # A sync fixture on purpose: getfixturevalue on the async real_redis from
-    # inside a running event loop would fail.
+    # A sync fixture: getfixturevalue on the async real_redis inside a running
+    # event loop would fail.
     if request.param == REAL:
         return cast(Redis, request.getfixturevalue("real_redis"))
     return cast(Redis, InMemoryRedis())

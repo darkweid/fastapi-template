@@ -405,7 +405,7 @@ async def test_every_exception_answers_the_error_contract(
 
 async def test_http_exception_handler_translates_401_and_passes_headers() -> None:
     # FastAPI's Security utilities raise a bare HTTPException when credentials
-    # are missing; this is the smoke-tested regression for GET /v1/users/me.
+    # are missing.
     unauthenticated = HTTPException(
         status_code=401,
         detail="Not authenticated",

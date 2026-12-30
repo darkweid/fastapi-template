@@ -1,10 +1,5 @@
-"""
-InMemoryCache mechanics only.
-
-Behaviour shared with RedisCache (hits, misses, invalidation, ttl validation,
-the enabled switch, payloads of an older shape) is asserted for both implementations in
-test_cache_contract.py.
-"""
+"""InMemoryCache mechanics only; what it shares with RedisCache is in
+test_cache_contract.py."""
 
 from datetime import timedelta
 

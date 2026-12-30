@@ -200,8 +200,7 @@ TASHKENT = ZoneInfo("Asia/Tashkent")
 
 
 def test_bare_date_to_covers_the_whole_day() -> None:
-    """A bare `date_to=2026-09-24` used to become midnight at the start of that
-    day, so a list asked for "up to the 24th" silently dropped the 24th."""
+    """Read as midnight, "up to the 24th" would drop the 24th."""
     query = ListQuery(date_to=date(2026, 9, 24))
 
     compiled = compile_clauses(query.build_where_clauses(QueryModel, SEARCHABLE))
@@ -238,7 +237,7 @@ class DueModel(SQLAlchemyBase):
     ids=["date", "naive", "aware"],
 )
 def test_a_date_column_is_compared_with_days(bound: date) -> None:
-    """Bound to an instant, "the 24th" lost or gained a day with the timezone."""
+    """Bound to an instant, "the 24th" would lose or gain a day with the timezone."""
     query = ListQuery(
         date_from=bound, date_to=bound, date_field="due", local_timezone=TASHKENT
     )
@@ -306,8 +305,8 @@ def test_period_ending_on_a_day_before_its_start_is_inverted() -> None:
 def test_date_bound_outside_the_calendar_is_a_filtering_error(
     query: ListQuery,
 ) -> None:
-    """Moving such a bound to UTC raises OverflowError, which no handler maps,
-    so the client got a 500 for a malformed period."""
+    """Moving such a bound to UTC raises OverflowError, which no handler maps: a 500 for
+    a malformed period."""
     with pytest.raises(FilteringError):
         query.build_where_clauses(QueryModel, SEARCHABLE)
 
@@ -320,10 +319,8 @@ def test_build_where_clauses_rejects_unknown_date_field() -> None:
 
 
 def test_build_where_clauses_rejects_non_column_date_field() -> None:
-    # A hybrid property is a real, existing attribute (unlike the "unknown
-    # date field" case above), but its expression is not column-shaped;
-    # comparing it directly would silently build the wrong SQL instead of
-    # raising, so it must be rejected the same way as a missing attribute.
+    # A hybrid property exists but is not column-shaped: comparing it would
+    # build the wrong SQL.
     query = ListQuery(date_from=get_utc_now(), date_field="computed_created_at")
 
     with pytest.raises(FilteringError):
@@ -368,8 +365,8 @@ def test_build_order_by_uses_requested_column_and_direction() -> None:
 
 
 def test_build_order_by_puts_nulls_last_only_on_a_nullable_column() -> None:
-    """`DESC NULLS LAST` on a NOT NULL column changes no row but cannot use a
-    plain btree scanned backwards, so every such list paid a full Sort."""
+    """`DESC NULLS LAST` on a NOT NULL column changes no row but cannot use a plain
+    btree scanned backwards."""
     not_null = order_by_strings(ListQuery(order_by="name"))
     nullable = order_by_strings(ListQuery(order_by="created_at"))
 
@@ -393,8 +390,8 @@ def test_build_order_by_appends_primary_key_tiebreaker() -> None:
 
 
 def test_build_order_by_keeps_tiebreaker_ascending_under_listed_field() -> None:
-    """A priority queue read urgent first must still show the oldest row of a
-    rank first; a tiebreaker following `desc` put the newest on top."""
+    """A priority queue read urgent first must still show the oldest row of a rank
+    first."""
     clauses = [
         str(clause)
         for clause in ListQuery(order_by="name", order="desc").build_order_by(
