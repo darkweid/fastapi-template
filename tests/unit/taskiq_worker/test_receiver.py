@@ -1,8 +1,9 @@
 import asyncio
+import logging
 from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
 import pytest
-from taskiq import InMemoryBroker, TaskiqMessage
+from taskiq import AckableMessage, InMemoryBroker, TaskiqMessage
 from taskiq.acks import AckController
 from taskiq.receiver import Receiver
 from taskiq.result import TaskiqResult
@@ -12,12 +13,15 @@ from taskiq_worker.broker import STREAM_IDLE_TIMEOUT_SECONDS
 from taskiq_worker.receiver import (
     CLAIM_RENEW_INTERVAL_SECONDS,
     IDEMPOTENCY_MARKER_TTL_SECONDS,
+    MAX_UNKNOWN_TASK_DELIVERIES,
     RELEASE_CLAIM_SCRIPT,
     RENEW_CLAIM_SCRIPT,
     RUNNING_CLAIM_TTL_SECONDS,
+    UNKNOWN_TASK_COUNTER_TTL_SECONDS,
     IdempotencyReceiver,
     build_idempotency_marker_key,
     build_running_claim_key,
+    build_unknown_task_key,
 )
 from tests.fakes.redis import InMemoryRedis
 
@@ -300,3 +304,91 @@ async def test_a_delivery_of_a_completed_task_is_acked() -> None:
     await ack_controller.ack()
 
     ack.assert_awaited_once()
+
+
+@pytest.fixture
+def captured(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    capture = MagicMock()
+    monkeypatch.setattr(receiver_module.sentry_sdk, "capture_message", capture)
+    return capture
+
+
+def delivery(
+    receiver: IdempotencyReceiver, ack: AsyncMock, *, task_name: str = "next_release"
+) -> AckableMessage:
+    message = TaskiqMessage(
+        task_id="row-uuid",
+        task_name=task_name,
+        labels={},
+        args=["secret@example.com"],
+        kwargs={},
+    )
+    return AckableMessage(
+        data=receiver.broker.formatter.dumps(message).message, ack=ack
+    )
+
+
+async def test_an_unknown_task_waits_for_a_worker_that_knows_it(
+    captured: MagicMock,
+) -> None:
+    """taskiq acks it at once: during a deploy the old worker dropped the tasks of
+    the new release."""
+    client = InMemoryRedis()
+    receiver = make_receiver(client)  # type: ignore[arg-type]
+    ack = AsyncMock()
+
+    for _ in range(MAX_UNKNOWN_TASK_DELIVERIES - 1):
+        await receiver.callback(delivery(receiver, ack))
+
+    ack.assert_not_awaited()
+    captured.assert_called_once()
+    assert await client.ttl(build_unknown_task_key("row-uuid")) == (
+        UNKNOWN_TASK_COUNTER_TTL_SECONDS
+    )
+
+    receiver.broker.register_task(executed := AsyncMock(), task_name="next_release")
+    await receiver.callback(delivery(receiver, ack))
+
+    executed.assert_awaited_once_with("secret@example.com")
+    ack.assert_awaited_once()
+
+
+async def test_an_unknown_task_is_dropped_and_reported_at_its_bound(
+    captured: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(receiver_module.logger, "propagate", True)
+    receiver = make_receiver(InMemoryRedis())  # type: ignore[arg-type]
+    ack = AsyncMock()
+
+    for _ in range(MAX_UNKNOWN_TASK_DELIVERIES):
+        await receiver.callback(delivery(receiver, ack))
+
+    ack.assert_awaited_once()
+    assert [seen.kwargs["level"] for seen in captured.call_args_list] == [
+        "warning",
+        "error",
+    ]
+    assert caplog.records[-1].levelno == logging.ERROR
+    assert "row-uuid" in caplog.text
+    assert "next_release" in caplog.text
+    assert "secret@example.com" not in caplog.text
+
+
+async def test_an_unknown_task_nobody_could_count_stays_in_the_stream(
+    captured: MagicMock,
+) -> None:
+    client = InMemoryRedis()
+    receiver = make_receiver(client)  # type: ignore[arg-type]
+    ack = AsyncMock()
+
+    client.fail_next_commands()
+    await receiver.callback(delivery(receiver, ack))
+
+    ack.assert_not_awaited()
+
+
+def test_the_unknown_task_counter_outlives_its_deliveries() -> None:
+    """A counter that lapsed between two reclaims would never reach the bound."""
+    assert UNKNOWN_TASK_COUNTER_TTL_SECONDS > 2 * STREAM_IDLE_TIMEOUT_SECONDS

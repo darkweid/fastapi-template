@@ -75,6 +75,14 @@ class InMemoryTransaction:
         self._commands.append(lambda: self._redis._zrem(key, *members))
         return self
 
+    def incr(self, key: str | bytes) -> InMemoryTransaction:
+        self._commands.append(lambda: self._redis._incr(key))
+        return self
+
+    def expire(self, key: str | bytes, seconds: int) -> InMemoryTransaction:
+        self._commands.append(lambda: self._redis._expire(_normalize_key(key), seconds))
+        return self
+
     async def execute(self) -> list[Any]:
         await _round_trip()
         if self._redis._failures > 0:
@@ -228,6 +236,9 @@ class InMemoryRedis:
 
     async def incr(self, key: str | bytes) -> int:
         await _round_trip()
+        return self._incr(key)
+
+    def _incr(self, key: str | bytes) -> int:
         key_norm = _normalize_key(key)
         self._purge_expired(key_norm)
         # Writes the store directly: set() would drop the TTL, but Redis INCR

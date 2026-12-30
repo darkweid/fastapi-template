@@ -1,16 +1,19 @@
-"""Worker receiver with at-least-once dedup.
+"""Worker receiver with at-least-once dedup and a second chance for unknown tasks.
 
 Wired via CLI: `taskiq worker ... --receiver taskiq_worker.receiver:IdempotencyReceiver`.
-A middleware cannot do this job: an exception raised in `pre_execute` is not
-caught by `Receiver.callback`, so the message would never be acked and the
-broker would redeliver it forever.
+A middleware cannot do either job: taskiq acks a message of an unknown task
+before any middleware runs, and an exception raised in `pre_execute` is not caught
+by `Receiver.callback`, so the message would never be acked and the broker would
+redeliver it forever.
 """
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import uuid4
 
+import sentry_sdk
+from taskiq import AckableMessage
 from taskiq.acks import AckController
 from taskiq.message import TaskiqMessage
 from taskiq.receiver import Receiver
@@ -30,6 +33,11 @@ IDEMPOTENCY_MARKER_TTL_SECONDS = 3600
 # skipped, acked and lost.
 RUNNING_CLAIM_TTL_SECONDS = 60
 CLAIM_RENEW_INTERVAL_SECONDS = 20
+
+# An unacked message comes back at every reclaim, ten minutes apart at the least, so
+# this gives a deploy, or a release rolled back and shipped again, about two hours.
+MAX_UNKNOWN_TASK_DELIVERIES = 12
+UNKNOWN_TASK_COUNTER_TTL_SECONDS = 86400
 
 RELEASE_CLAIM_SCRIPT = """
 if redis.call('GET', KEYS[1]) == ARGV[1] then
@@ -54,6 +62,10 @@ def build_running_claim_key(task_id: str) -> str:
     return f"taskiq:running:{task_id}"
 
 
+def build_unknown_task_key(task_id: str) -> str:
+    return f"taskiq:unknown:{task_id}"
+
+
 class IdempotencyReceiver(Receiver):
     """Skip a delivery whose task already completed or is running right now.
 
@@ -70,6 +82,71 @@ class IdempotencyReceiver(Receiver):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._marker_client = get_marker_redis_singleton()
+        self._reported_unknown_tasks: set[str] = set()
+
+    async def callback(
+        self, message: bytes | AckableMessage, raise_err: bool = False
+    ) -> None:
+        task = self._parse(message)
+        if task is None or self.broker.find_task(task.task_name) is not None:
+            await super().callback(message, raise_err)
+            return
+        ack = message.ack if isinstance(message, AckableMessage) else None
+        await self._postpone_unknown_task(task, AckController(ack))
+
+    def _parse(self, message: bytes | AckableMessage) -> TaskiqMessage | None:
+        """None for a message taskiq cannot parse either: it logs and acks that one."""
+        data = message.data if isinstance(message, AckableMessage) else message
+        try:
+            return self.broker.formatter.loads(message=data)
+        except Exception:
+            return None
+
+    async def _postpone_unknown_task(
+        self, task: TaskiqMessage, ack_controller: AckController
+    ) -> None:
+        """
+        Leave the message of a task this worker does not know in the stream, where
+        the next reclaim hands it to any worker: during a deploy the old one
+        receives tasks only the new release has. Acked and reported once the
+        deliveries run out.
+        """
+        key = build_unknown_task_key(task.task_id)
+        try:
+            async with self._marker_client.pipeline(transaction=True) as transaction:
+                transaction.incr(key)
+                transaction.expire(key, UNKNOWN_TASK_COUNTER_TTL_SECONDS)
+                deliveries, _ = await transaction.execute()
+        except Exception:
+            logger.warning(
+                "Delivery of unknown task %s with id %s not counted; left pending",
+                task.task_name,
+                task.task_id,
+            )
+            return
+        if deliveries < MAX_UNKNOWN_TASK_DELIVERIES:
+            logger.warning(
+                "Unknown task %s with id %s left pending, delivery %d of %d",
+                task.task_name,
+                task.task_id,
+                deliveries,
+                MAX_UNKNOWN_TASK_DELIVERIES,
+            )
+            if task.task_name not in self._reported_unknown_tasks:
+                self._reported_unknown_tasks.add(task.task_name)
+                _report_unknown_task(
+                    task, "Worker received a task it does not know", "warning"
+                )
+            return
+        logger.error(
+            "Unknown task %s with id %s dropped after %d deliveries",
+            task.task_name,
+            task.task_id,
+            deliveries,
+        )
+        _report_unknown_task(task, "Message of an unknown task dropped", "error")
+        if ack_controller.is_ackable:
+            await ack_controller.ack()
 
     async def run_task(
         self,
@@ -187,6 +264,15 @@ class IdempotencyReceiver(Receiver):
             # The claim still expires on its own; a retry arriving before that
             # is skipped, which is why this is logged as a warning.
             logger.warning("Failed to release running claim for task %s", task_id)
+
+
+def _report_unknown_task(
+    task: TaskiqMessage, text: str, level: Literal["warning", "error"]
+) -> None:
+    with sentry_sdk.new_scope() as scope:
+        scope.set_tag("taskiq.task_name", task.task_name)
+        scope.set_context("taskiq", {"task_id": task.task_id})
+        sentry_sdk.capture_message(text, level=level)
 
 
 def _withhold_ack(ack_controller: AckController | None) -> None:

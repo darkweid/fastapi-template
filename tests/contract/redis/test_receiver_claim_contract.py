@@ -6,13 +6,15 @@ from uuid import uuid4
 
 import pytest
 from redis.asyncio import Redis
-from taskiq import InMemoryBroker
+from taskiq import InMemoryBroker, TaskiqMessage
 
 from taskiq_worker import receiver as receiver_module
 from taskiq_worker.receiver import (
     RUNNING_CLAIM_TTL_SECONDS,
+    UNKNOWN_TASK_COUNTER_TTL_SECONDS,
     IdempotencyReceiver,
     build_running_claim_key,
+    build_unknown_task_key,
 )
 
 SHRUNK_TTL_SECONDS = 5
@@ -131,3 +133,24 @@ async def test_concurrent_claims_have_one_owner(
     )
 
     assert sum(token is not None for token in tokens) == 1
+
+
+async def test_each_delivery_of_an_unknown_task_counts_and_renews_the_counter(
+    redis_backend: Redis,
+) -> None:
+    """A counter without a TTL stays in Redis for good; one that is not renewed
+    lapses before the bound."""
+    receiver = _receiver(redis_backend)
+    task_id = uuid4().hex
+    message = TaskiqMessage(
+        task_id=task_id, task_name="unknown", labels={}, args=[], kwargs={}
+    )
+    data = receiver.broker.formatter.dumps(message).message
+    key = build_unknown_task_key(task_id)
+
+    await receiver.callback(data)
+    await redis_backend.expire(key, 10)
+    await receiver.callback(data)
+
+    assert await redis_backend.get(key) == "2"
+    assert await redis_backend.ttl(key) > UNKNOWN_TASK_COUNTER_TTL_SECONDS - 60
