@@ -14,6 +14,7 @@ from src.user.enums import UserRole
 from src.user.models import User
 from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
+from tests.fakes.users import FakeUsersRepository
 from tests.helpers.limiter import noop_rate_limiter
 from tests.helpers.overrides import DependencyOverrides
 from tests.helpers.providers import ProvideAsyncValue, ProvideValue
@@ -22,14 +23,6 @@ from tests.helpers.providers import ProvideAsyncValue, ProvideValue
 class FakeUserService:
     def __init__(self, user: User) -> None:
         self.get_single_or_404 = AsyncMock(return_value=user)
-
-
-class FakeUsersRepository:
-    def __init__(self, updated_user: User | None) -> None:
-        # The profile use case reads the row before writing it, to pair each
-        # old value with the new one for the audit payload.
-        self.get_single = AsyncMock(return_value=updated_user)
-        self.update = AsyncMock(return_value=updated_user)
 
 
 @pytest.fixture(autouse=True)
@@ -126,16 +119,9 @@ async def test_profile_update_invalidates_cached_summary(
     dependency_overrides.set(get_current_user, ProvideValue(user))
     dependency_overrides.set(get_user_service, ProvideValue(FakeUserService(user)))
 
-    async def apply_update(
-        session: FakeAsyncSession, data: dict[str, Any], **filters: object
-    ) -> User:
-        for field, value in data.items():
-            setattr(user, field, value)
-        return user
-
-    users_repo = FakeUsersRepository(updated_user=user)
-    users_repo.update = AsyncMock(side_effect=apply_update)
-    uow = FakeUnitOfWork(session=fake_session, repositories={"users": users_repo})
+    uow = FakeUnitOfWork(
+        session=fake_session, repositories={"users": FakeUsersRepository(user)}
+    )
     dependency_overrides.set(get_unit_of_work, ProvideAsyncValue(uow))
 
     await async_client.get(f"/v1/users/{user.id}")
@@ -163,16 +149,9 @@ async def test_cache_invalidation_ignores_uuid_spelling_in_the_url(
     dependency_overrides.set(get_current_user, ProvideValue(user))
     dependency_overrides.set(get_user_service, ProvideValue(FakeUserService(user)))
 
-    async def apply_update(
-        session: FakeAsyncSession, data: dict[str, Any], **filters: object
-    ) -> User:
-        for field, value in data.items():
-            setattr(user, field, value)
-        return user
-
-    users_repo = FakeUsersRepository(updated_user=user)
-    users_repo.update = AsyncMock(side_effect=apply_update)
-    uow = FakeUnitOfWork(session=fake_session, repositories={"users": users_repo})
+    uow = FakeUnitOfWork(
+        session=fake_session, repositories={"users": FakeUsersRepository(user)}
+    )
     dependency_overrides.set(get_unit_of_work, ProvideAsyncValue(uow))
 
     non_canonical_id = str(user.id).upper()

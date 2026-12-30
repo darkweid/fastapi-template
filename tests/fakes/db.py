@@ -2,6 +2,7 @@ from collections.abc import Generator, Sequence
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+from sqlalchemy import inspect
 from sqlalchemy.exc import InvalidRequestError
 
 
@@ -70,7 +71,7 @@ class FakeAsyncSession:
         self._rolling_back_savepoint = False
         self.commit = AsyncMock(side_effect=self._end_transaction)
         self.rollback = AsyncMock(side_effect=self._end_transaction)
-        self.flush = AsyncMock()
+        self.flush = AsyncMock(side_effect=self._apply_defaults)
         self.refresh = AsyncMock()
         self.execute = AsyncMock()
         self.connection = AsyncMock()
@@ -95,6 +96,19 @@ class FakeAsyncSession:
         self.dirty: set[Any] = set()
         self.new: set[Any] = set()
         self.deleted: set[Any] = set()
+
+    def _apply_defaults(self) -> None:
+        # As in a real flush: until then a new row has no id and no default.
+        for row in self.added:
+            mapper = inspect(type(row), raiseerr=False)
+            for column in mapper.columns if mapper else ():
+                default = column.default
+                if getattr(row, column.key) is not None or default is None:
+                    continue
+                if default.is_scalar:
+                    setattr(row, column.key, default.arg)
+                elif default.is_callable:
+                    setattr(row, column.key, default.arg(None))
 
     def in_transaction(self) -> bool:
         return self._in_transaction

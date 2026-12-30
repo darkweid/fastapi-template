@@ -28,6 +28,7 @@ from tests.factories.token_factory import (
 from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
+from tests.fakes.users import FakeUsersRepository
 
 OLD = "CurrentPass1!"
 NEW = "StrongPass1!"
@@ -46,11 +47,9 @@ async def test_argon2_runs_with_no_transaction_open(
     """Argon2 waits for a bounded executor; a connection held through that wait
     lets a burst of sign-ins drain the pool."""
     user = build_user(password=OLD, is_verified=flow != "verify")
-    repo = AsyncMock()
-    repo.get_single.return_value = user
-    repo.update.return_value = user
-    repo.create.return_value = user
-    uow = FakeUnitOfWork(session=fake_session, repositories={"users": repo})
+    uow = FakeUnitOfWork(
+        session=fake_session, repositories={"users": FakeUsersRepository(user)}
+    )
     states: list[bool] = []
 
     async def verify(*_: object) -> bool:
@@ -105,12 +104,11 @@ async def test_argon2_runs_with_no_transaction_open(
             VerifyEmailRequestModel(token=token, password=OLD)
         )
     elif flow == "admin":
-        repo.get_single.return_value = None
         await create_admin.ensure_admin(
             uow,
             fake_redis,
             cache,
-            email=user.email,
+            email="admin@example.com",
             password=NEW,
             first_name="Admin",
             last_name="User",

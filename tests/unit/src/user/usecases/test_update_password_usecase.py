@@ -13,20 +13,14 @@ from src.event_log.actor import Actor
 from src.user.auth.realm import RESET_PASSWORD_PURPOSE, USER_AUTH_REALM
 from src.user.auth.schemas import UserNewPassword
 from src.user.cache_keys import user_cache_keys
-from src.user.models import User
 from src.user.usecases.update_password import UpdateUserPasswordUseCase
 from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
+from tests.fakes.users import FakeUsersRepository
 
 CURRENT_PASSWORD = "CurrentPass1!"
 NEW_PASSWORD = "StrongPass1!"
-
-
-class FakeUsersRepository:
-    def __init__(self, user: User | None, updated_user: User | None = None):
-        self.get_single = AsyncMock(return_value=user)
-        self.update = AsyncMock(return_value=updated_user if user else None)
 
 
 def build_uow(
@@ -45,7 +39,7 @@ async def test_update_password_user_not_found(
     fake_redis: InMemoryRedis,
     cache: InMemoryCache,
 ) -> None:
-    users_repo = FakeUsersRepository(user=None)
+    users_repo = FakeUsersRepository()
     uow = build_uow(fake_session, users_repo)
     use_case = UpdateUserPasswordUseCase(uow=uow, redis_client=fake_redis, cache=cache)
 
@@ -81,7 +75,7 @@ async def test_update_password_decides_on_the_locked_row(
         if password_under_lock
         else None
     )
-    users_repo = FakeUsersRepository(user=user, updated_user=user)
+    users_repo = FakeUsersRepository(user)
     users_repo.get_single.side_effect = [user, locked]
     uow = build_uow(fake_session, users_repo)
     invalidate = AsyncMock()
@@ -113,7 +107,7 @@ async def test_update_password_rejects_wrong_current_password(
     change also wipes every session, so an attacker would lock the owner out.
     """
     user = build_user(password=CURRENT_PASSWORD)
-    users_repo = FakeUsersRepository(user=user, updated_user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     invalidate_mock = AsyncMock()
     monkeypatch.setattr(
@@ -149,7 +143,7 @@ async def test_update_password_rejects_reusing_the_current_password(
     would look exactly like a hijack to the user.
     """
     user = build_user(password=CURRENT_PASSWORD)
-    users_repo = FakeUsersRepository(user=user, updated_user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     invalidate_mock = AsyncMock()
     monkeypatch.setattr(
@@ -182,7 +176,8 @@ async def test_update_password_missing_row_on_update_is_reported(
 ) -> None:
     """The row can vanish between the read and the write; that is a 404, not a 500."""
     user = build_user(password=CURRENT_PASSWORD)
-    users_repo = FakeUsersRepository(user=user, updated_user=None)
+    users_repo = FakeUsersRepository(user)
+    users_repo.update = AsyncMock(return_value=None)
     uow = build_uow(fake_session, users_repo)
     invalidate_mock = AsyncMock()
     monkeypatch.setattr(
@@ -209,7 +204,7 @@ async def test_update_password_success(
     cache: InMemoryCache,
 ) -> None:
     user = build_user(password=CURRENT_PASSWORD)
-    users_repo = FakeUsersRepository(user=user, updated_user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     invalidate_mock = AsyncMock()
     monkeypatch.setattr(
@@ -246,7 +241,7 @@ async def test_update_password_redis_failure_skips_commit(
     cache: InMemoryCache,
 ) -> None:
     user = build_user(password=CURRENT_PASSWORD)
-    users_repo = FakeUsersRepository(user=user, updated_user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     invalidate_mock = AsyncMock(side_effect=RuntimeError("redis down"))
     monkeypatch.setattr(
@@ -274,7 +269,7 @@ async def test_update_password_commit_failure_after_invalidation(
     cache: InMemoryCache,
 ) -> None:
     user = build_user(password=CURRENT_PASSWORD)
-    users_repo = FakeUsersRepository(user=user, updated_user=user)
+    users_repo = FakeUsersRepository(user)
     uow = build_uow(fake_session, users_repo)
     uow.commit = AsyncMock(side_effect=RuntimeError("db down"))
     invalidate_mock = AsyncMock()
@@ -310,7 +305,7 @@ async def test_update_password_retires_the_live_reset_link(
     locked = build_user(
         user_id=user.id, email="new@example.com", password=CURRENT_PASSWORD
     )
-    users_repo = FakeUsersRepository(user=user, updated_user=locked)
+    users_repo = FakeUsersRepository(locked)
     users_repo.get_single.side_effect = [user, locked]
     uow = build_uow(fake_session, users_repo)
     reset_key = USER_AUTH_REALM.keys.one_time(RESET_PASSWORD_PURPOSE, locked.email)

@@ -18,23 +18,13 @@ from src.user.policies import AccountAccessViolation
 from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
-
-
-class FakeUserRepository:
-    def __init__(self, user: User | None) -> None:
-        self._user = user
-        self.update = AsyncMock(return_value=user)
-
-    async def get_single(
-        self, session: FakeAsyncSession, **filters: object
-    ) -> User | None:
-        return self._user
+from tests.fakes.users import FakeUsersRepository
 
 
 def build_uow(user: User | None, session: FakeAsyncSession) -> FakeUnitOfWork:
     return FakeUnitOfWork(
         session=session,
-        repositories={"users": FakeUserRepository(user)},
+        repositories={"users": FakeUsersRepository(*[user] if user else [])},
     )
 
 
@@ -45,11 +35,13 @@ async def test_login_rehashes_password_when_needed(
     fake_redis: InMemoryRedis,
 ) -> None:
     user = build_user()
+    old_hash = user.password_hash
+    new_hash = build_user().password_hash
     uow = build_uow(user, fake_session)
     users = uow.users
 
     needs_rehash_mock = Mock(return_value=True)
-    hash_mock = AsyncMock(return_value="new-hash")
+    hash_mock = AsyncMock(return_value=new_hash)
     verify_mock = AsyncMock(return_value=True)
     issue_session_pair_mock = AsyncMock(
         return_value=TokenModel(access_token="access", refresh_token="refresh")
@@ -67,12 +59,12 @@ async def test_login_rehashes_password_when_needed(
 
     assert result.access_token == "access"
     assert result.refresh_token == "refresh"
-    needs_rehash_mock.assert_called_once_with(user.password_hash)
-    verify_mock.assert_awaited_once_with("plain-pass", user.password_hash)
+    needs_rehash_mock.assert_called_once_with(old_hash)
+    verify_mock.assert_awaited_once_with("plain-pass", old_hash)
     hash_mock.assert_awaited_once_with("plain-pass")
     users.update.assert_awaited_once_with(
         fake_session,
-        {"password_hash": "new-hash"},
+        {"password_hash": new_hash},
         id=user.id,
     )
     uow.flush.assert_not_awaited()

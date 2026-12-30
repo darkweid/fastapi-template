@@ -11,15 +11,11 @@ from src.main.config import config
 from src.user.auth.tasks import send_reset_password_email_task
 from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
+from tests.fakes.users import FakeUsersRepository
 from tests.helpers.limiter import noop_rate_limiter
 from tests.helpers.providers import ProvideAsyncValue, ProvideValue
 
 AUTH_SOURCE_DIR = Path(__file__).resolve().parents[5] / "src" / "user" / "auth"
-
-
-class FakeUsersRepository:
-    def __init__(self, user: object) -> None:
-        self.get_single = AsyncMock(return_value=user)
 
 
 @pytest.fixture(autouse=True)

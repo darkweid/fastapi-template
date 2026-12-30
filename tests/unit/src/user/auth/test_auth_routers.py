@@ -44,6 +44,7 @@ from tests.factories.token_factory import (
 from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
+from tests.fakes.users import FakeUsersRepository
 from tests.helpers.limiter import noop_rate_limiter
 from tests.helpers.overrides import DependencyOverrides
 from tests.helpers.providers import ProvideAsyncValue, ProvideValue
@@ -55,11 +56,6 @@ CSRF_COOKIE_NAME = USER_AUTH_REALM.csrf_cookie
 class FakeUseCase:
     def __init__(self, result) -> None:
         self.execute = AsyncMock(return_value=result)
-
-
-class FakeUserRepository:
-    def __init__(self, user) -> None:
-        self.get_single = AsyncMock(return_value=user)
 
 
 def _get_auth_route(*, path: str, method: str) -> APIRoute:
@@ -188,7 +184,7 @@ async def test_login_of_blocked_user_masks_the_reason(
     user = build_user(is_active=False)
     uow = FakeUnitOfWork(
         session=FakeAsyncSession(),
-        repositories={"users": FakeUserRepository(user)},
+        repositories={"users": FakeUsersRepository(user)},
     )
     dependency_overrides.set(get_unit_of_work, ProvideAsyncValue(uow))
     dependency_overrides.set(get_redis_client, ProvideValue(fake_redis))

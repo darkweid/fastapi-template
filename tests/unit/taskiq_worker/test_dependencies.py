@@ -21,6 +21,7 @@ from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeUnitOfWork
 from tests.fakes.email import MockMailer
 from tests.fakes.redis import InMemoryRedis
+from tests.fakes.users import FakeUsersRepository
 from tests.helpers.providers import ProvideAsyncValue, ProvideValue
 
 
@@ -181,8 +182,7 @@ async def test_a_message_resent_by_the_retry_middleware_is_known_as_a_retry(
 ) -> None:
     """The label is SmartRetryMiddleware's own; a rename there would turn every
     retry into a first run that retires a newer link."""
-    users = AsyncMock()
-    users.get_single.return_value = build_user(is_verified=False)
+    users = FakeUsersRepository(build_user(is_verified=False))
     monkeypatch.setattr(
         "src.user.auth.tasks.ApplicationUnitOfWork",
         lambda session: FakeUnitOfWork(repositories={"users": users}),

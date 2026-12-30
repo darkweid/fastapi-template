@@ -117,7 +117,9 @@ Core fixtures live in `tests/conftest.py`.
 - `async_client_with_fakes` - client bound to `app_with_fakes`
 
 Also available:
-- `tests/fakes/` - in-memory/fake implementations
+- `tests/fakes/` - in-memory/fake implementations. A test that needs users takes
+  `FakeUsersRepository` (`users.py`): it applies the filters it is given and holds
+  somebody else's row first, so a query that lost its filter fails the test
 - `tests/factories/` - test data factories
 - `tests/helpers/` - helpers for overrides, request building, limiter utilities, log capture (`capture_logger`, since project loggers do not propagate to `caplog`), forced interleavings
   (`races.py`), statement counting (`sql.py`) and a server for `infra/deploy/deploy.sh`

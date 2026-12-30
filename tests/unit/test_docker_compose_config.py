@@ -499,9 +499,21 @@ def _override_services() -> dict[str, Any]:
     return services
 
 
+def test_the_dev_overlay_publishes_the_app_on_loopback_alone() -> None:
+    """Docker's own rules pass a published port around a laptop's firewall."""
+    services = _override_services()
+
+    assert {name for name, service in services.items() if "ports" in service} == {
+        "app",
+        "nginx",
+    }
+    assert all(port.startswith("127.0.0.1:") for port in services["app"]["ports"])
+
+
 def test_the_reloading_dev_worker_is_checked_for_one_process() -> None:
     worker = _override_services()["worker"]
 
+    assert "--receiver taskiq_worker.receiver:IdempotencyReceiver" in worker["command"]
     assert "--reload" in worker["command"]
     assert worker["environment"]["WORKER_PROCESSES"] == "1"
 

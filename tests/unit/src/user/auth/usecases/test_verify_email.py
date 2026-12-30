@@ -25,6 +25,7 @@ from tests.factories.token_factory import (
 from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
+from tests.fakes.users import FakeUsersRepository
 
 PASSWORD = "ChosenPass1!"
 OTHER = "AnotherPass1!"
@@ -40,15 +41,8 @@ class Account:
         self.redis = redis
         self.cache = cache
         self.user: User = build_user(is_verified=False, password=PASSWORD)
-        self.users = AsyncMock()
-        self.users.get_single.return_value = self.user
-        self.users.update.side_effect = self._update
+        self.users = FakeUsersRepository(self.user)
         self.uow = self.new_uow()
-
-    async def _update(self, _: object, data: dict[str, object], **__: object) -> User:
-        for name, value in data.items():
-            setattr(self.user, name, value)
-        return self.user
 
     def new_uow(self) -> FakeUnitOfWork:
         return FakeUnitOfWork(
@@ -192,7 +186,7 @@ async def test_a_missing_or_blocked_account_answers_like_a_dead_token(
     """A blocked account that is already verified too: success would confirm it."""
     token = await account.link()
     if state == "missing":
-        account.users.get_single.return_value = None
+        account.users.rows.remove(account.user)
     account.user.is_active = False
     account.user.is_verified = state == "blocked_verified"
 
@@ -262,8 +256,7 @@ async def test_a_link_superseded_during_the_hash_verifies_nothing(
 
 
 async def test_a_row_gone_at_the_update_is_not_verified(account: Account) -> None:
-    account.users.update.side_effect = None
-    account.users.update.return_value = None
+    account.users.update = AsyncMock(return_value=None)
 
     assert await account.verify(await account.link()) == REFUSED
 

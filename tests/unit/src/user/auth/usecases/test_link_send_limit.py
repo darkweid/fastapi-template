@@ -41,6 +41,7 @@ from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.email import MockMailer
 from tests.fakes.redis import InMemoryRedis
+from tests.fakes.users import FakeUsersRepository
 from tests.helpers.providers import ProvideValue
 
 CURRENT = "CurrentPass1!"
@@ -55,9 +56,10 @@ class Mailbox:
         self.cache = cache
         self.dispatcher = AsyncMock()
         self.user = build_user(is_verified=False, password=CURRENT)
-        self.users = AsyncMock()
-        self.users.get_single.return_value = self.user
-        self.users.update.return_value = self.user
+        self.users = FakeUsersRepository(self.user)
+        # The row stays unverified: what stops a mail here is a count, never the
+        # state a reset or a promotion leaves the account in.
+        self.users.update = AsyncMock(return_value=self.user)
 
     def uow(self) -> FakeUnitOfWork:
         return FakeUnitOfWork(

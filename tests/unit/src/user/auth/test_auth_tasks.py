@@ -26,6 +26,7 @@ from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.email import MockMailer
 from tests.fakes.redis import InMemoryRedis
+from tests.fakes.users import FakeUsersRepository
 from tests.helpers.logs import capture_logger
 from tests.helpers.providers import ProvideValue
 
@@ -34,13 +35,12 @@ class Journal:
     """What a retry reads from the database: the account and its later events."""
 
     def __init__(self) -> None:
-        self.users = AsyncMock()
         self.event_logs = AsyncMock()
         self.event_logs.get_list.return_value = []
         self.set_account(build_user(is_verified=False))
 
     def set_account(self, user: User | None) -> None:
-        self.users.get_single.return_value = user
+        self.users = FakeUsersRepository(*[user] if user else [])
 
     def unit(self, session: FakeAsyncSession) -> FakeUnitOfWork:
         return FakeUnitOfWork(
