@@ -1,7 +1,10 @@
 from collections.abc import Iterator
 import logging
+import re
 
-from src.core.errors.describe import describe_error, reportable
+from src.core.errors.describe import describe_error, printed, reportable
+
+_SHORTEST_DISTINCT_TEXT = 4
 
 
 def _arguments(record: logging.LogRecord) -> Iterator[object]:
@@ -40,13 +43,18 @@ def _scrubbed_argument(argument: object) -> object:
 
 def _take_out_of_the_message(record: logging.LogRecord, error: BaseException) -> None:
     """asyncio prints the task that failed, and its repr holds the repr of the error."""
-    message = record.msg
-    if not isinstance(message, str):
+    if not isinstance(record.msg, str):
         return
-    for text in (repr(error), str(error)):
-        if text:
-            message = message.replace(text, describe_error(error))
-    record.msg = message
+    patterns = []
+    for text in filter(None, (printed(error, repr), printed(error))):
+        pattern = re.escape(text)
+        # Inside other words a text this short is chance, on its own it may be a code.
+        if len(text) < _SHORTEST_DISTINCT_TEXT:
+            pattern = rf"(?<!\w){pattern}(?!\w)"
+        patterns.append(pattern)
+    if patterns:
+        description = describe_error(error)
+        record.msg = re.sub("|".join(patterns), lambda _: description, record.msg)
 
 
 class ScrubbedTracebacks(logging.Filter):

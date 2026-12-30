@@ -1,4 +1,4 @@
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 import re
 import traceback
@@ -226,6 +226,14 @@ def _describe_aws_error(error: AwsClientError) -> str:
     return " ".join([type(error).__name__, *safe])
 
 
+def printed(error: BaseException, render: Callable[[BaseException], str] = str) -> str:
+    """The text of `error`, empty when its own `__str__` or `__repr__` raises."""
+    try:
+        return render(error)
+    except Exception:
+        return ""
+
+
 def describe_error(error: BaseException) -> str:
     """What may be logged about any exception: its class, plus the safe fields
     of the ones that have some. A project exception's message is our own text."""
@@ -242,8 +250,8 @@ def describe_error(error: BaseException) -> str:
         return f"{type(error).__name__} code={int(error.code)}"
     if isinstance(error, AwsClientError):
         return _describe_aws_error(error)
-    if isinstance(error, CoreException) and error.message:
-        return f"{type(error).__name__}: {error}"
+    if isinstance(error, CoreException) and (text := printed(error)):
+        return f"{type(error).__name__}: {text}"
     return type(error).__name__
 
 

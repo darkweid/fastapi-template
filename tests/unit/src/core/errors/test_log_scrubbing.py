@@ -4,10 +4,13 @@ import io
 import logging
 
 import pytest
+from redis.exceptions import ResponseError
 from sqlalchemy.exc import DBAPIError
 from uvicorn.protocols.utils import get_path_with_query_string
 
 from loggers import TextLogFormatter
+from src.core.errors.describe import reportable
+from src.core.errors.exceptions import CoreException
 from src.core.errors.log_scrubbing import ScrubbedTracebacks, WebSocketQueries
 
 
@@ -77,6 +80,46 @@ def test_the_text_of_the_error_leaves_the_message_too() -> None:
     assert logged(f"job failed: {error}!", error) == (
         "job failed: DBAPIError driver=ValueError!"
     )
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("a task has failed: a", "ResponseError task has failed: ResponseError"),
+        (f"repr is {ResponseError('a')!r}", "repr is ResponseError"),
+    ],
+)
+def test_a_short_text_is_taken_out_as_a_word_only(message: str, expected: str) -> None:
+    """Inside other words it is chance, and replacing it garbles the line."""
+    assert logged(message, ResponseError("a")) == expected
+
+
+@pytest.mark.parametrize("secret", ["123", "4821"])
+def test_a_short_secret_is_taken_out_of_the_message(secret: str) -> None:
+    assert secret not in logged(f"code={secret}, refused", ResponseError(secret))
+
+
+class Unprintable(DBAPIError):
+    def __str__(self) -> str:
+        raise RuntimeError("no text")
+
+    __repr__ = __str__
+
+
+class UnprintableOfOurs(CoreException):
+    def __str__(self) -> str:
+        raise RuntimeError("no text")
+
+
+def test_an_error_that_cannot_be_printed_does_not_break_its_logging() -> None:
+    """The filter runs inside the call that logs, so what it raises lands there."""
+    error = Unprintable("SELECT 1", None, ValueError("x"))
+    ours = UnprintableOfOurs("message")
+    ours.__cause__ = ResponseError("x")
+
+    assert logged("job failed", error) == "job failed"
+    assert logged("job failed", ours) == "job failed"
+    assert str(reportable(ours)) == "UnprintableOfOurs (from ResponseError)"
 
 
 @pytest.mark.parametrize(
