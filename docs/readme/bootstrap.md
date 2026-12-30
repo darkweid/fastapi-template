@@ -324,8 +324,8 @@ debugging the template, not your project.
 - `src/system` holds the probes CI, the healthcheck and any load balancer rely
   on — leave it in place.
 
-The layer rules (Router → UseCase → Service → Repository) live in
-[architecture.md](architecture.md).
+The two paths of a request (a read through a service, a write through a use case
+and its unit of work) are described in [architecture.md](architecture.md).
 
 ---
 

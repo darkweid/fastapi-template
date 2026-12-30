@@ -38,20 +38,37 @@ Benefits:
 - **Storage (S3):** Async adapter in `src/core/storage/s3` with presigned URLs, UploadFile support, and paginated listings. Use via DI (`src/core/storage/s3/dependencies.get_s3_adapter`). A route that takes a file is listed in `UPLOAD_PATHS` (`src/main/presentation.py`), or its files stop at the 1 MiB cap of every other body; see [Request Body Limits](security.md#request-body-limits).
 - **Outgoing HTTP:** `src/core/http` - the client every third-party integration builds on; see [http-client.md](http-client.md).
 
-### UseCase vs Service (Formalization)
-**UseCase (Application Service)**
-- Use when the operation is a scenario, not a single business rule.
-- Always: controls the transaction (UoW), orchestrates steps, may touch multiple repositories/services, may call external ports (S3/Email/Payment/HTTP), owns side effects (events/queues), and shapes the final DTO/response.
-- Forbidden: heavy business logic inside; push domain rules into Services.
+### The Two Paths of a Request
 
-**Service (Domain / Module Service)**
-- Encapsulates business logic of a single module.
-- By default: uses only its own repository, no external systems, no cross-context knowledge, holds domain rules (validations/invariants/calculations).
-- Exceptions: may use multiple repositories of the same bounded context if it stays a pure domain rule (not a scenario or I/O process).
-- Size rule of thumb: if a method grows beyond ~30–40 LOC, has 3+ branches, or 3+ sequential steps, it’s turning into a scenario → move to a UseCase.
+A request takes one of two paths. Which one depends on whether it changes anything.
 
-**External systems (S3, Email, Queues, HTTP clients)**
-- Always at the UseCase level or in infra adapters used by a UseCase.
+| | Read | Write |
+|---|---|---|
+| Path | route → service → repository | route → use case → unit of work → repositories |
+| Example | `GET /v1/notes/{note_id}` → `NoteService.get_visible` | `PATCH /v1/notes/{note_id}` → `UpdateNoteUseCase` |
+| Session | given to the service by its provider (`get_note_service`) | `uow.session`, passed to every repository call |
+| Transaction | nothing to commit; it ends with the session | one, ended by an explicit `commit()` |
+| Access to the object | the service method checks it before it returns the row | the use case checks it on the row it has locked |
+| Event log | nothing recorded | `uow.publish(...)` before the commit |
+
+**A read** needs no use case: one that only called a service method would be a proxy. `BaseService` gives a module `get_single`, `get_single_or_404`, `get_list` and `get_paginated_list`; a module adds a method of its own when the read carries a rule, as `NoteService.get_visible` does. The route turns the row into its response model.
+
+**A write** is always a use case. `UpdateNoteUseCase` shows the order of the steps:
+
+1. Open the unit of work.
+2. Read the row with `for_update=True`, so everything after it decides on current values.
+3. Check that the caller may change this object.
+4. Update through the repository, then `flush()`.
+5. Record the event with `uow.publish(...)`.
+6. `commit()`. Nothing on the unit of work may be called after it.
+
+Calls that leave the process (S3, email, HTTP) and password hashing stay outside the transaction. A mail is queued through the outbox in the same transaction as the change it reports.
+
+A use case is also the right place for a scenario that changes no row but has several steps or an external system, such as `RefreshAccessUseCase`, which rotates the tokens in Redis.
+
+**Where a rule lives.** A rule two entry points share is a pure function in the module's `policies.py`, called by the service on the read path and by the use case on the write path. A service knows its own repository and no external system. A service method that grows past 30-40 lines, or takes three steps, has become a scenario: move it to a use case.
+
+**Import directions.** `src/core` imports no domain module, and a domain module reaches another one only through the modules that one offers. `tests/unit/test_import_direction.py` holds the list and the exceptions.
 
 ### Routers Never Receive a DB Session
 Routers only inject the Service or UseCase they call; the session itself stops one layer earlier. No exceptions — the system probes get theirs the same way, through `get_readiness_service`, not through a session dependency on the route.
@@ -126,13 +143,14 @@ fallback permission. Failure answers **404**, never 403 — a foreign id must be
 indistinguishable from a nonexistent one.
 
 Porting the rule to a domain entity with an `owner_id` column: load the object
-in the UseCase, compare the field against the caller, raise
-`InstanceNotFoundException` on mismatch. Use the dependency form only when
+in the UseCase, or in the service method a read goes through, compare the field
+against the caller, raise `InstanceNotFoundException` on mismatch. The route gets
+an object that is already checked. Use the dependency form only when
 ownership is visible right in the path. Every endpoint that takes a foreign
 identifier must carry a test proving "foreign object → 404".
 
 `src/note/` (`policies.ensure_note_view_access`, used by
-`GET /v1/notes/{note_id}`, and `policies.ensure_note_manage_access`, used by the
+`NoteService.get_visible`, and `policies.ensure_note_manage_access`, used by the
 update/delete UseCases) is the worked example of the `owner_id` variant: same
 404-on-mismatch rule, with the role permissions `VIEW_NOTES` / `MANAGE_NOTES` as
 the escape hatch for roles that may reach another user's object.
@@ -242,7 +260,7 @@ the escape hatch for roles that may reach another user's object.
 │   │   ├── repositories.py              # Note data repository layer
 │   │   ├── routers.py                   # Note API endpoints
 │   │   ├── schemas.py                   # Note Pydantic schemas
-│   │   ├── services.py                  # Note business logic service
+│   │   ├── services.py                  # Note reads, get_visible with the ownership check
 │   │   └── usecases/                    # Note-related use cases
 │   │
 │   ├── system/                          # System-level functionality
