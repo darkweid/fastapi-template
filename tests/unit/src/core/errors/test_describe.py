@@ -8,7 +8,7 @@ from asyncpg.exceptions import (
     InterfaceError as AsyncpgInterfaceError,
     UniqueViolationError,
 )
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, EndpointConnectionError
 from fastapi import FastAPI
 from fastapi.exceptions import ResponseValidationError
 from fastapi.testclient import TestClient
@@ -82,6 +82,10 @@ RAW_CLIENT_ERRORS = [
     ),
     UniqueViolationError(f"duplicate key ({SECRET})"),
     AsyncpgInterfaceError(f"cannot use {SECRET}"),
+    EndpointConnectionError(endpoint_url=f"https://bucket.invalid/{SECRET}"),
+    ClientError({"Error": {"Message": SECRET}}, "GetObject"),
+    # The codec quotes a character, and the error holds the whole text.
+    UnicodeError(f"label too long: {SECRET}"),
 ]
 
 ECHOING = [
@@ -199,7 +203,7 @@ def test_an_error_printed_with_an_echoing_one_is_replaced(error: RuntimeError) -
 def test_a_client_error_under_another_one_is_replaced(cause: Exception) -> None:
     stand_in = reportable(wrapping(cause))
 
-    assert str(stand_in) == f"RuntimeError (from {type(cause).__name__})"
+    assert str(stand_in) == f"RuntimeError (from {describe_error(cause)})"
     assert SECRET not in "".join(traceback.format_exception(stand_in))
 
 
@@ -273,7 +277,7 @@ def test_a_refusal_by_a_mail_server_is_named_by_its_code() -> None:
         ("a\nb", "ClientError"),
         ("NoSuchKey\n", "ClientError"),
         ("x" * 65, "ClientError"),
-        (404, "ClientError"),
+        (404, "ClientError code=404"),
         (None, "ClientError"),
     ],
 )
@@ -282,11 +286,24 @@ def test_an_s3_refusal_is_named_by_a_safe_code_only(
 ) -> None:
     response: Any = {"Error": {"Code": code, "Message": SECRET}}
 
-    assert describe_error(ClientError(response, "GetObject")) == expected
+    assert describe_error(ClientError(response, SECRET)) == expected
 
 
-def test_an_s3_refusal_without_an_error_part_is_named_by_its_class() -> None:
-    assert describe_error(ClientError({}, "GetObject")) == "ClientError"
+def test_an_s3_refusal_names_its_operation_and_status() -> None:
+    response: Any = {
+        "Error": {"Code": "AccessDenied", "Message": SECRET},
+        "ResponseMetadata": {"HTTPStatusCode": 403},
+    }
+
+    assert describe_error(ClientError(response, "PutObject")) == (
+        "ClientError code=AccessDenied operation=PutObject status=403"
+    )
+
+
+def test_an_s3_refusal_without_an_error_part_is_named_by_its_operation() -> None:
+    assert describe_error(ClientError({}, "GetObject")) == (
+        "ClientError operation=GetObject"
+    )
 
 
 class Line(BaseModel):

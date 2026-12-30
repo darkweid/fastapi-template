@@ -7,7 +7,7 @@ from typing import Any
 from aiohttp import ClientError as HttpClientError
 from aiosmtplib import SMTPException, SMTPResponseException
 from asyncpg import InterfaceError, PostgresError
-from botocore.exceptions import ClientError as AwsClientError
+from botocore.exceptions import BotoCoreError, ClientError as AwsClientError
 from fastapi.exceptions import ValidationException
 from pydantic import AliasChoices, AliasPath, BaseModel, ValidationError
 from redis.exceptions import RedisError
@@ -27,8 +27,9 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 _DIAGNOSTICS = ("constraint_name", "table_name", "column_name")
 
-# Their text can carry a row, a bound value, an address, a URL or a Redis command;
-# PendingRollbackError quotes the error that rolled its session back.
+# Their text can carry a row, a bound value, an address, a URL, an object key, a
+# Redis command or the text that was decoded; PendingRollbackError quotes the
+# error that rolled its session back.
 _ECHOING_ERRORS = (
     StatementError,
     PendingRollbackError,
@@ -39,6 +40,9 @@ _ECHOING_ERRORS = (
     HttpClientError,
     PostgresError,
     InterfaceError,
+    BotoCoreError,
+    AwsClientError,
+    UnicodeError,
 )
 
 # 08: connection exceptions, 08P01 among them: PgBouncer answers it for a failed
@@ -207,6 +211,21 @@ def describe_validation_error(exc: ValidationError) -> str:
     return f"{exc.title}: {_describe_locations(errors)}"
 
 
+def _describe_aws_error(error: AwsClientError) -> str:
+    """The answer's own message is left out: it quotes keys, names and policies."""
+    fields = {
+        "code": error.response.get("Error", {}).get("Code"),
+        "operation": error.operation_name,
+        "status": error.response.get("ResponseMetadata", {}).get("HTTPStatusCode"),
+    }
+    safe = [
+        f"{name}={value}"
+        for name, value in fields.items()
+        if value is not None and _SAFE_CODE.fullmatch(str(value))
+    ]
+    return " ".join([type(error).__name__, *safe])
+
+
 def describe_error(error: BaseException) -> str:
     """What may be logged about any exception: its class, plus the safe fields
     of the ones that have some. A project exception's message is our own text."""
@@ -222,9 +241,7 @@ def describe_error(error: BaseException) -> str:
     if isinstance(error, SMTPResponseException) and isinstance(error.code, int):
         return f"{type(error).__name__} code={int(error.code)}"
     if isinstance(error, AwsClientError):
-        code = error.response.get("Error", {}).get("Code")
-        if isinstance(code, str) and _SAFE_CODE.fullmatch(code):
-            return f"{type(error).__name__} code={code}"
+        return _describe_aws_error(error)
     if isinstance(error, CoreException) and error.message:
         return f"{type(error).__name__}: {error}"
     return type(error).__name__

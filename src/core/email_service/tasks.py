@@ -3,7 +3,6 @@ import re
 from typing import Any
 
 from aiosmtplib import SMTPRecipientsRefused
-from botocore.exceptions import BotoCoreError, ClientError
 from jinja2 import TemplateRuntimeError
 
 from loggers import get_logger
@@ -25,14 +24,8 @@ from taskiq_worker.broker import broker
 logger = get_logger(__name__)
 
 # Rendering and header building put a template value or an address into the text of
-# these, and botocore an object key, on top of what `reportable` knows.
-DELIVERY_ECHOING_ERRORS = (
-    ValueError,
-    KeyError,
-    TemplateRuntimeError,
-    BotoCoreError,
-    ClientError,
-)
+# these, on top of what `reportable` knows.
+DELIVERY_ECHOING_ERRORS = (ValueError, KeyError, TemplateRuntimeError)
 
 # 5.1.7 and 5.1.8 refuse the sender's address: our setting, not the recipient.
 WRONG_RECIPIENT_STATUS = re.compile(r"5\.1\.(?![78]\b)")
