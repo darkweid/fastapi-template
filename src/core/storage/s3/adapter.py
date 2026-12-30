@@ -163,9 +163,15 @@ class S3Adapter(S3ClientProtocol):
         config_kwargs["connect_timeout"] = connect_timeout_seconds
         config_kwargs["read_timeout"] = read_timeout_seconds
         config_kwargs["retries"] = {
-            "max_attempts": retry_max_attempts,
+            # `max_attempts` would count the retries only, without the first request.
+            "total_max_attempts": retry_max_attempts,
             "mode": retry_mode,
         }
+        if endpoint_url:
+            # Not every S3-compatible storage accepts the checksum trailer botocore
+            # adds to each upload by default.
+            config_kwargs["request_checksum_calculation"] = "when_required"
+            config_kwargs["response_checksum_validation"] = "when_required"
         return Config(**config_kwargs)
 
     def _resolve_addressing_style(
@@ -178,7 +184,9 @@ class S3Adapter(S3ClientProtocol):
             return addressing_style
         if endpoint_url:
             return "path"
-        return "auto"
+        # "auto" presigns for the global host, which regions opened after March 2019
+        # refuse. botocore still puts a dotted bucket name into the path.
+        return "virtual"
 
     def _ensure_client(self) -> Any:
         if self._client is None:

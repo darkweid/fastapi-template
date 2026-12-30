@@ -412,32 +412,6 @@ async def test_generate_presigned_put_url_ignores_disposition(
     assert kwargs["Params"] == {"Bucket": "default-bucket", "Key": "key2"}
 
 
-def test_addressing_style_default_for_endpoint() -> None:
-    adapter = S3Adapter(
-        bucket="bucket",
-        region="us-east-1",
-        access_key="ak",
-        secret_key="sk",
-        default_presign_ttl=60,
-        endpoint_url="https://s3.example.com",
-    )
-    assert adapter._client_config is not None
-    assert adapter._client_config.s3["addressing_style"] == "path"
-
-
-def test_addressing_style_default_for_aws() -> None:
-    adapter = S3Adapter(
-        bucket="bucket",
-        region="us-east-1",
-        access_key="ak",
-        secret_key="sk",
-        default_presign_ttl=60,
-        endpoint_url=None,
-    )
-    assert adapter._client_config is not None
-    assert adapter._client_config.s3["addressing_style"] == "auto"
-
-
 @pytest.mark.asyncio
 async def test_generate_presigned_get_url_rejects_url_key(
     s3_mocks: tuple[S3Adapter, AsyncMock, FakeClientCM],

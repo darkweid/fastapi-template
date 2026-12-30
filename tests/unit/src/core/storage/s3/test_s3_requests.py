@@ -1,0 +1,124 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+from urllib.parse import urlsplit
+
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from botocore.awsrequest import AWSPreparedRequest
+from botocore.retries.standard import ExponentialBackoff
+import pytest
+
+from src.core.storage.s3.adapter import S3Adapter
+
+CUSTOM_ENDPOINT = "https://s3.example.com"
+
+
+class _Sent(Exception):
+    """Ends a call once its request is built, before anything reaches a network."""
+
+
+def s3_adapter(**overrides: Any) -> S3Adapter:
+    settings: dict[str, Any] = {
+        "bucket": "media",
+        "region": "eu-south-1",
+        "access_key": "access",
+        "secret_key": "secret",
+        "default_presign_ttl": 60,
+    }
+    return S3Adapter(**(settings | overrides))
+
+
+async def request_of_an_upload(adapter: S3Adapter) -> AWSPreparedRequest:
+    sent: list[AWSPreparedRequest] = []
+
+    def stop(request: AWSPreparedRequest, **_: object) -> None:
+        sent.append(request)
+        raise _Sent
+
+    async with adapter as s3:
+        s3._client.meta.events.register("before-send.s3", stop)
+        with pytest.raises(_Sent):
+            await s3.upload_bytes("a/b.txt", b"hello")
+    return sent[0]
+
+
+@asynccontextmanager
+async def failing_storage() -> AsyncIterator[tuple[str, list[str]]]:
+    calls: list[str] = []
+
+    async def unavailable(request: web.Request) -> web.Response:
+        calls.append(request.method)
+        return web.Response(status=503)
+
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", unavailable)
+    server = TestServer(app)
+    await server.start_server()
+    try:
+        yield str(server.make_url("/")), calls
+    finally:
+        await server.close()
+
+
+@pytest.mark.parametrize(
+    ("overrides", "address"),
+    [
+        ({}, "https://media.s3.eu-south-1.amazonaws.com/a/b.txt"),
+        (
+            {"bucket": "media.example.com"},
+            "https://s3.eu-south-1.amazonaws.com/media.example.com/a/b.txt",
+        ),
+        (
+            {"addressing_style": "path"},
+            "https://s3.eu-south-1.amazonaws.com/media/a/b.txt",
+        ),
+        (
+            {"endpoint_url": CUSTOM_ENDPOINT},
+            "https://s3.example.com/media/a/b.txt",
+        ),
+        (
+            {"endpoint_url": CUSTOM_ENDPOINT, "addressing_style": "virtual"},
+            "https://media.s3.example.com/a/b.txt",
+        ),
+    ],
+    ids=["aws", "aws dotted bucket", "aws path", "endpoint", "endpoint virtual"],
+)
+async def test_a_link_and_a_request_go_to_the_same_regional_address(
+    overrides: dict[str, Any], address: str
+) -> None:
+    """A region opened after March 2019 answers 400 on the global host, and no
+    wildcard certificate covers a dotted bucket name in the host."""
+    async with s3_adapter(**overrides) as s3:
+        link = await s3.generate_presigned_get_url("a/b.txt")
+    request = await request_of_an_upload(s3_adapter(**overrides))
+
+    assert urlsplit(link)._replace(query="").geturl() == address
+    assert request.url == address
+
+
+@pytest.mark.parametrize(
+    ("endpoint_url", "has_checksum"), [(None, True), (CUSTOM_ENDPOINT, False)]
+)
+async def test_only_aws_gets_the_checksum_trailer(
+    endpoint_url: str | None, has_checksum: bool
+) -> None:
+    request = await request_of_an_upload(s3_adapter(endpoint_url=endpoint_url))
+
+    headers = {name.lower() for name in request.headers}
+    assert ("x-amz-trailer" in headers) is has_checksum
+    assert ("x-amz-sdk-checksum-algorithm" in headers) is has_checksum
+
+
+async def test_the_attempts_setting_counts_the_first_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ExponentialBackoff, "delay_amount", lambda *_: 0)
+    async with (
+        failing_storage() as (url, calls),
+        s3_adapter(endpoint_url=url, retry_max_attempts=2) as s3,
+    ):
+        with pytest.raises(Exception, match="503"):
+            await s3.head_object("a")
+
+    assert calls == ["HEAD", "HEAD"]
