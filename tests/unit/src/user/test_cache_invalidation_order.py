@@ -114,11 +114,9 @@ async def test_a_refused_invalidation_ends_no_session_and_no_link(scene: Scene) 
         await run()
 
     scene.uow.commit.assert_not_awaited()
-    lost = before - set(scene.redis.keys_snapshot())
-    # The reset link names its account only once it is spent.
-    spent = KEYS.one_time(RESET_PASSWORD_PURPOSE, scene.user.email)
-    assert lost == ({spent} if scene.flow == "reset" else set())
-    assert KEYS.one_time(VERIFICATION_PURPOSE, scene.user.email) in before
+    assert before - set(scene.redis.keys_snapshot()) == set()
+    for purpose in (RESET_PASSWORD_PURPOSE, VERIFICATION_PURPOSE):
+        assert KEYS.one_time(purpose, scene.user.email) in before
 
 
 @each_flow

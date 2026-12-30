@@ -405,12 +405,10 @@ report the refusal to Sentry and raise a 503. Deletions have the client's own
 timeouts instead of the deadline. `OOM` never refuses one.
 
 A flow invalidates before its commit and before it ends a session or spends a link,
-so a refusal leaves both the row and Redis as they were. The password reset is the
-exception: its link names the account only once it is spent, so a refused
-invalidation costs the link and the user asks for another. The flow invalidates once
-more after the commit, for what a reader stored in between. A refusal then cannot
-undo the commit: the after-commit runner swallows it, and the stored value keeps
-serving until its TTL runs out.
+so a refusal leaves both the row and Redis as they were, and a mailed link stays
+usable. The flow invalidates once more after the commit, for what a reader stored in
+between. A refusal then cannot undo the commit: the after-commit runner swallows it,
+and the stored value keeps serving until its TTL runs out.
 
 The outage is reported once per cooldown. The recovery is reported only at a stored
 value, since a Redis that refuses writes still answers reads, and only after a

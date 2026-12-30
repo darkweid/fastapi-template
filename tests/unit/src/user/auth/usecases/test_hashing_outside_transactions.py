@@ -21,7 +21,10 @@ from src.user.auth.usecases import (
     verify_email,
 )
 from src.user.usecases import update_password
-from tests.factories.token_factory import build_verification_token
+from tests.factories.token_factory import (
+    build_reset_password_token,
+    build_verification_token,
+)
 from tests.factories.user_factory import build_user
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
@@ -75,11 +78,6 @@ async def test_argon2_runs_with_no_transaction_open(
         "issue_session_pair",
         AsyncMock(return_value=TokenModel(access_token="a")),
     )
-    monkeypatch.setattr(
-        reset_password_confirm,
-        "decode_one_time_token",
-        AsyncMock(return_value=user.email),
-    )
 
     if flow == "login":
         await login.LoginUserUseCase(uow, fake_redis).execute(
@@ -97,9 +95,10 @@ async def test_argon2_runs_with_no_transaction_open(
             )
         )
     elif flow == "reset":
+        token = await build_reset_password_token({"email": user.email}, fake_redis)
         await reset_password_confirm.ResetPasswordConfirmUseCase(
             uow, fake_redis, cache
-        ).execute(ResetPasswordModel(token="t", password=NEW))
+        ).execute(ResetPasswordModel(token=token, password=NEW))
     elif flow == "verify":
         token = await build_verification_token({"email": user.email}, fake_redis)
         await verify_email.VerifyEmailUseCase(uow, fake_redis, cache).execute(
