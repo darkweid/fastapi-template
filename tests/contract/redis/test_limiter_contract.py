@@ -9,6 +9,7 @@ import redis.exceptions as redis_exc
 
 from src.core.limiter import FastAPILimiter
 from src.core.limiter.depends import RateLimiter
+from src.core.limiter.fallback import InMemoryWindows
 from src.core.redis.degradation import RedisDegradationReporter
 from tests.helpers.requests import build_request
 
@@ -21,10 +22,10 @@ async def limiter_redis(real_redis: Redis) -> AsyncIterator[Redis]:
     """Initialize the class-level limiter on the real instance and put back what
     was there: `init` rewrites the class prefix for the rest of the session."""
     previous = (FastAPILimiter.redis, FastAPILimiter.lua_sha, FastAPILimiter.prefix)
-    previous_state = (RateLimiter._fallback_windows, RateLimiter._degradation_reporter)
+    previous_state = (RateLimiter._fallback, RateLimiter._degradation_reporter)
     await FastAPILimiter.init(real_redis, prefix=PREFIX)
     # Class-level, so another test's outage would otherwise carry into this one.
-    RateLimiter._fallback_windows = {}
+    RateLimiter._fallback = InMemoryWindows()
     # The quiet window would mask a recovery reported by the wrong operation.
     RateLimiter._degradation_reporter = RedisDegradationReporter(
         "RateLimiter", recovery_quiet_ms=0
@@ -33,9 +34,7 @@ async def limiter_redis(real_redis: Redis) -> AsyncIterator[Redis]:
         yield real_redis
     finally:
         FastAPILimiter.redis, FastAPILimiter.lua_sha, FastAPILimiter.prefix = previous
-        RateLimiter._fallback_windows, RateLimiter._degradation_reporter = (
-            previous_state
-        )
+        RateLimiter._fallback, RateLimiter._degradation_reporter = previous_state
 
 
 async def test_the_window_admits_the_limit_then_answers_the_wait(

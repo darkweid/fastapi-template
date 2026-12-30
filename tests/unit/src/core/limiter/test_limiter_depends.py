@@ -11,6 +11,7 @@ import src.core.limiter as limiter_module
 from src.core.limiter import FastAPILimiter, default_identifier
 import src.core.limiter.depends as limiter_depends
 from src.core.limiter.depends import RateLimiter
+from src.core.limiter.fallback import InMemoryWindows
 from src.core.redis.degradation import (
     DEFAULT_RECOVERY_QUIET_MS,
     RedisDegradationReporter,
@@ -37,14 +38,14 @@ class ErrorRedis:
 def limiter_state() -> Iterator[None]:
     prev_redis = FastAPILimiter.redis
     prev_sha = FastAPILimiter.lua_sha
-    prev_windows = RateLimiter._fallback_windows.copy()
+    prev_fallback = RateLimiter._fallback
     prev_reporter = RateLimiter._degradation_reporter
-    RateLimiter._fallback_windows = {}
+    RateLimiter._fallback = InMemoryWindows()
     RateLimiter._degradation_reporter = RedisDegradationReporter("RateLimiter")
     yield
     FastAPILimiter.redis = prev_redis
     FastAPILimiter.lua_sha = prev_sha
-    RateLimiter._fallback_windows = prev_windows
+    RateLimiter._fallback = prev_fallback
     RateLimiter._degradation_reporter = prev_reporter
 
 
@@ -214,65 +215,6 @@ async def test_rate_limiter_fallback_window_resets_after_expiry(
 
 
 @pytest.mark.asyncio
-async def test_rate_limiter_fallback_evicts_oldest_window_when_capacity_reached(
-    limiter_state: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    FastAPILimiter.redis = ErrorRedis()
-    FastAPILimiter.lua_sha = "sha"
-    callback = AsyncMock()
-    warning_mock = Mock()
-    limiter = RateLimiter(
-        times=1,
-        seconds=1,
-        callback=callback,
-        identifier=header_identifier,
-    )
-
-    current_time_ms = 1_000
-
-    def fake_now_ms() -> int:
-        return current_time_ms
-
-    monkeypatch.setattr(limiter_depends, "_current_time_ms", fake_now_ms)
-    monkeypatch.setattr(RateLimiter, "_fallback_max_entries", 2)
-    monkeypatch.setattr(limiter_depends.logger, "warning", warning_mock)
-
-    first_request = build_request(
-        path="/test",
-        endpoint=sample_endpoint,
-        headers={"X-Rate-Key": "alpha"},
-    )
-    second_request = build_request(
-        path="/test",
-        endpoint=sample_endpoint,
-        headers={"X-Rate-Key": "beta"},
-    )
-    third_request = build_request(
-        path="/test",
-        endpoint=sample_endpoint,
-        headers={"X-Rate-Key": "gamma"},
-    )
-    response = Response()
-
-    await limiter(first_request, response)
-    current_time_ms += 1
-    await limiter(second_request, response)
-    current_time_ms += 1
-    await limiter(third_request, response)
-
-    assert len(RateLimiter._fallback_windows) == 2
-    fallback_keys = set(RateLimiter._fallback_windows)
-    endpoint_name = f"{sample_endpoint.__module__}.{sample_endpoint.__qualname__}"
-    assert f"limiter:alpha:{endpoint_name}:1/1000" not in fallback_keys
-    assert f"limiter:beta:{endpoint_name}:1/1000" in fallback_keys
-    assert f"limiter:gamma:{endpoint_name}:1/1000" in fallback_keys
-    warning_mock.assert_called_once()
-    assert "In-memory fallback capacity reached" in warning_mock.call_args.args[0]
-    callback.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 async def test_rate_limiter_allows_request_when_fallback_itself_fails(
     limiter_state: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -287,9 +229,7 @@ async def test_rate_limiter_allows_request_when_fallback_itself_fails(
     error_mock = Mock()
 
     monkeypatch.setattr(
-        limiter,
-        "_check_limit_in_memory",
-        Mock(side_effect=fallback_error),
+        RateLimiter, "_fallback", Mock(hit=Mock(side_effect=fallback_error))
     )
     monkeypatch.setattr(limiter_depends.logger, "error", error_mock)
 
@@ -475,9 +415,11 @@ async def test_a_limiter_logs_no_key(
         FastAPILimiter.lua_sha = "sha"
         await refusing(request, Response())
         monkeypatch.setattr(
-            refusing,
-            "_check_limit_in_memory",
-            Mock(side_effect=redis_exc.ResponseError("SET secret@example.com")),
+            RateLimiter,
+            "_fallback",
+            Mock(
+                hit=Mock(side_effect=redis_exc.ResponseError("SET secret@example.com"))
+            ),
         )
         await refusing(request, Response())
 

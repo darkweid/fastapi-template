@@ -1,6 +1,4 @@
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from threading import Lock
 import time
 from typing import ClassVar
 
@@ -14,6 +12,7 @@ from src.core.limiter import (
     default_identifier,
     http_default_callback,
 )
+from src.core.limiter.fallback import InMemoryWindows
 from src.core.redis.degradation import RedisDegradationReporter
 
 logger = get_logger(__name__)
@@ -21,12 +20,6 @@ logger = get_logger(__name__)
 
 def _current_time_ms() -> int:
     return int(time.monotonic() * 1000)
-
-
-@dataclass(slots=True)
-class _InMemoryRateLimitWindow:
-    count: int
-    expires_at_ms: int
 
 
 class RateLimiter:
@@ -38,11 +31,7 @@ class RateLimiter:
     reports itself to Sentry once with a cooldown rather than per request.
     """
 
-    _fallback_windows: ClassVar[dict[str, _InMemoryRateLimitWindow]] = {}
-    _fallback_lock: ClassVar[Lock] = Lock()
-    _fallback_max_entries: ClassVar[int] = (
-        100_000  # Around 20-25 MB max for a fallback state
-    )
+    _fallback: ClassVar[InMemoryWindows] = InMemoryWindows()
     _degradation_reporter: ClassVar[RedisDegradationReporter] = (
         RedisDegradationReporter("RateLimiter")
     )
@@ -119,53 +108,6 @@ class RateLimiter:
             result = await eval_result
             return int(result)
 
-    @classmethod
-    def _prune_expired_fallback_windows(cls, now_ms: int) -> None:
-        expired_keys = [
-            key
-            for key, state in cls._fallback_windows.items()
-            if state.expires_at_ms <= now_ms
-        ]
-        for expired_key in expired_keys:
-            cls._fallback_windows.pop(expired_key, None)
-
-    @classmethod
-    def _evict_oldest_fallback_window(cls) -> None:
-        if not cls._fallback_windows:
-            return
-
-        oldest_key = min(
-            cls._fallback_windows,
-            key=lambda key: cls._fallback_windows[key].expires_at_ms,
-        )
-        cls._fallback_windows.pop(oldest_key, None)
-
-    def _check_limit_in_memory(self, key: str) -> int:
-        now_ms = _current_time_ms()
-        with self._fallback_lock:
-            self._prune_expired_fallback_windows(now_ms)
-            state = self._fallback_windows.get(key)
-
-            if state is None:
-                if len(self._fallback_windows) >= self._fallback_max_entries:
-                    self._evict_oldest_fallback_window()
-                    logger.warning(
-                        "[RateLimiter] In-memory fallback capacity reached (%s). "
-                        "Evicting the oldest window to keep fallback state bounded.",
-                        self._fallback_max_entries,
-                    )
-                self._fallback_windows[key] = _InMemoryRateLimitWindow(
-                    count=1,
-                    expires_at_ms=now_ms + self.milliseconds,
-                )
-                return 0
-
-            if state.count + 1 > self.times:
-                return max(state.expires_at_ms - now_ms, 1)
-
-            state.count += 1
-            return 0
-
     def _check_limit_with_fallback(
         self, key: str, redis_error: redisExc.RedisError
     ) -> int:
@@ -175,7 +117,12 @@ class RateLimiter:
         )
         self._degradation_reporter.report_degraded(redis_error)
         try:
-            return self._check_limit_in_memory(key)
+            return self._fallback.hit(
+                key,
+                times=self.times,
+                window_ms=self.milliseconds,
+                now_ms=_current_time_ms(),
+            )
         except Exception as error:
             logger.error(
                 "[RateLimiter] Redis unavailable and in-memory fallback failed. Allowing request as a security-significant incident.",

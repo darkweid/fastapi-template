@@ -105,9 +105,11 @@ Redis-backed **fixed window** counter via Lua script:
   than the 24 hours the count covers.
 
 **In-memory fallback** activates on Redis failure:
-- Thread-safe dictionary with lock.
-- Capped at 100,000 entries (~20-25 MB).
-- Oldest entries evicted when at capacity.
+- `src/core/limiter/fallback.py`, a dictionary per process under the same keys.
+- Capped at 100,000 windows (~20-25 MB); at capacity the window that ends first
+  makes room.
+- A call removes at most 100 expired windows, so its cost does not grow with
+  their number.
 - State transitions (degraded/recovered) reported to Sentry with a constant
   message; the component and the error class are tags. Recovery only at
   an admitted call: a full Redis (`OOM`) still answers the reads a refused

@@ -6,6 +6,7 @@ import pytest
 
 from src.core.limiter import FastAPILimiter, default_identifier
 from src.core.limiter.depends import RateLimiter
+from src.core.limiter.fallback import InMemoryWindows
 from src.core.redis.degradation import RedisDegradationReporter
 from tests.fakes.redis import InMemoryRedis
 from tests.helpers.requests import build_request
@@ -19,14 +20,14 @@ async def sample_endpoint() -> None:
 def limiter_state() -> Iterator[None]:
     prev_redis = FastAPILimiter.redis
     prev_sha = FastAPILimiter.lua_sha
-    prev_windows = RateLimiter._fallback_windows.copy()
+    prev_fallback = RateLimiter._fallback
     prev_reporter = RateLimiter._degradation_reporter
-    RateLimiter._fallback_windows = {}
+    RateLimiter._fallback = InMemoryWindows()
     RateLimiter._degradation_reporter = RedisDegradationReporter("RateLimiter")
     yield
     FastAPILimiter.redis = prev_redis
     FastAPILimiter.lua_sha = prev_sha
-    RateLimiter._fallback_windows = prev_windows
+    RateLimiter._fallback = prev_fallback
     RateLimiter._degradation_reporter = prev_reporter
 
 
