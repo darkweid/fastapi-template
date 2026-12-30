@@ -1,24 +1,10 @@
-# Included from every server block, the default one in app.conf and
-# tls.conf.example included. Not named *.conf on purpose: nginx auto-loads
-# /etc/nginx/conf.d/*.conf, and this file belongs inside a server block.
+# Included by every server. nginx answers these errors itself, and its HTML pages would break
+# the {"code","message"} contract. 494: oversized headers. 421: a Host other than the TLS
+# name of the connection.
 
-# Errors nginx answers itself never reach the app, so its stock HTML pages would
-# break the {"code","message"} contract every other response follows: a request
-# nginx cannot parse (400, and 494 for oversized headers), a method outside the
-# API's set (405, TRACE included), an overlong URI (414), an oversized body
-# (413), a Host that differs from the TLS name the connection was opened for
-# (421), a client over the flood limits of main.conf (429), an app that is down or
-# too slow (502/504), and a probe asked for from
-# outside the private networks (403, answered as 404). A malformed request line
-# (`/%00`) is refused before the Host header is read, by whichever server is the
-# default one, which is why that server carries these pages too.
-#
-# 400 and 414 point at URIs, not named locations: they are raised while the
-# request line is still being parsed, and nginx refuses to jump to a named
-# location from a request with no URI yet ("empty URI in redirect to named
-# location"), answering its own HTML 500 instead. The two locations are not
-# `internal`, since an internal one answers a direct request with nginx's HTML
-# 404; asked for directly, each just returns its fixed JSON.
+# 400 and 414 are raised while the request line is parsed, when nginx cannot jump to a named
+# location and would answer its own HTML 500. Their locations are not `internal`, which
+# would answer a direct request with an HTML 404.
 error_page 400 494 /__nginx_error/bad_request;
 error_page 403 = @error_not_found;
 error_page 405 = @error_method_not_allowed;
@@ -34,9 +20,8 @@ location = /__nginx_error/bad_request {
     return 400 '{"code":"bad_request","message":"The request is malformed"}';
 }
 
-# nginx raises 403 only from the access rules on the probes (proxy.inc). A
-# caller outside them gets the body the app answers for a route that does not
-# exist, so the probes' existence is not advertised.
+# 403 comes only from the access rules of the probes (proxy.inc), whose existence stays
+# hidden behind the app's own 404.
 location @error_not_found {
     include /etc/nginx/conf.d/error_headers.inc;
     return 404 '{"code":"not_found","message":"Not Found"}';
