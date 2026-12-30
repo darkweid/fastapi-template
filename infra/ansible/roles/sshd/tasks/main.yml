@@ -107,6 +107,8 @@
       - "'passwordauthentication no' in sshd_effective_ops.stdout_lines"
       - "'kbdinteractiveauthentication no' in sshd_effective_ops.stdout_lines"
       - "'pubkeyauthentication yes' in sshd_effective_ops.stdout_lines"
+      - "'authorizedkeysfile .ssh/authorized_keys' in sshd_effective_ops.stdout_lines"
+      - "'authorizedkeysfile .ssh/authorized_keys' in sshd_effective_deploy.stdout_lines"
       - "'allowtcpforwarding yes' in sshd_effective_ops.stdout_lines"
       - "'allowtcpforwarding no' in sshd_effective_deploy.stdout_lines"
       - "'permittty no' in sshd_effective_deploy.stdout_lines"

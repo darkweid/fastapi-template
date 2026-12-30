@@ -32,7 +32,7 @@ refuse() {
         fail "the run accepted a key list its own operator cannot log in with"
     fi
     printf '%s\n' "$output"
-    ops_login ops || fail "ops can no longer log in with the key it had"
+    ops_login "$1" || fail "ops can no longer log in with the key it had"
     grep -q "${refused_with:-were not changed.*Permission denied}" <<<"$(tr -s ' \n' ' ' <<<"$output")" || fail "the run failed for another reason"
     [ "$(sudo cat /home/ops/.ssh/authorized_keys)" = "$before" ] || fail "the refused list changed authorized_keys"
 }
@@ -70,10 +70,20 @@ provision_with ops2 ops2
 ops_login ops2 || fail "ops cannot log in with the listed key"
 if ops_login ops; then fail "a key that left the list still logs in"; fi
 
+echo "== the operator's own key in authorized_keys2 alone, on a server that still reads it"
+sudo sed -i '/^AuthorizedKeysFile/d' /etc/ssh/sshd_config.d/00-hardening.conf
+sudo systemctl restart ssh.socket ssh.service
+sudo install -o ops -g ops -m 0600 "$keys/rsa.pub" /home/ops/.ssh/authorized_keys2
+refuse rsa ops2
+
 echo "== and back to both keys"
 .venv/bin/ansible-playbook -i tests/ci/inventory playbooks/site.yml \
     -e "ansible_ssh_private_key_file=$keys/ops2"
 ops_login ops || fail "ops cannot log in with a key added back"
 ops_login ops2 || fail "ops lost a key that is still listed"
+if sudo test -e /home/ops/.ssh/authorized_keys2; then fail "keys outside the list are still on the server"; fi
+sudo install -o ops -g ops -m 0600 "$keys/rsa.pub" /home/ops/.ssh/authorized_keys2
+if ops_login rsa; then fail "sshd still reads authorized_keys2"; fi
+sudo rm /home/ops/.ssh/authorized_keys2
 
 echo "OK"
