@@ -1,27 +1,17 @@
 #!/usr/bin/env bash
-# Deploy the stack on the target box. Run from anywhere inside the checkout.
+# Deploys the stack on this box.
+#   BUILD=1 (default)  build the application image here (`make deploy-prod`)
+#   BUILD=0            pull APP_IMAGE, the image CI built and pushed (CD)
 #
-# Modes:
-#   BUILD=1 (default) - build the application image on the box. Bootstrap path:
-#           works before any registry exists, and is what `make deploy-prod` uses.
-#   BUILD=0 - pull APP_IMAGE, the image CI already built and pushed to GHCR.
-#           The CD path: the box never compiles, so a broken build fails in CI
-#           instead of halfway through a production deploy.
-#
-# Order matters: data services first, then migrations, then the application.
-# A failed migration aborts the deploy with the previous app still serving. The
-# app rolls without downtime: a new container starts beside the serving one and
-# takes over only once healthy (roll_app below); one that never turns healthy is
-# removed and the previous one keeps serving.
+# Data services first, then migrations, then the application: a failed migration leaves the
+# previous app serving.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$REPO_ROOT"
 
-# One deploy at a time, locked on the checkout directory itself. CD takes the same
-# lock before it moves the checkout (.github/workflows/_deploy.yml) and passes the
-# descriptor on: locking an inherited descriptor again succeeds, a new one would
-# wait for its own parent.
+# One deploy at a time, locked on the checkout directory. CD takes the lock before it moves
+# the checkout and passes the descriptor on: a new one would wait for its own parent.
 if [ -z "${DEPLOY_LOCK_FD:-}" ]; then
   exec 9<"$REPO_ROOT"
   DEPLOY_LOCK_FD=9
@@ -37,16 +27,16 @@ if ! flock -n "$DEPLOY_LOCK_FD"; then
 fi
 
 BUILD="${BUILD:-1}"
-# An attestation records when the build ran. With one, a rebuild that changed nothing
-# has a new image id, while compose keeps the containers of the old one.
+# An attestation records the build time, so a rebuild that changed nothing would have a new
+# image id.
 export BUILDX_NO_DEFAULT_ATTESTATIONS=1
 APP_IMAGE_WAS_GIVEN="${APP_IMAGE:+yes}"
 LOCAL_IMAGE=template-app-image
-# Consumed by infra/docker-compose.yml for app, worker, scheduler and the builder.
+# Read by infra/docker-compose.yml.
 APP_IMAGE="${APP_IMAGE:-$LOCAL_IMAGE:latest}"
 export APP_IMAGE
-# The version of the last deploy that succeeded as a whole, what a failed one goes
-# back to. A tag, since Docker drops an image once a rebuild takes its only tag away.
+# The version a failed deploy goes back to. A tag, since Docker drops an image that lost
+# its only one.
 LAST_GOOD_IMAGE="$LOCAL_IMAGE:last-good"
 
 if [ "$BUILD" = "0" ] && [ -z "$APP_IMAGE_WAS_GIVEN" ]; then
@@ -54,45 +44,30 @@ if [ "$BUILD" = "0" ] && [ -z "$APP_IMAGE_WAS_GIVEN" ]; then
   exit 1
 fi
 
-# Completed with the box's resource profile once .env has passed check_env
-# (below); nothing runs compose before that.
+# Completed with the resource profile below, once check_env has passed.
 COMPOSE=(docker compose --env-file .env -f infra/docker-compose.yml)
 PROJECT="$(sed -n 's/^name: //p' infra/docker-compose.yml)"
-# pgBackRest's exit codes: the stanza was created by another cluster, and another
-# pgBackRest process holds the lock.
+# pgBackRest's exit codes.
 PGBACKREST_OTHER_CLUSTER=28
 PGBACKREST_LOCK_HELD=50
 RESOURCE_PROFILE_PATTERN='^[a-z0-9][a-z0-9_-]*$'
 
-# A new app container gets this long to turn healthy before it is removed. The
-# app healthcheck in infra/docker-compose.yml reports one that never answers
-# unhealthy sooner (start_period plus retries x interval, about 80s).
+# Longer than the app healthcheck needs to report a container that never answers (about 80s).
 APP_HEALTHY_TIMEOUT_SECONDS=120
-# How long the nginx workers retired by a reload get to finish the requests they
-# still carry to the old app. Only a long-lived connection (a WebSocket) holds
-# one longer; it is cut when the old app stops.
+# For the requests that retired nginx workers still carry to the old app. Only a long-lived
+# connection (a WebSocket) takes longer, and it is cut.
 NGINX_DRAIN_TIMEOUT_SECONDS=60
 
 nginx_is_running() {
   [ -n "$("${COMPOSE[@]}" ps -q nginx)" ]
 }
 
-# nginx routes to whatever /etc/nginx/upstream/app_upstream.inc names (the upstream in
-# infra/nginx/main.conf). It is written inside the nginx container, not in the
-# checkout: it changes on every deploy. Naming single containers keeps nginx off
-# a new one until it is healthy and off an old one before it stops, which
-# Docker's service name cannot do - it resolves to every container of the
-# service, started or stopping. A reload finishes the requests in flight; a
-# restart would drop them.
+# Points nginx at the containers given, through the upstream file that main.conf includes.
+# Docker's service name resolves to every container, starting and stopping ones too.
 #
-# app_upstream.applied records the pin only once the reload has been sent, so it
-# always names what the running nginx routes to: pinned_app_names reads it after
-# an interrupted deploy, and infra/nginx/entrypoint.sh restores it when nginx
-# restarts.
-#
-# nginx is started before the app rolls, so one that is not running here is
-# stopped or crash-looping: the roll must fail rather than go on unrouted, and
-# leave behind an applied pin naming a container it then removes.
+# app_upstream.applied is written after the reload, so it names what nginx really routes to:
+# pinned_app_names and infra/nginx/entrypoint.sh read it after an interruption. An nginx
+# that is not running fails the roll, which would otherwise go on unrouted.
 route_app_to() {
   if ! nginx_is_running; then
     echo "[deploy] nginx is not running; the app cannot be routed"
@@ -112,18 +87,15 @@ route_app_to() {
   ' || return 1
 }
 
-# The workers a reload retires keep the requests they already accepted, a body
-# still uploading among them, and forward those to the upstream they were
-# started with. The old app has to stay up until they are gone.
-#
-# Only an answer counts: a check that failed says nothing about them.
+# Workers retired by a reload forward the requests they accepted, a body still uploading
+# among them, to the old upstream, so the old app stays up until they are gone. A check that
+# failed says nothing about them.
 wait_for_retired_nginx_workers() {
   local deadline=$((SECONDS + NGINX_DRAIN_TIMEOUT_SECONDS)) nginx
   if nginx="$("${COMPOSE[@]}" ps -q nginx)" && [ -z "$nginx" ]; then
     return 0
   fi
-  # `nginx -s reload` returns once the master is signalled, before it retires
-  # anything.
+  # `nginx -s reload` returns before the master retires anything.
   sleep 1
   until [ "$("${COMPOSE[@]}" exec -T nginx sh -c \
     'grep -qs "^nginx: worker process is shutting down" /proc/[0-9]*/cmdline || echo drained')" = "drained" ]; do
@@ -135,9 +107,8 @@ wait_for_retired_nginx_workers() {
   done
 }
 
-# Healthy by the container's own healthcheck, not the service's: the old
-# container is healthy too. A restart counts as a failure - the restart policy
-# would otherwise hide a crash loop behind a fresh `starting`.
+# By the container's own healthcheck: the old one keeps the service healthy. A restart is a
+# failure, or a crash loop would hide behind a fresh `starting`.
 wait_until_healthy() {
   local container="$1" name="$2"
   local deadline=$((SECONDS + APP_HEALTHY_TIMEOUT_SECONDS))
@@ -167,8 +138,7 @@ container_names() {
   done
 }
 
-# The containers of a service. `ps -a` also lists the one-off ones an operator started
-# with `compose run`, which are not part of the stack.
+# Without the one-off containers of `compose run`, which `ps -a` lists too.
 service_ids() {
   local ids id one_off
   ids="$("${COMPOSE[@]}" ps -a -q "$1")" || return 1
@@ -180,9 +150,7 @@ service_ids() {
   done
 }
 
-# The app containers that are running and passing their own healthcheck - the
-# only ones nginx may be pinned to. A deploy interrupted mid-roll can leave a
-# second container behind that is still starting, unhealthy or crash-looping.
+# An interrupted roll can leave a container that is still starting or crash-looping.
 healthy_app_ids() {
   local ids id state
   ids="$(service_ids app)" || return 1
@@ -194,19 +162,16 @@ healthy_app_ids() {
   done
 }
 
-# The containers the running nginx is pinned to by name, one per line; nothing
-# while it routes to the service name. Left behind by a deploy interrupted
-# mid-roll.
+# The containers nginx is pinned to by an interrupted roll, one per line; nothing while it
+# routes to the service name.
 pinned_app_names() {
   nginx_is_running || return 0
   "${COMPOSE[@]}" exec -T nginx sh -c 'cat /etc/nginx/upstream/app_upstream.applied 2>/dev/null' \
     | sed -n 's/^server \([^: ]*\):.*/\1/p' | grep -vx app || true
 }
 
-# The healthy containers that serve: the ones nginx is pinned to when an
-# interrupted roll left it pinned to healthy ones - after the cutover that is
-# the new container, and the old one it no longer routes to must not come back
-# - otherwise every healthy one.
+# The healthy containers nginx is pinned to, otherwise every healthy one. After the cutover
+# of an interrupted roll the old container is healthy too and must not come back.
 serving_app_ids() {
   local healthy pinned id name serving=""
   healthy="$(healthy_app_ids)" || return 1
@@ -226,22 +191,17 @@ serving_app_ids() {
   fi
 }
 
-# Rolls the app to the image given, with no request refused: pin nginx to the
-# healthy serving containers, start one more beside them, wait for it to turn
-# healthy, move nginx onto it, let the retired nginx workers finish, then stop
-# the old containers - gunicorn drains what they still serve within its graceful
-# timeout, which the compose stop_grace_period covers - and point nginx back at
-# the service name. A new container that never turns healthy is removed without
-# having served anything.
+# Rolls the app to the image given with no request refused: gunicorn drains the old
+# container within its graceful timeout. A new container that never turns healthy is removed
+# without serving.
 #
-# Callers test it in an `if`, which switches errexit off for everything inside,
-# so every step that must not be skipped checks its own status.
+# Callers test it in an `if`, which switches errexit off inside: every step checks its own
+# status.
 roll_app() {
   local image="$1"
   local all_ids old_ids leftover_ids new_id new_name id count=1
 
-  # A stopped container of the service would be started again by the scale-up
-  # below and counted as one of its replicas.
+  # The scale-up below would start a stopped container and count it as a replica.
   "${COMPOSE[@]}" rm -f app >/dev/null || return 1
 
   all_ids="$(service_ids app)" || return 1
@@ -253,15 +213,11 @@ roll_app() {
         leftover_ids="${leftover_ids} ${id}"
       fi
     done
-    # nginx is pinned before any leftover stops: an interrupted deploy may have
-    # reloaded nginx onto a container without recording it as applied, so what
-    # nginx really routes to is known only after this reload.
+    # Before any leftover stops: an interrupted deploy may have reloaded nginx onto a container
+    # without recording it.
     # shellcheck disable=SC2046,SC2086  # container ids and names, one word each
     route_app_to $(container_names $old_ids) || return 1
     if [ -n "$leftover_ids" ]; then
-      # The workers that reload retired may still carry requests to a leftover;
-      # they finish before it stops, and it stops gracefully like any old
-      # container.
       wait_for_retired_nginx_workers
       for id in $leftover_ids; do
         echo "[deploy] stopping $(container_names "$id"), left behind by an interrupted deploy and no longer routed to"
@@ -270,8 +226,7 @@ roll_app() {
       done
     fi
   else
-    # Nothing is verified to serve, so there is nothing to pin nginx to; the
-    # containers still count as old ones and stop once the new one is healthy.
+    # Nothing is verified to serve; these stop once the new one is healthy.
     old_ids="$all_ids"
     if [ -n "$old_ids" ]; then
       echo "[deploy] no app container is healthy; the new one takes over once it is"
@@ -281,8 +236,7 @@ roll_app() {
     count=$((count + 1))
   done
 
-  # --no-recreate leaves the serving containers alone and adds one more from the
-  # current configuration; --no-deps keeps app-builder out of the CD path.
+  # --no-recreate leaves the serving containers alone, --no-deps keeps app-builder out.
   if ! APP_IMAGE="$image" "${COMPOSE[@]}" up -d --no-deps --no-recreate --scale "app=${count}" app; then
     echo "[deploy] starting the new app container failed"
     discard_new_app "$old_ids"
@@ -329,11 +283,9 @@ roll_app() {
   route_app_to app || return 1
 }
 
-# Removes every app container the roll started, the ones given excepted. nginx
-# goes back to those first, and the workers that reload retires finish, since a
-# failure after the cutover reload leaves nginx routing to the new container.
-# It runs on a path that already failed: when it cannot finish, nginx stays on the
-# containers it names, and the next deploy removes the rest.
+# Removes the app containers the roll started, all but the ones given. nginx goes back to
+# those first, since a failure after the cutover leaves it on the new one. When it cannot
+# finish, nginx stays where it is and the next deploy removes the rest.
 discard_new_app() {
   local keep="$1" ids id left=""
   if [ -n "$keep" ]; then
@@ -359,7 +311,6 @@ discard_new_app() {
   route_app_to app || true
 }
 
-# True while the app, the worker and the scheduler all run the image given.
 stack_runs() {
   local image="$1" service ids id
   for service in app worker scheduler; do
@@ -371,10 +322,9 @@ stack_runs() {
   done
 }
 
-# Puts the last good version back on the whole stack, so no two versions of the code
-# keep running together. The app goes back whatever the worker does: a fault of the
-# box can fail the worker of every version. The previous code then runs against the
-# new schema.
+# Puts the last good version back on the whole stack, so that no two versions keep running
+# together. The app goes back whatever the worker does: a fault of the box fails the worker
+# of every version. The previous code then runs against the new schema.
 roll_back() {
   local failed=""
   if [ -z "$ROLLBACK_IMAGE" ]; then
@@ -401,7 +351,7 @@ roll_back() {
   fi
 }
 
-# Empty when it cannot be read: no server yet, or no migration ever applied.
+# Empty before the first migration or without a server.
 database_revision() {
   # shellcheck disable=SC2016  # expanded by the shell inside the postgres container
   "${COMPOSE[@]}" exec -T postgres sh -c '
@@ -416,9 +366,8 @@ redis_runs_shipped_conf() {
   "${COMPOSE[@]}" exec -T redis cat /etc/redis/redis.conf | cmp -s - infra/redis.conf
 }
 
-# Starts a second Redis on the shipped file, with the command of the service but an
-# empty volume in place of its data. compose publishes no port for it and gives it no
-# service name, so nothing talks to it.
+# Starts a second Redis on the shipped file with the service's command and an empty volume.
+# It has no port and no service name, so nothing talks to it.
 redis_conf_starts() {
   local result=0
   REDIS_TRIAL="${PROJECT}-redis-trial"
@@ -450,7 +399,6 @@ remove_redis_container() {
   fi
 }
 
-# Says what a failed stanza-create or check means, below pgBackRest's own error.
 report_stanza_failure() {
   local command="$1" status="$2"
   if [ "$status" -ne "$PGBACKREST_OTHER_CLUSTER" ]; then
@@ -462,7 +410,7 @@ report_stanza_failure() {
   fi
 }
 
-# What a deploy leaves behind, printed on every exit, a failed step's included.
+# Printed on every exit, a failed step's included.
 report_state() {
   local service id images="" image revision
   echo "[deploy] state:"
@@ -489,8 +437,8 @@ report_state() {
   fi
 }
 
-# Every BUILD=0 deploy leaves a tagged sha- image behind, so the disk grows until a
-# pull fails. Only this application's images: the box may hold those of others.
+# Every BUILD=0 deploy leaves a tagged image, until a pull fails on a full disk. Only this
+# application's images: the box may hold others.
 prune_images() {
   local ref
   for ref in $(docker image ls --filter "reference=${APP_IMAGE%:*}" --filter "until=168h" --format '{{.Repository}}:{{.Tag}}'); do
@@ -511,10 +459,6 @@ test -f .env || {
 }
 python3 scripts/ops/check_env.py
 
-# RESOURCE_PROFILE names infra/resources/<profile>/, the overlay sizing this
-# box: container limits, gunicorn workers, Redis maxmemory and the PostgreSQL
-# settings its postgres image is built with. check_env.py above has already
-# refused an empty one; it reads .env the way compose does.
 RESOURCE_PROFILE="$(python3 scripts/ops/check_env.py --get RESOURCE_PROFILE)"
 if ! [[ "$RESOURCE_PROFILE" =~ $RESOURCE_PROFILE_PATTERN ]]; then
   echo "[deploy] RESOURCE_PROFILE=${RESOURCE_PROFILE} is not a profile name (lowercase letters, digits, '-' and '_')"
@@ -530,19 +474,13 @@ done
 COMPOSE+=(-f "${RESOURCE_PROFILE_DIR}/compose.yml")
 echo "[deploy] resource profile ${RESOURCE_PROFILE}"
 
-# BACKUP_ENABLED switches the pgBackRest sidecar (profile "backup") on. The
-# gate has already refused a value that is not a boolean.
 BACKUP_ENABLED="$(python3 scripts/ops/check_env.py --enabled BACKUP_ENABLED)"
 if [ "$BACKUP_ENABLED" = "true" ]; then
   COMPOSE+=(--profile backup)
 fi
 
-# The nginx configuration this checkout ships is tested in a fresh container
-# with the new mounts before anything is rolled: a broken vhost or a missing
-# certificate aborts the deploy with the previous stack still serving. It goes
-# through the service's entrypoint, which writes app_upstream.inc the way a real
-# start does; the upstream is resolved at run time, so the test needs no app
-# container and runs on a first deploy too.
+# In a fresh container with the new mounts, before anything is rolled. Through the service's
+# entrypoint, which writes app_upstream.inc; names resolve at run time, so no app is needed.
 echo "[deploy] testing the nginx configuration"
 "${COMPOSE[@]}" run --rm --no-deps nginx nginx -t
 
@@ -550,12 +488,11 @@ REVISION_BEFORE=""
 REDIS_TRIAL=""
 trap 'remove_redis_trial; report_state || true' EXIT
 
-# Until a deploy has succeeded, the version to go back to is the one serving now. It
-# is tagged before the build, which may take its only tag. Empty on a first deploy.
+# Before the first successful deploy it is the version serving now, tagged before the build
+# takes its only tag. Empty on a first deploy.
 ROLLBACK_IMAGE="$LAST_GOOD_IMAGE"
 if ! docker image inspect "$LAST_GOOD_IMAGE" >/dev/null 2>&1; then
-  # The first line taken in the shell, not with `head`: with two healthy containers
-  # its early exit fails the writer, and pipefail the deploy.
+  # Not `head`: its early exit fails the writer, and pipefail the deploy.
   RUNNING_APP="$(serving_app_ids)"
   RUNNING_APP="${RUNNING_APP%%$'\n'*}"
   if [ -z "$RUNNING_APP" ] || ! docker tag "$(docker inspect -f '{{.Image}}' "$RUNNING_APP")" "$LAST_GOOD_IMAGE"; then
@@ -563,18 +500,14 @@ if ! docker image inspect "$LAST_GOOD_IMAGE" >/dev/null 2>&1; then
   fi
 fi
 
-# The database image stays box-local in both modes - CD ships application code,
-# never the database. It is rebuilt every deploy because `up` reuses an existing
-# tag: the image carries postgresql.conf and the resource profile's sizing,
-# which the server reads at every start, so a changed setting or a patch release
-# of the base image (--pull) reaches the server when `up` below recreates the
-# container on the new image - a database restart the serving app rides out
-# through pool_pre_ping.
+# Built here in both modes, on every deploy: the image carries postgresql.conf and the
+# profile's sizing, and `up` reuses an existing tag. --pull brings patch releases. The app
+# rides out the restart through pool_pre_ping.
 echo "[deploy] building the postgres image"
 "${COMPOSE[@]}" build --pull postgres
 
-# A new major version has a PGDATA of its own. Left empty, it would be initialised here
-# and the app would serve an empty database beside the real one.
+# A new major version has a PGDATA of its own. Left empty, it would be initialised, and the
+# app would serve an empty database beside the real one.
 # shellcheck disable=SC2016  # expanded by the shell inside the postgres container
 OTHER_CLUSTERS="$("${COMPOSE[@]}" run --rm --no-deps -T -u postgres postgres sh -c '
   [ -e "$PGDATA/PG_VERSION" ] || ls /var/lib/postgresql/*/PG_VERSION /var/lib/postgresql/*/*/PG_VERSION 2>/dev/null || true
@@ -593,11 +526,10 @@ else
   "${COMPOSE[@]}" pull app
 fi
 
-# A killed deploy or a failed removal leaves the trial container behind, and a deploy
-# with an unchanged file tries nothing that would take it away.
+# Left by a killed deploy; one with an unchanged file would not remove it.
 remove_redis_container "${PROJECT}-redis-trial"
 
-# Before `up`, which recreates Redis on the new file as well when its service changed.
+# Before `up`, which recreates Redis on the new file when its service changed.
 if ! redis_runs_shipped_conf; then
   echo "[deploy] trying infra/redis.conf in a throwaway container"
   if ! redis_conf_starts; then
@@ -615,20 +547,17 @@ fi
 REVISION_BEFORE="$(database_revision)"
 
 if [ "$BACKUP_ENABLED" = "true" ]; then
-  # The outer timeout bounds the compose CLI only and killing it leaves pgBackRest running
-  # in the container (its db-timeout is longer), so the inner timeout bounds the process
-  # itself. check's has to outlast archive-timeout in pgbackrest.conf, or a slow bucket
-  # reads as a killed check.
+  # The outer timeout kills only the compose CLI, the inner one pgBackRest itself. The one of
+  # check outlasts archive-timeout in pgbackrest.conf, or a slow bucket reads as a failure.
   echo "[deploy] creating and checking the pgBackRest stanza"
-  # An existing data volume never gets the directories made at image build time,
-  # and pgBackRest turns file logging off when its log directory is missing.
+  # An existing volume lacks the image's directories, and without its log directory
+  # pgBackRest turns file logging off.
   timeout 60 "${COMPOSE[@]}" exec -T -u postgres postgres mkdir -p \
     /var/lib/postgresql/pgbackrest/log \
     /var/lib/postgresql/pgbackrest/spool \
     /var/lib/postgresql/pgbackrest/state
-  # A segment on its way to the repository holds a lock for a moment, the nightly backup
-  # and expire one for hours. After the attempts check decides: it takes no lock and
-  # fails on a stanza that is missing or of another cluster.
+  # A segment on its way holds the lock for a moment, the nightly jobs for hours. After the
+  # attempts check decides: it takes no lock and fails on a missing or foreign stanza.
   for pause in 5 5 ""; do
     stanza_status=0
     timeout 300 "${COMPOSE[@]}" exec -T -u postgres postgres timeout 280 pgbackrest --stanza=main stanza-create || stanza_status=$?
@@ -643,9 +572,7 @@ if [ "$BACKUP_ENABLED" = "true" ]; then
     report_stanza_failure stanza-create "$stanza_status"
     exit 1
   fi
-  # The archive wrapper ships WAL only once this marker exists, so the init
-  # server of a fresh volume never fails archiving before the stanza is there;
-  # check needs the wrapper to ship, hence the marker comes first.
+  # The archive wrapper ships WAL only once this marker exists, and check needs it to ship.
   timeout 60 "${COMPOSE[@]}" exec -T -u postgres postgres touch /var/lib/postgresql/pgbackrest/state/stanza-ready
   check_status=0
   timeout 350 "${COMPOSE[@]}" exec -T -u postgres postgres timeout 330 pgbackrest --stanza=main check || check_status=$?
@@ -656,27 +583,23 @@ if [ "$BACKUP_ENABLED" = "true" ]; then
     fi
     exit 1
   fi
-  # check passes on a segment name the repository holds from another history while every
-  # push fails. A failure stops the deploy here, with the app still serving: a migration
-  # could not be undone from a backup.
+  # check can pass while every push fails (see wait-archiver). It stops the deploy with the
+  # app still serving: a migration could not be undone from a backup.
   if ! timeout 350 "${COMPOSE[@]}" exec -T -u postgres postgres timeout 330 wait-archiver; then
     echo "[deploy] PostgreSQL does not archive its WAL (see above): no migration was applied and the app was not touched"
     exit 1
   fi
   "${COMPOSE[@]}" up -d --no-deps backup
 else
-  # Removes a sidecar left by an earlier enabled deploy; a no-op otherwise.
+  # Removes a sidecar left by a deploy with backups on.
   "${COMPOSE[@]}" --profile backup rm -sf backup
 fi
 
 echo "[deploy] applying migrations before any new code serves traffic"
 "${COMPOSE[@]}" run --rm --no-deps app alembic upgrade head
 
-# Before the roll, which relies on the running nginx reading app_upstream.inc.
-# Starts nginx on the first deploy; later a no-op unless the nginx service
-# itself changed in infra/docker-compose.yml or in the resource profile's
-# overlay (its image, its mounts, its environment, its limits), which recreates
-# it and drops the connections it holds.
+# Before the roll, which relies on nginx reading app_upstream.inc. Recreates nginx, and drops
+# its connections, only when its service or the profile's overlay changed.
 "${COMPOSE[@]}" up -d --no-deps nginx
 
 echo "[deploy] rolling the app"
@@ -686,10 +609,7 @@ if ! roll_app "$APP_IMAGE"; then
   exit 1
 fi
 
-# The worker and the scheduler are recreated in place: nothing waits on them
-# synchronously, tasks queue in Redis while they restart, and taskiq has no
-# duplicate-fire protection, so two schedulers side by side would fire every
-# cron twice.
+# In place: tasks queue in Redis meanwhile, and two schedulers would fire every cron twice.
 echo "[deploy] rolling the worker and the scheduler"
 if ! "${COMPOSE[@]}" up -d --no-deps --wait worker scheduler; then
   echo "[deploy] the worker or the scheduler did not become healthy"
@@ -699,7 +619,7 @@ fi
 docker tag "$APP_IMAGE" "$LAST_GOOD_IMAGE"
 
 echo "[deploy] pruning this application's images and build cache unused for a week"
-# The deploy has worked by now: a failure here is no more than a warning.
+# The deploy has worked by now.
 prune_images || echo "[deploy] WARNING: pruning failed; old images stay on the disk"
 
 echo "[deploy] done"

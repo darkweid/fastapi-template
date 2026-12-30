@@ -1,18 +1,13 @@
 #!/usr/bin/env bash
-# The half of scripts/ops/backup_verify.sh that runs inside the throwaway
-# postgres container, as postgres, with the scratch volume at /restore. It reads
-# RESTORE_TARGET, RESTORE_TIMELINE, RESTORE_BACKUP, MAX_AGE, RECOVERY_TIMEOUT and
-# LIVE_ARCHIVED_WAL from the environment.
+# The half of backup_verify.sh that runs in the throwaway container, as postgres, with the
+# scratch volume at /restore.
 set -euo pipefail
 
 mkdir -m 0700 /restore/data
-# The image ships no log directory (deploy.sh makes it on the live volume), and
 # pgBackRest warns on every command that cannot open its log file.
 mkdir -p /var/lib/postgresql/pgbackrest/log
-# --archive-mode=off writes archive_mode=off into the restored cluster, so the
-# drill server never pushes WAL into the live stanza; BACKUP_ENABLED=false on
-# the container makes the archive wrapper a no-op as a second guard. The rest of
-# the restore options, process-max among them, come from pgbackrest.conf.
+# --archive-mode=off is written into the restored cluster, so the drill server never pushes
+# WAL into the live stanza.
 set -- --stanza=main --pg1-path=/restore/data --archive-mode=off
 if [ -n "${RESTORE_TARGET:-}" ]; then
   set -- "$@" --type=time "--target=$RESTORE_TARGET" --target-action=promote
@@ -23,18 +18,17 @@ fi
 if [ -n "${RESTORE_BACKUP:-}" ]; then
   set -- "$@" "--set=$RESTORE_BACKUP" --no-checksum-page-error
 fi
-# Every object against its checksum, older backups and WAL too; the restore below proves
-# only the backup it uses. It exits 0 over a damaged object and over a missing manifest
-# (seen on 2.60), so the verdict is in the text: only --verbose lists every backup,
-# whatever its state.
+# Every object against its checksum; the restore proves only the backup it uses. pgBackRest
+# exits 0 over a damaged object and a missing manifest (seen on 2.60), so the text decides,
+# and only --verbose lists every backup.
 echo "[verify] checking the repository"
 pgbackrest --stanza=main --verbose verify 2>&1 | tee /tmp/repository-check
 if ! grep -Eq '^[[:space:]]*status: ok$' /tmp/repository-check; then
   echo "[verify] FAIL: the repository holds damaged objects (listed above)" >&2
   exit 1
 fi
-# A backup expire removed under Object Lock, every object under a delete marker, reads as
-# a missing manifest on MinIO; backup.info no longer lists it and nothing restores from it.
+# A backup expire removed under Object Lock reads as a missing manifest on MinIO;
+# backup.info no longer lists it.
 unusable="$(grep -E '^[[:space:]]*backup: .*, status: ' /tmp/repository-check | grep -Ev ', status: (valid|in progress),' || true)"
 expired="$(sed -nE "s/.*WARN: backup '([^']+)' found in the repository but not in backup\.info.*/\1/p" /tmp/repository-check | paste -sd '|' -)"
 if [ -n "$expired" ]; then
@@ -50,8 +44,7 @@ echo "[verify] restoring"
 pgbackrest "$@" restore
 
 echo "[verify] starting the server and replaying WAL"
-# A small fixed shared_buffers whatever the box's profile sizes the live server
-# to, so the drill fits beside it; the unix socket only.
+# Small whatever the box's profile says, to fit beside the live server.
 postgres -D /restore/data -c config_file=/etc/postgresql/postgresql.conf \
   -c shared_buffers=256MB -c listen_addresses= &
 server=$!
@@ -76,7 +69,7 @@ echo "[verify] last replayed transaction: $replayed (age: ${age}s)"
 replay_segment="$(psql -XAtq -c "SELECT substr(pg_walfile_name(pg_last_wal_replay_lsn()), 9)")"
 
 echo "[verify] largest tables (name, planner estimate, count):"
-# reltuples, not n_live_tup: the statistics collector starts empty after recovery.
+# reltuples, not n_live_tup: the statistics start empty after recovery.
 psql -XAtq -F ' ' <<'SQL'
 SELECT format(
   'SELECT %L, %s, count(*) FROM %I.%I',
@@ -94,8 +87,8 @@ SQL
 
 pg_ctl -D /restore/data -m fast -w stop >/dev/null
 
-# The name without its timeline: the position in WAL, which only grows along a branch. A
-# named branch can end earlier by design.
+# Without its timeline the name is a position, which only grows along a branch. A named
+# branch can end earlier by design.
 if [ -z "${RESTORE_TARGET:-}" ] && [ -z "${RESTORE_TIMELINE:-}" ] && [ -n "${LIVE_ARCHIVED_WAL:-}" ] \
   && [[ "$replay_segment" < "${LIVE_ARCHIVED_WAL:8}" ]]; then
   echo "[verify] FAIL: a hole in the WAL: replay ended at segment $replay_segment, the live server archived up to $LIVE_ARCHIVED_WAL. A restore would stop there too. Close it with make backup-now type=diff" >&2

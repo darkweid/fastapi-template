@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Hourly: verifies archiving works end to end, that there is a backup to replay the
-# WAL onto, and that no segment was dropped from the async queue or skipped while
-# backups were off. A missing segment leaves a hole in the WAL chain, which only a new
-# backup closes; the heartbeat stays red until one succeeds.
+# Hourly: archiving works end to end, there is a backup to replay the WAL onto, and no
+# segment was dropped or skipped. Only a new backup closes such a hole; the heartbeat stays
+# red until then.
 set -euo pipefail
 
 STATE_DIR="${STATE_DIR:-/var/lib/postgresql/pgbackrest/state}"
 LOG_DIR="${LOG_DIR:-/var/lib/postgresql/pgbackrest/log}"
-# Async mode writes drops to this file only; main-archive-push.log is never created.
+# Async mode writes drops to this file only.
 DROP_LOG="$LOG_DIR/main-archive-push-async.log"
 
 heartbeat() {
@@ -24,9 +23,8 @@ fi
 
 mkdir -p "$STATE_DIR"
 
-# State line: "<inode of the log> <drops counted so far>". A different inode (or a
-# log that appeared after being absent) is a fresh log, so every drop in it is new;
-# the same inode with fewer drops was truncated in place and only resets the count.
+# "<inode of the log> <drops counted so far>". In a log with another inode every drop is
+# new; fewer drops in the same one mean it was truncated.
 seen_inode=0
 seen=0
 if [ -f "$STATE_DIR/dropped-count" ]; then
@@ -65,19 +63,18 @@ read_newest() {
 }
 read_newest
 
-# Retried every hour until a backup succeeds: the drop count stays the same
-# after a failed attempt, so only the marker brings the retry back. One attempt per
-# hour: retries inside run-backup would hold this check, and its heartbeat, for an hour.
+# The marker, since the drop count alone does not bring a retry back. One attempt: the
+# retries of run-backup would hold this check and its heartbeat for an hour.
 if [ -f "$STATE_DIR/gap-open" ]; then
     heartbeat /fail
     case "$newest" in
         *" damaged")
-            # It would copy the same pages, close nothing, and leave one more bad backup an hour.
+            # It would copy the same pages and close nothing.
             echo "check-archive: a gap is open, and no differential is taken for it: backup ${newest% *} holds damaged pages and the next one would too (docs/readme/backups.md, Damaged pages)" >&2
             ;;
         "replaced "*)
-            # Left to the operator: as the newest backup it would block a restore of the
-            # server that replaced this one.
+            # Left to the operator: a new backup would block a restore of the server that replaced
+            # this one.
             ;;
         *)
             BACKUP_RETRY_PAUSES="" "$(dirname "$0")/run-backup" diff || true
