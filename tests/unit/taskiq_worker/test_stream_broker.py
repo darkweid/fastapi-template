@@ -91,7 +91,9 @@ async def test_messages_read_before_a_failed_reclaim_are_delivered(
 
 
 async def test_an_entry_that_is_not_a_task_is_dropped_once_redis_answers(
-    broker: ReconnectingStreamBroker, monkeypatch: pytest.MonkeyPatch
+    broker: ReconnectingStreamBroker,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Raised or left pending, it ends one worker process after another."""
     ack = AsyncMock(side_effect=[redis_exc.ConnectionError("lost"), None, None])
@@ -103,6 +105,8 @@ async def test_an_entry_that_is_not_a_task_is_dropped_once_redis_answers(
 
     assert message.data == b"task"
     assert ack.await_count == 2
+    dropped = [r for r in caplog.records if "no task" in r.getMessage()]
+    assert [r.levelname for r in dropped] == ["CRITICAL", "CRITICAL"]
 
 
 async def test_a_shutdown_does_not_wait_for_the_next_attempt(

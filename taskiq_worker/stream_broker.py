@@ -30,6 +30,14 @@ def _is_interrupted_read(error: RedisError) -> bool:
     return str(error).startswith("UNBLOCKED ")
 
 
+def _describe_failed_read(error: RedisError) -> str:
+    if _is_missing_group(error):
+        return "the consumer group is gone"
+    if _is_interrupted_read(error):
+        return "Redis interrupted the read, as at a failover"
+    return describe_error(error)
+
+
 class ReconnectingStreamBroker(RedisStreamBroker):
     """
     Keeps listening through a Redis outage and reclaims from the whole backlog.
@@ -60,8 +68,9 @@ class ReconnectingStreamBroker(RedisStreamBroker):
                 for message_id, fields in await self._read_or_wait(read):
                     ack = self._ack_generator(message_id, self.queue_name)
                     if b"data" not in fields:
-                        # Left pending, it would come back at every reclaim.
-                        logger.error("Dropping stream entry %s: no task", message_id)
+                        # Left pending, it would come back at every reclaim. CRITICAL
+                        # reaches Sentry: a renamed field would drop every task here.
+                        logger.critical("Dropping stream entry %s: no task", message_id)
                         await self._drop(ack)
                         continue
                     yield AckableMessage(data=fields[b"data"], ack=ack)
@@ -126,11 +135,7 @@ class ReconnectingStreamBroker(RedisStreamBroker):
             self._failing_since = time.monotonic()
             logger.error(
                 "Cannot read tasks from Redis: %s; retrying every %d s",
-                (
-                    "the consumer group is gone"
-                    if _is_missing_group(error)
-                    else describe_error(error)
-                ),
+                _describe_failed_read(error),
                 RECONNECT_DELAY_SECONDS,
             )
 
