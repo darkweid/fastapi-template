@@ -94,9 +94,9 @@ async def test_the_stranger_loses_every_way_in(
         paused = pause(monkeypatch, login, "issue_session_pair", after=False)
         async with sessions() as session:
             sign_in = asyncio.create_task(
-                login.LoginUserUseCase(
-                    ApplicationUnitOfWork(session), redis, cache
-                ).execute(LoginUserModel(email=stranger.email, password=STRANGERS))
+                login.LoginUserUseCase(ApplicationUnitOfWork(session), redis).execute(
+                    LoginUserModel(email=stranger.email, password=STRANGERS)
+                )
             )
             await asyncio.wait_for(paused.reached.wait(), WAIT_SECONDS)
             promotion = asyncio.create_task(

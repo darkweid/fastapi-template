@@ -128,6 +128,12 @@ async def ensure_admin(
                 id=existing_user.id,
             )
             await uow.flush()
+            # Before the first change in Redis: a refused invalidation then changes
+            # nothing there. The second one retires what a reader stored until the
+            # commit.
+            namespace = user_cache_keys.namespace(existing_user.id)
+            await cache.invalidate(namespace)
+            uow.add_after_commit_hook(partial(cache.invalidate, namespace))
             await invalidate_all_sessions(
                 str(existing_user.id), redis_client, keys=USER_AUTH_REALM.keys
             )
@@ -138,9 +144,6 @@ async def ensure_admin(
                 await retire_mailed_link(
                     USER_AUTH_REALM, purpose, normalized_email, redis_client
                 )
-            namespace = user_cache_keys.namespace(existing_user.id)
-            await cache.invalidate(namespace)
-            uow.add_after_commit_hook(partial(cache.invalidate, namespace))
             await uow.publish(
                 Actor.system(), UserPasswordReset(object_id=existing_user.id)
             )

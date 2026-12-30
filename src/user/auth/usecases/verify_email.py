@@ -123,6 +123,13 @@ class VerifyEmailUseCase:
             ):
                 self._reject_password(email)
 
+            # Before the first change in Redis: a refused invalidation then changes
+            # nothing there. The second one retires what a reader stored until the
+            # commit.
+            await self.cache.invalidate(user_cache_keys.namespace(user.id))
+            uow.add_after_commit_hook(
+                partial(self.cache.invalidate, user_cache_keys.namespace(user.id))
+            )
             try:
                 await ActiveChallengeRegistry(USER_AUTH_REALM).consume(
                     VERIFICATION_PURPOSE,
@@ -142,10 +149,6 @@ class VerifyEmailUseCase:
             )
             if not verified_user:
                 return SuccessResponse(success=False)
-            await self.cache.invalidate(user_cache_keys.namespace(user.id))
-            uow.add_after_commit_hook(
-                partial(self.cache.invalidate, user_cache_keys.namespace(user.id))
-            )
             # Attributed to the account: the caller reads its mailbox and knows
             # its password.
             await uow.publish(

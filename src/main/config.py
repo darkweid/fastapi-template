@@ -118,6 +118,8 @@ class RedisConfig(BaseSettings):
     REDIS_PASSWORD: str
     REDIS_DATABASE: str
     REDIS_TASKS_DATABASE: str = "1"
+    # Per client and process. A command above it waits for a free connection.
+    REDIS_MAX_CONNECTIONS: int = Field(50, gt=0)
 
     model_config = SettingsConfigDict(extra="ignore")
 
@@ -152,7 +154,6 @@ _INVALID_CACHE_REDIS_URL = (
 class CacheConfig(BaseSettings):
     CACHE_ENABLED: bool = True
     CACHE_DEFAULT_TTL: int = Field(60, gt=0)
-    CACHE_VERSION_TTL: int = Field(604800, gt=0)
     CACHE_KEY_PREFIX: str = "cache"
     # Blank keeps the cache on the application's Redis. A URL moves the cache, in
     # the API and the worker alike, to an instance of its own, which may run an
@@ -202,14 +203,6 @@ class CacheConfig(BaseSettings):
         """
         url = self.CACHE_REDIS_URL.get_secret_value()
         return url if url and self.CACHE_ENABLED else None
-
-    @model_validator(mode="after")
-    def validate_ttl_bounds(self) -> CacheConfig:
-        # A value that outlives its version counter is unreachable (a missing
-        # counter is a miss), so it would only hold memory until it expired.
-        if self.CACHE_DEFAULT_TTL > self.CACHE_VERSION_TTL:
-            raise ValueError("CACHE_DEFAULT_TTL must not exceed CACHE_VERSION_TTL")
-        return self
 
 
 class SentryConfig(BaseSettings):

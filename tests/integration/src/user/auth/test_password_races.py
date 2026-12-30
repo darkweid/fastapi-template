@@ -7,7 +7,6 @@ completion, or to a lock wait PostgreSQL itself reports.
 import asyncio
 from collections.abc import AsyncGenerator
 from typing import Any
-from unittest.mock import AsyncMock
 from uuid import uuid4
 
 from argon2 import PasswordHasher
@@ -27,6 +26,7 @@ from src.user.auth.schemas import LoginUserModel, ResetPasswordModel, UserNewPas
 from src.user.auth.usecases import login, reset_password_confirm
 from src.user.models import User
 from src.user.usecases import update_password
+from tests.factories.token_factory import build_reset_password_token
 from tests.fakes.redis import InMemoryRedis
 from tests.helpers.races import WAIT_SECONDS, pause, wait_for_lock_wait
 
@@ -50,7 +50,7 @@ class Actors:
     async def login(self, password: str = OLD) -> Any:
         async with self.sessions() as session:
             return await login.LoginUserUseCase(
-                ApplicationUnitOfWork(session), self.redis, self.cache
+                ApplicationUnitOfWork(session), self.redis
             ).execute(LoginUserModel(email=self.user.email, password=password))
 
     async def change(self) -> Any:
@@ -64,10 +64,11 @@ class Actors:
             )
 
     async def reset(self) -> Any:
+        token = await build_reset_password_token({"email": self.user.email}, self.redis)
         async with self.sessions() as session:
             return await reset_password_confirm.ResetPasswordConfirmUseCase(
                 ApplicationUnitOfWork(session), self.redis, self.cache
-            ).execute(ResetPasswordModel(token="token", password=RESET))
+            ).execute(ResetPasswordModel(token=token, password=RESET))
 
     async def stored_hash(self) -> str:
         async with self.sessions() as session:
@@ -81,9 +82,7 @@ class Actors:
 
 @pytest_asyncio.fixture(loop_scope="session")
 async def actors(
-    integration_engine: AsyncEngine,
-    monkeypatch: pytest.MonkeyPatch,
-    cache: InMemoryCache,
+    integration_engine: AsyncEngine, cache: InMemoryCache
 ) -> AsyncGenerator[Actors]:
     marker = uuid4().hex[:8]
     async with AsyncSession(integration_engine, expire_on_commit=False) as session:
@@ -98,11 +97,6 @@ async def actors(
         )
         session.add(user)
         await session.commit()
-    monkeypatch.setattr(
-        reset_password_confirm,
-        "decode_one_time_token",
-        AsyncMock(return_value=user.email),
-    )
     yield Actors(integration_engine, user, cache)
     async with AsyncSession(integration_engine) as session:
         await session.execute(
@@ -181,6 +175,21 @@ async def test_a_change_never_overwrites_a_reset_committed_meanwhile(
     with pytest.raises(InvalidCredentialsError):
         await change
     assert await verify_password(RESET, await actors.stored_hash())
+
+
+async def test_a_reset_never_overwrites_a_change_committed_meanwhile(
+    actors: Actors, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The change retires the link the reset has already read."""
+    paused = pause(monkeypatch, reset_password_confirm, "hash_password", after=True)
+    reset = asyncio.create_task(actors.reset())
+    await asyncio.wait_for(paused.reached.wait(), WAIT_SECONDS)
+
+    await actors.change()
+    paused.release.set()
+
+    assert not (await reset).success
+    assert await verify_password(NEW, await actors.stored_hash())
 
 
 async def test_a_change_waiting_on_a_reset_decides_on_the_new_row(

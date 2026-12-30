@@ -75,6 +75,14 @@ class InMemoryTransaction:
         self._commands.append(lambda: self._redis._zrem(key, *members))
         return self
 
+    def incr(self, key: str | bytes) -> InMemoryTransaction:
+        self._commands.append(lambda: self._redis._incr(key))
+        return self
+
+    def expire(self, key: str | bytes, seconds: int) -> InMemoryTransaction:
+        self._commands.append(lambda: self._redis._expire(_normalize_key(key), seconds))
+        return self
+
     async def execute(self) -> list[Any]:
         await _round_trip()
         if self._redis._failures > 0:
@@ -228,6 +236,9 @@ class InMemoryRedis:
 
     async def incr(self, key: str | bytes) -> int:
         await _round_trip()
+        return self._incr(key)
+
+    def _incr(self, key: str | bytes) -> int:
         key_norm = _normalize_key(key)
         self._purge_expired(key_norm)
         # Writes the store directly: set() would drop the TTL, but Redis INCR
@@ -395,8 +406,10 @@ class InMemoryRedis:
             return self._drop(key)
         if normalized == RENEW_CLAIM_SCRIPT.strip():
             key = _normalize_key(keys_and_args[0])
-            if self._read(key) != _normalize_value(keys_and_args[1]):
+            token = _normalize_value(keys_and_args[1])
+            if self._read(key) not in (None, token):
                 return 0
+            self._write(key, token)
             self._expire(key, int(keys_and_args[2]))
             return 1
 
@@ -477,7 +490,7 @@ class InMemoryRedis:
 
     def _eval_cache_set(self, counters: list[str], *args: Any) -> int:
         self.cache_eval_calls += 1
-        reserved = [_normalize_value(version) for version in args[5:]]
+        reserved = [_normalize_value(version) for version in args[4:]]
         if self._cache_versions(counters) != reserved:
             return 0
         self._refuse_write_when_full()
@@ -486,7 +499,8 @@ class InMemoryRedis:
         )
         self._write(key, _normalize_value(args[2]), ttl_seconds=int(args[3]))
         for counter in counters:
-            self._expire(counter, int(args[4]))
+            if self._expires[counter] < _now() + int(args[3]):
+                self._expire(counter, int(args[3]))
         return 1
 
     def _eval_cache_delete(self, counters: list[str], *args: Any) -> int:

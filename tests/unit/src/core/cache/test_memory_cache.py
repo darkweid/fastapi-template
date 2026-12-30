@@ -2,7 +2,7 @@
 InMemoryCache mechanics only.
 
 Behaviour shared with RedisCache (hits, misses, invalidation, ttl validation,
-the enabled switch, decode-and-drop) is asserted for both implementations in
+the enabled switch, payloads of an older shape) is asserted for both implementations in
 test_cache_contract.py.
 """
 
@@ -21,7 +21,6 @@ def cache() -> InMemoryCache:
     return InMemoryCache(
         serializer=JsonSerializer(),
         default_ttl=60,
-        version_ttl=604800,
     )
 
 

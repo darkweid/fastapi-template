@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database.repositories import BaseRepository
@@ -18,11 +18,17 @@ class OutboxRepository(BaseRepository[OutboxMessage]):
     model = OutboxMessage
 
     async def get_batch_for_publish(
-        self, session: AsyncSession, limit: int, *, min_age: timedelta
+        self,
+        session: AsyncSession,
+        limit: int,
+        *,
+        min_age: timedelta,
+        after: tuple[datetime, UUID] | None = None,
     ) -> Sequence[OutboxMessage]:
         """
         Lock a FIFO batch of pending rows older than `min_age`; SKIP LOCKED keeps
-        concurrent sweeps disjoint.
+        concurrent sweeps disjoint. `after` is the `(created_at, id)` of the last
+        row of the previous batch.
 
         A younger row may still be in its after-commit publish, which kiqs and
         marks the row published in two steps: taking it here would publish it a
@@ -35,10 +41,12 @@ class OutboxRepository(BaseRepository[OutboxMessage]):
                 self.model.status == OutboxMessageStatus.PENDING,
                 self.model.created_at < func.now() - min_age,
             )
-            .order_by(self.model.created_at)
+            .order_by(self.model.created_at, self.model.id)
             .limit(limit)
             .with_for_update(skip_locked=True)
         )
+        if after is not None:
+            query = query.where(tuple_(self.model.created_at, self.model.id) > after)
         result = await session.execute(query)
         return result.scalars().all()
 

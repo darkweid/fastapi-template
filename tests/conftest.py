@@ -94,7 +94,6 @@ def cache() -> Generator[InMemoryCache]:
     instance = InMemoryCache(
         serializer=JsonSerializer(),
         default_ttl=60,
-        version_ttl=604800,
     )
     set_cache(instance)
     yield instance

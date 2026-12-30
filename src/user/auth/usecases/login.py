@@ -1,5 +1,4 @@
 from contextlib import suppress
-from functools import partial
 from typing import Annotated, NoReturn
 
 from fastapi import Depends
@@ -9,8 +8,6 @@ from redis.exceptions import RedisError
 from loggers import get_logger
 from src.core.auth.errors import InvalidCredentialsError
 from src.core.auth.session_issuance import LoginThrottle, issue_session_pair
-from src.core.cache.interface import Cache
-from src.core.cache.runtime import get_cache
 from src.core.database.detached import detached_read
 from src.core.database.session import get_unit_of_work
 from src.core.database.uow import ApplicationUnitOfWork
@@ -27,7 +24,6 @@ from src.core.utils.security import (
 from src.event_log.actor import Actor
 from src.user.auth.realm import USER_AUTH_REALM
 from src.user.auth.schemas import LoginUserModel
-from src.user.cache_keys import user_cache_keys
 from src.user.events import UserSignedIn, UserSignInFailed
 from src.user.models import User
 from src.user.policies import (
@@ -72,10 +68,6 @@ class LoginUserUseCase:
       its row on its own before raising, so the trail of a credential-stuffing
       run survives the rejection it describes.
     - Persists a rehashed password when the stored hash uses outdated parameters.
-    - Bumps the user:{id} cache namespace version twice, pre- and post-commit.
-      Every write to the user row does this unconditionally, this one included,
-      where the row is only sometimes touched - so no one has to remember an
-      exception to the rule.
 
     Errors:
     - TooManyRequestsException: the email has exhausted its failure window.
@@ -86,11 +78,9 @@ class LoginUserUseCase:
         self,
         uow: ApplicationUnitOfWork,
         redis_client: Redis,
-        cache: Cache,
     ) -> None:
         self.uow = uow
         self.redis_client = redis_client
-        self.cache = cache
         self.throttle = LoginThrottle(
             USER_AUTH_REALM, LOGIN_FAILURES_LIMIT, LOGIN_FAILURES_WINDOW_SECONDS
         )
@@ -175,10 +165,6 @@ class LoginUserUseCase:
                 await uow.users.update(
                     uow.session, {"password_hash": new_hash}, id=user.id
                 )
-            await self.cache.invalidate(user_cache_keys.namespace(user.id))
-            uow.add_after_commit_hook(
-                partial(self.cache.invalidate, user_cache_keys.namespace(user.id))
-            )
             # The session is issued before the row that records it, and the
             # commit is the last thing that happens: a Redis failure in either
             # call below must leave no `user.signed_in` claiming a sign-in the
@@ -236,10 +222,8 @@ class LoginUserUseCase:
 def get_login_user_use_case(
     uow: Annotated[ApplicationUnitOfWork, Depends(get_unit_of_work)],
     redis_client: Annotated[Redis, Depends(get_redis_client)],
-    cache: Annotated[Cache, Depends(get_cache)],
 ) -> LoginUserUseCase:
     return LoginUserUseCase(
         uow=uow,
         redis_client=redis_client,
-        cache=cache,
     )

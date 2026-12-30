@@ -8,7 +8,7 @@ from fastapi import Request, Response, status
 
 from src.core.cache.interface import CacheKey, CacheScope
 from src.core.cache.runtime import get_cache_instance
-from src.core.cache.serializer import JsonSerializer
+from src.core.cache.serializer import JsonSerializer, type_adapter
 
 R = TypeVar("R")
 
@@ -16,28 +16,8 @@ CACHE_STATUS_HEADER = "X-Cache-Status"
 CACHE_CONTROL_HEADER = "Cache-Control"
 ETAG_HEADER = "ETag"
 IF_NONE_MATCH_HEADER = "If-None-Match"
-VARY_HEADER = "Vary"
 
 _serializer = JsonSerializer()
-
-# Every ttl a decorator hardcodes, collected at import time. A decorator's ttl is a
-# literal, so it cannot be checked against CACHE_VERSION_TTL where it is written -
-# the cache does not exist yet. Startup checks the collected ttls instead, because
-# the alternative is a ValueError raised on every cache miss, i.e. a route that
-# returns 500 under a configuration that looked valid.
-_declared_ttls: list[tuple[str, int]] = []
-
-
-def validate_declared_ttls(version_ttl: int) -> None:
-    offenders = [
-        f"{name} (ttl={ttl})" for name, ttl in _declared_ttls if ttl > version_ttl
-    ]
-    if offenders:
-        raise ValueError(
-            f"Cached callables declare a ttl above CACHE_VERSION_TTL "
-            f"({version_ttl}s): {', '.join(offenders)}. A value outliving its "
-            "version counter is unreachable and only holds memory."
-        )
 
 
 def _return_model(func: Callable[..., Any]) -> Any:
@@ -51,6 +31,8 @@ def _return_model(func: Callable[..., Any]) -> Any:
             f"{func.__qualname__} needs a return annotation: the cache decodes "
             "cached payloads into that type."
         )
+    # A type the cache cannot store fails the import, not the first request.
+    type_adapter(model)
     return model
 
 
@@ -68,7 +50,6 @@ def cached(
 
     def wrapper(func: Callable[..., Awaitable[R]]) -> Callable[..., Awaitable[R]]:
         model = _return_model(func)
-        _declared_ttls.append((func.__qualname__, ttl))
 
         @wraps(func)
         async def inner(*args: Any, **kwargs: Any) -> R:
@@ -107,8 +88,8 @@ def _find_parameter(func: Callable[..., Any], annotation: type[Any]) -> str:
     )
 
 
-def _build_etag(payload: str) -> str:
-    return f'W/"{hashlib.sha256(payload.encode()).hexdigest()}"'
+def _build_etag(body: bytes) -> str:
+    return f'W/"{hashlib.sha256(body).hexdigest()}"'
 
 
 def _matches_if_none_match(header: str | None, etag: str) -> bool:
@@ -128,6 +109,7 @@ def cached_route(
     ttl: int,
     scope: CacheScope,
     identity: Callable[[Request], Awaitable[str | None]] | None = None,
+    client_max_age: int | None = None,
 ) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
     """
     Cache an endpoint response with ETag and 304 support.
@@ -138,6 +120,14 @@ def cached_route(
     key_builder, so a builder cannot forget it. If the callback resolves to None
     for a given request, the cache is bypassed entirely for that call rather than
     risk collapsing distinct, unidentifiable callers onto one shared entry.
+
+    The client revalidates its copy on every request (`no-cache`), so an invalidation
+    reaches it at once. `client_max_age` lets it reuse the copy unasked for that many
+    seconds, which no invalidation can cut short.
+
+    A hit is decoded into the endpoint's return annotation, which must be the route's
+    `response_model`. A payload an older release stored under another shape is a miss
+    and is replaced.
 
     Limitations:
     - Incompatible with `response_model_exclude_unset` /
@@ -151,11 +141,12 @@ def cached_route(
     """
     if scope is CacheScope.PRIVATE and identity is None:
         raise ValueError("CacheScope.PRIVATE requires an identity callback.")
+    freshness = "no-cache" if client_max_age is None else f"max-age={client_max_age}"
 
     def wrapper(func: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
         request_param = _find_parameter(func, Request)
         response_param = _find_parameter(func, Response)
-        _declared_ttls.append((func.__qualname__, ttl))
+        model = _return_model(func)
 
         @wraps(func)
         async def inner(*args: Any, **kwargs: Any) -> Any:
@@ -180,39 +171,39 @@ def cached_route(
                     key.namespace, f"{key.suffix}:{identity_id}", tags=key.tags
                 )
 
-            raw = await cache.get_raw(key)
-            cache_status = "HIT"
-            if raw is None:
-                cache_status = "MISS"
-                # Taken before the endpoint reads, so an invalidation while it runs
-                # keeps the body it computed out of the cache.
-                reservation = await cache.reserve(key)
-                result = await func(*args, **kwargs)
-                raw = _serializer.dumps(result)
-                await cache.set_reserved(key, raw, reservation, ttl=ttl)
+            # The reservation is taken before the endpoint reads, so an invalidation
+            # while it runs keeps the body it computed out of the cache.
+            found = await cache.read_or_reserve(key, model=model)
+            value = found.value
+            if not found.is_hit:
+                raw = _serializer.dumps(await func(*args, **kwargs), model)
+                # Decoded like a hit, so both produce an identical body, and a type
+                # that cannot read its own dump fails here instead of never hitting.
+                value = _serializer.loads(raw, model)
+                await cache.set_reserved(key, raw, found.reservation, ttl=ttl)
 
-            etag = _build_etag(raw)
-            headers = {
-                CACHE_CONTROL_HEADER: f"{scope.value}, max-age={ttl}",
-                ETAG_HEADER: etag,
-                CACHE_STATUS_HEADER: cache_status,
-            }
-            if scope is CacheScope.PUBLIC:
-                # A PUBLIC response of an authorization-gated route is still keyed
-                # by credentials for any shared cache on the path: without this a
-                # CDN may replay it to a caller who sent a different Authorization
-                # header, or none at all.
-                headers[VARY_HEADER] = "Authorization"
-            response.headers.update(headers)
+            # Hashed as sent, not as stored: a release that renames an alias changes
+            # the body and leaves the payload alone.
+            etag = _build_etag(type_adapter(model).dump_json(value, by_alias=True))
+            # A proxy, or a browser that switched accounts, must not replay this body
+            # to another credential.
+            response.headers.add_vary_header("Authorization")
+            response.headers.update(
+                {
+                    CACHE_CONTROL_HEADER: f"{scope.value}, {freshness}",
+                    ETAG_HEADER: etag,
+                    CACHE_STATUS_HEADER: "HIT" if found.is_hit else "MISS",
+                }
+            )
 
             if _matches_if_none_match(request.headers.get(IF_NONE_MATCH_HEADER), etag):
-                return Response(
-                    status_code=status.HTTP_304_NOT_MODIFIED, headers=headers
-                )
+                # FastAPI adds the headers of `response`, a dependency's Set-Cookie
+                # among them, only to a body it serializes itself.
+                not_modified = Response(status_code=status.HTTP_304_NOT_MODIFIED)
+                not_modified.headers.raw.extend(response.headers.raw)
+                return not_modified
 
-            # The parsed payload is returned, not a model instance - FastAPI runs it
-            # through response_model, so a hit and a miss produce an identical body.
-            return _serializer.loads(raw)
+            return value
 
         # Marks the wrapper so a test can detect @cached_route applied outside
         # @router.get, where functools.wraps would otherwise hide the mistake.
