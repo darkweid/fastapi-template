@@ -331,6 +331,22 @@ def test_a_retired_version_does_not_come_back_after_an_interruption(
     assert running.state["violations"] == []
 
 
+def test_a_name_that_cannot_be_read_does_not_bring_the_retired_version_back(
+    running: DeployBox,
+) -> None:
+    """Read as not pinned, every healthy container would count as serving."""
+    running.plan("kill", "/proc/")
+    running.deploy("v2")
+    assert len(running.ids("app")) == 2
+    # The second name read is the one of the container nginx is pinned to.
+    running.plan("fail", "inspect -f {{.Name}}", nth=2)
+
+    result = running.deploy("v3")
+
+    assert result.returncode == 1
+    assert running.state["violations"] == []
+
+
 def test_a_one_off_container_is_left_alone(running: DeployBox) -> None:
     """`compose run app ...` belongs to the service, so compose lists it: a script
     someone runs by hand was stopped as a leftover of an interrupted deploy."""
