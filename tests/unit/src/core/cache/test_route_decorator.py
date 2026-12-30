@@ -8,10 +8,10 @@ import pytest
 
 from src.core.cache.decorators import cached_route
 from src.core.cache.interface import CacheKey, CacheScope
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.cache.runtime import reset_cache, set_cache
 from src.core.cache.serializer import JsonSerializer
 from src.core.schemas import Base
+from tests.fakes.cache import InMemoryCache
 from tests.unit.src.core.cache._string_annotated_endpoint import (
     StringAnnotatedSummary,
     read_user as string_annotated_read_user,

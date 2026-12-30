@@ -3,10 +3,10 @@ import pytest
 
 from src.core.cache.decorators import cached
 from src.core.cache.interface import CacheKey
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.cache.runtime import get_cache_instance, reset_cache, set_cache
 from src.core.cache.serializer import JsonSerializer
 from src.core.schemas import Base
+from tests.fakes.cache import InMemoryCache
 
 
 class Summary(Base):

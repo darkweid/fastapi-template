@@ -7,7 +7,6 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy.exc import DBAPIError
 
 from src.core.auth.challenges import ActiveChallengeRegistry
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.database.filters import FilterCondition
 from src.core.utils.datetime_utils import get_utc_now
 from src.event_log.actor import Actor
@@ -20,6 +19,7 @@ from src.user.cache_keys import user_cache_keys
 from src.user.dto import UserIdentity
 from src.user.repositories import UserRepository
 from src.user.tasks import UNVERIFIED_USER_MAX_AGE, cleanup_unverified_users
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
 from tests.helpers.providers import ProvideValue

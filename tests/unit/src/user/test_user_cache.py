@@ -5,7 +5,6 @@ from uuid import uuid4
 import httpx2
 import pytest
 
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.database.session import get_unit_of_work
 from src.user.auth.dependencies import get_current_user
 from src.user.cache_keys import USER_CACHE_TAG, user_cache_keys
@@ -13,6 +12,7 @@ from src.user.dependencies import get_user_service
 from src.user.enums import UserRole
 from src.user.models import User
 from tests.factories.user_factory import build_user
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.users import FakeUsersRepository
 from tests.helpers.limiter import noop_rate_limiter

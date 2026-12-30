@@ -9,7 +9,6 @@ import pytest_asyncio
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.database.repositories import BaseRepository
 from src.core.database.uow import ApplicationUnitOfWork
 from src.event_log.actor import Actor
@@ -19,6 +18,7 @@ from src.user.repositories import UserRepository
 from src.user.schemas import UserProfileUpdateModel
 from src.user.usecases.update_profile import UpdateUserProfileUseCase
 from tests.factories.user_factory import build_user
+from tests.fakes.cache import InMemoryCache
 from tests.helpers.races import WAIT_SECONDS, write_behind_a_change
 from tests.integration.conftest import ScratchDatabase
 

@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.sql.dml import UpdateBase
 
 from src.core.auth.errors import RefreshTokenReuseError
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.database.uow import ApplicationUnitOfWork
 from src.core.utils.security import verify_password
 from src.event_log.models import EventLog
@@ -27,6 +26,7 @@ from tests.factories.token_factory import (
     build_verification_token,
 )
 from tests.factories.user_factory import build_user
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.redis import InMemoryRedis
 from tests.helpers.races import WAIT_SECONDS, pause, wait_for_lock_wait
 

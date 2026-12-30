@@ -42,7 +42,6 @@ import httpx2
 import pytest
 import pytest_asyncio
 
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.cache.runtime import get_cache, reset_cache, set_cache
 from src.core.cache.serializer import JsonSerializer
 from src.core.database.session import get_session, get_unit_of_work
@@ -52,6 +51,7 @@ from src.core.redis.dependencies import get_redis_client
 from src.core.storage.s3.dependencies import get_s3_adapter
 from src.main.config import Config, get_settings
 from src.main.web import get_application
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.email import MockMailer
 from tests.fakes.redis import InMemoryRedis

@@ -3,7 +3,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.core.auth.errors import InvalidCredentialsError
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.errors.exceptions import (
     InstanceNotFoundException,
     InstanceProcessingException,
@@ -15,6 +14,7 @@ from src.user.auth.schemas import UserNewPassword
 from src.user.cache_keys import user_cache_keys
 from src.user.usecases.update_password import UpdateUserPasswordUseCase
 from tests.factories.user_factory import build_user
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
 from tests.fakes.users import FakeUsersRepository

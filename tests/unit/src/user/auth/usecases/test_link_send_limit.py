@@ -10,7 +10,6 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 
 from scripts.app.create_admin import ensure_admin
 from src.core.auth.send_throttle import BUSY_AFTER_SENDS, SEND_INTERVAL_SECONDS
-from src.core.cache.memory_cache import InMemoryCache
 from src.event_log.actor import Actor
 from src.user.auth.realm import (
     RESET_PASSWORD_PURPOSE,
@@ -38,6 +37,7 @@ from tests.factories.token_factory import (
     build_verification_token,
 )
 from tests.factories.user_factory import build_user
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.email import MockMailer
 from tests.fakes.redis import InMemoryRedis

@@ -7,7 +7,6 @@ import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from src.core.auth.send_throttle import ThrottleSlot
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.errors.exceptions import InstanceProcessingException
 from src.core.schemas import SuccessResponse
 from src.core.utils.datetime_utils import get_utc_now
@@ -35,6 +34,7 @@ from tests.factories.token_factory import (
     build_reset_password_token,
 )
 from tests.factories.user_factory import build_user
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
 from tests.fakes.users import FakeUsersRepository

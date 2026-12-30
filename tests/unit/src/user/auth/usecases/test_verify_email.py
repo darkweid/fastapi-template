@@ -5,7 +5,6 @@ import jwt
 import pytest
 
 from src.core.auth.errors import InvalidCredentialsError
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.schemas import SuccessResponse
 from src.core.utils import security
 from src.core.utils.datetime_utils import get_utc_now
@@ -23,6 +22,7 @@ from tests.factories.token_factory import (
     build_verification_token,
 )
 from tests.factories.user_factory import build_user
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
 from tests.fakes.users import FakeUsersRepository

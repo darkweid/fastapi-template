@@ -10,7 +10,6 @@ import pytest
 
 from scripts.app.create_admin import ensure_admin
 from src.core.auth.session_issuance import issue_session_pair
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.errors.exceptions import ServiceUnavailableException
 from src.event_log.actor import Actor
 from src.user.auth.realm import (
@@ -32,6 +31,7 @@ from tests.factories.token_factory import (
     build_verification_token,
 )
 from tests.factories.user_factory import build_user
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.redis import InMemoryRedis
 from tests.fakes.users import FakeUsersRepository

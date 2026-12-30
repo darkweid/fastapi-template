@@ -11,10 +11,10 @@ from functools import partial
 import pytest
 
 from src.core.cache.interface import Cache, CacheKey
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.cache.redis_cache import RedisCache
 from src.core.cache.serializer import JsonSerializer
 from src.core.schemas import Base
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.redis import InMemoryRedis
 
 KEY = CacheKey(namespace="user:1", suffix="summary")

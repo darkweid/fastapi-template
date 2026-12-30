@@ -10,7 +10,6 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from scripts.app import create_admin
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.database.uow import ApplicationUnitOfWork
 from src.core.utils.security import verify_password
 from src.event_log.models import EventLog
@@ -24,6 +23,7 @@ from src.user.auth.usecases import login
 from src.user.enums import UserRole
 from src.user.models import User
 from tests.factories.user_factory import build_user
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.redis import InMemoryRedis
 from tests.helpers.races import WAIT_SECONDS, pause, wait_for_lock_wait
 

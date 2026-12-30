@@ -4,12 +4,12 @@ from uuid import uuid4
 import pytest
 
 from src.core.cache.interface import CacheKey
-from src.core.cache.memory_cache import InMemoryCache
 from src.core.errors.exceptions import InstanceNotFoundException
 from src.event_log.actor import Actor
 from src.user.schemas import UserProfileUpdateModel
 from src.user.usecases.update_profile import UpdateUserProfileUseCase
 from tests.factories.user_factory import build_user
+from tests.fakes.cache import InMemoryCache
 from tests.fakes.db import FakeAsyncSession, FakeUnitOfWork
 from tests.fakes.users import FakeUsersRepository
 
