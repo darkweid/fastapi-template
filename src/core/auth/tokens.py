@@ -6,11 +6,9 @@ from redis.asyncio import Redis
 
 from src.core.auth.jwt_payload_schema import JWTPayload
 from src.core.auth.realm import AuthRealm
-from src.core.auth.redis_keys import AuthRedisKeyBuilder
 from src.core.auth.token_helpers import (
     SessionPair,
     execute_token_rotation,
-    validate_token_structure,
 )
 from src.core.schemas import TokenModel
 from src.core.utils.datetime_utils import get_utc_now
@@ -107,64 +105,44 @@ def build_token(
     return token, jti
 
 
-async def issue_token(
+async def _issue_session_token(
     *,
+    realm: AuthRealm,
     sub: str,
+    session_id: str,
     mode: str,
     ttl_minutes: int,
-    secret: str,
     redis_client: Redis,
-    keys: AuthRedisKeyBuilder | None = None,
-    session_id: str | None = None,
-    redis_key: str | None = None,
-    extra_data: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
-    """
-    Build, sign and (optionally) register one JWT's jti in Redis.
-
-    Every token issuer shares this shape; only the TTL setting, mode, subject
-    and signing secret vary. `redis_key` covers the access/refresh case,
-    where the jti is registered directly under a session key. Callers that
-    track their active token differently leave it None and register the jti
-    themselves using the returned value.
-    """
-    encoded_jwt, jti = build_token(
+    """Sign one token of a session and make its jti the session's live one."""
+    token, jti = build_token(
         sub=sub,
         mode=mode,
         ttl_minutes=ttl_minutes,
-        secret=secret,
+        secret=realm.secret,
         session_id=session_id,
-        extra_data=extra_data,
+    )
+    await redis_client.set(
+        realm.keys.session_key(mode, sub, session_id), jti, ex=ttl_minutes * 60
     )
 
-    if redis_key is not None:
-        await redis_client.set(redis_key, jti, ex=ttl_minutes * 60)
+    # Register the session in the per-user index so a wipe can find every
+    # session without a keyspace SCAN. Members are scored by the moment
+    # their refresh lifetime ends and stale ones are pruned here, on
+    # issuance - nothing else removes a session whose refresh token
+    # silently expired, so without the prune the index would only grow.
+    # The index TTL always covers the refresh lifetime - the
+    # longest-lived credential of any session.
+    index_key = realm.keys.sessions(sub)
+    index_ttl_seconds = realm.refresh_ttl_minutes() * 60
+    redis_now_seconds, _ = await redis_client.time()
+    await redis_client.zremrangebyscore(index_key, 0, int(redis_now_seconds))
+    await redis_client.zadd(
+        index_key, {session_id: int(redis_now_seconds) + index_ttl_seconds}
+    )
+    await redis_client.expire(index_key, index_ttl_seconds)
 
-    if redis_key is not None and session_id is not None:
-        if not keys:
-            # A session registered under redis_key without an index entry
-            # would be invisible to a mass wipe - silently, since the write
-            # above already succeeded.
-            raise ValueError(
-                "keys is required to register a session (redis_key + session_id)"
-            )
-        # Register the session in the per-user index so a wipe can find every
-        # session without a keyspace SCAN. Members are scored by the moment
-        # their refresh lifetime ends and stale ones are pruned here, on
-        # issuance - nothing else removes a session whose refresh token
-        # silently expired, so without the prune the index would only grow.
-        # The index TTL always covers the refresh lifetime - the
-        # longest-lived credential of any session.
-        index_key = keys.sessions(sub)
-        index_ttl_seconds = config.jwt.REFRESH_TOKEN_EXPIRE_MINUTES * 60
-        redis_now_seconds, _ = await redis_client.time()
-        await redis_client.zremrangebyscore(index_key, 0, int(redis_now_seconds))
-        await redis_client.zadd(
-            index_key, {session_id: int(redis_now_seconds) + index_ttl_seconds}
-        )
-        await redis_client.expire(index_key, index_ttl_seconds)
-
-    return encoded_jwt, jti
+    return token, jti
 
 
 async def create_access_token(
@@ -184,26 +162,20 @@ async def create_access_token(
     if session_id is None:
         session_id = str(uuid4())
 
-    token, jti = await issue_token(
+    token, jti = await _issue_session_token(
+        realm=realm,
         sub=data["sub"],
-        mode="access_token",
-        ttl_minutes=config.jwt.ACCESS_TOKEN_EXPIRE_MINUTES,
-        secret=realm.secret,
-        redis_client=redis_client,
-        keys=realm.keys,
         session_id=session_id,
-        redis_key=realm.keys.access(data["sub"], session_id),
+        mode="access_token",
+        ttl_minutes=realm.access_ttl_minutes(),
+        redis_client=redis_client,
     )
-    # As long as either token of the session can live: logout still names the
-    # session by this access token after it expires.
+    # As long as the session can live: logout still names it by this access
+    # token after the token expires.
     await redis_client.set(
         realm.keys.latest_access(data["sub"], session_id),
         jti,
-        ex=max(
-            config.jwt.ACCESS_TOKEN_EXPIRE_MINUTES,
-            config.jwt.REFRESH_TOKEN_EXPIRE_MINUTES,
-        )
-        * 60,
+        ex=realm.refresh_ttl_minutes() * 60,
     )
     return token
 
@@ -224,15 +196,13 @@ async def create_refresh_token(
     if session_id is None:
         session_id = str(uuid4())
 
-    token, _ = await issue_token(
+    token, _ = await _issue_session_token(
+        realm=realm,
         sub=data["sub"],
-        mode="refresh_token",
-        ttl_minutes=config.jwt.REFRESH_TOKEN_EXPIRE_MINUTES,
-        secret=realm.secret,
-        redis_client=redis_client,
-        keys=realm.keys,
         session_id=session_id,
-        redis_key=realm.keys.refresh(data["sub"], session_id),
+        mode="refresh_token",
+        ttl_minutes=realm.refresh_ttl_minutes(),
+        redis_client=redis_client,
     )
     return token
 
@@ -272,29 +242,27 @@ async def rotate_session_tokens(
     A client whose rotation went through but whose answer was lost presents the
     old token again: inside the grace window, while the refresh token it was
     exchanged for has not been rotated yet, it gets that same pair, byte for
-    byte. Presenting a
-    rotated-out token in any other case is theft until proven otherwise and
-    ends the session, not just this request. The pair keeps the old session id,
+    byte. Presenting a rotated-out token in any other case is theft until proven
+    otherwise and ends the session, not just this request. `old_payload` comes
+    from `verify_jti`, which has checked its claims. The pair keeps the old session id,
     so a client that refreshes does not appear as a new login.
     """
 
-    subject_id, session_id, old_jti = await validate_token_structure(
-        old_payload, redis_client, keys=realm.keys
-    )
-
+    subject_id = old_payload["sub"]
+    session_id = old_payload["session_id"]
     issued_at = now_seconds()
     live_pair = await execute_token_rotation(
         subject_id,
         session_id,
-        old_jti,
+        old_payload["jti"],
         redis_client,
-        keys=realm.keys,
+        realm=realm,
         successor=SessionPair(
             issued_at=issued_at,
             refresh_jti=str(uuid4()),
-            refresh_expires_at=issued_at + config.jwt.REFRESH_TOKEN_EXPIRE_MINUTES * 60,
+            refresh_expires_at=issued_at + realm.refresh_ttl_minutes() * 60,
             access_jti=str(uuid4()),
-            access_expires_at=issued_at + config.jwt.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+            access_expires_at=issued_at + realm.access_ttl_minutes() * 60,
         ),
     )
     return sign_session_pair(subject_id, session_id, live_pair, realm=realm)

@@ -1,6 +1,6 @@
 """
-Lua sources for the steps that must not interleave. Rotation reads the old
-refresh key, stamps the used marker, settles on a verdict and registers the
+Lua sources for the steps that must not interleave. Rotation reads the live
+refresh key, settles on a verdict, stamps the used marker and registers the
 replacement pair as one operation; consuming a single-use challenge compares
 its value and deletes it as one; a login attempt or a mailed link is checked
 against its limit and counted as one. Spread over round-trips, two concurrent

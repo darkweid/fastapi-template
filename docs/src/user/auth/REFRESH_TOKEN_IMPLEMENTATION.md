@@ -18,6 +18,11 @@ of transport.
   JSON body, and `csrf_token` stays `null`. Native mobile/desktop clients that
   manage their own token storage send this.
 
+A refresh whose token came from the cookie answers with the cookie transport
+whatever the header says (`get_refresh_transport`): a script injected into the page
+can read the CSRF cookie and send the header, and a body answer would hand it the
+refresh token that `httponly` keeps from it.
+
 The header only decides how the *response* is shaped. It has no effect on how an
 *incoming* refresh token is read: `read_refresh_credentials`
 (`src/core/auth/credentials.py`) always checks the realm's refresh cookie first and
@@ -58,12 +63,13 @@ afford to: the refresh cookie is scoped to the refresh route and never reaches
 logout would leave the client holding a session it can neither use nor clear. The
 token must be the newest access token of a live session: its `jti` must equal the
 session's `user:latest-access:<user_id>:<session_id>` key, which rotation rewrites and
-every wipe deletes (a session issued before that key existed is accepted while its
-refresh or access key exists, until its next refresh). A signature
+every wipe deletes. A signature
 outlives its session, and an old token must not be able to order a wipe of the
 sessions its subject opened since. A request whose token is missing, forged or names
 an ended session still gets its cookies expired; it simply revokes nothing
-server-side.
+server-side. The exception is `terminate_all_sessions`: such a request answers 401 and
+keeps the cookies, because a success would tell the user that their other devices were
+signed out. The client refreshes and sends it again.
 
 ## CSRF: stateless signed double submit
 
@@ -119,13 +125,12 @@ CSRF check fails → 403 (`CsrfFailedError`, `csrf_failed`).
 
 ## 2) Incoming refresh request
 - Endpoint `POST /v1/users/auth/login/refresh` resolves the refresh token via `get_refresh_credentials` (cookie first, `Authorization` header second — see "Transport: cookie vs body" above), runs the CSRF gate (`verify_csrf`) when the token came from the cookie, then uses `get_access_by_refresh_token` to decode the token.
-- Dependency order on the route matters and is pinned by a test. `verify_csrf` is declared as a route-level dependency *between* the IP-based rate limiter and the user-scoped one, because the user-scoped limiter's identifier (`get_user_id_from_refresh_token`) reads and verifies the refresh cookie. Were CSRF checked later, a forged cross-site request would consume the victim's refresh budget — and could reach reuse detection — before being rejected with 403.
+- Dependency order on the route matters and is pinned by a test. `verify_csrf` is declared as a route-level dependency *between* the IP-based rate limiter (300 per 15 minutes) and the session-scoped one (30 per 15 minutes), because the session-scoped limiter's identifier (`get_session_id_from_refresh_token`) reads and verifies the refresh cookie. Were CSRF checked later, a forged cross-site request would consume the victim's refresh budget — and could reach reuse detection — before being rejected with 403.
 - `verify_jti` (`src/core/auth/credentials.py`):
   - Strips `Bearer` prefix if present and decodes JWT with the realm's secret (`JWT_USER_SECRET_KEY` for this realm) through `decode_token`, which also checks `iss` and `aud`.
   - Extracts `jti`, `mode`, `sub` (user_id), `session_id`.
-  - For refresh tokens:
-    - Reads `user:used:<user_id>:<jti>`. A marker younger than `REFRESH_TOKEN_REUSE_GRACE_SECONDS` whose pair is still the session's live refresh token lets the token through to rotation, which answers that pair again (the client lost the answer); any other marker ends the session and returns 401 (“Token reuse detected”).
-  - Verifies the active JTI in Redis: key `user:<mode_without_suffix>:<user_id>:<session_id>` must equal the token JTI; otherwise 401 (“Token invalidated or expired”).
+  - Reads the live JTI, `user:<mode_without_suffix>:<user_id>:<session_id>`. Equal to the token's: the token passes. Missing (the session has ended), or an access token that differs: 401 (“Token invalidated or expired”).
+  - A refresh token that differs was rotated out. `user:used:<user_id>:<jti>`, inside `REFRESH_TOKEN_REUSE_GRACE_SECONDS` and naming the live JTI as its successor, lets it through to rotation, which answers that pair again (the client lost the answer). Otherwise the session ends and the answer is 401 (“Token reuse detected”).
 - Dependency returns `(user, payload)` to the use case.
 
 ## 3) Domain checks before rotation
@@ -142,18 +147,18 @@ CSRF check fails → 403 (`CsrfFailedError`, `csrf_failed`).
 
 ## 4) Rotation execution
 - `rotate_session_tokens` (`src/core/auth/tokens.py`):
-  - `validate_token_structure` ensures `sub`, `session_id` and `jti` are present; on failure invalidates all sessions.
   - Picks the replacement pair - a new `jti` and expiry instant for a refresh and an access token of the same `session_id` - and signs whichever pair the rotation answers, both naming the old token's subject.
   - `execute_token_rotation` runs one Lua script over `user:refresh:<user_id>:<session_id>`, `user:used:<user_id>:<jti>`, `user:access:<user_id>:<session_id>`, `user:sessions:<user_id>` and `user:latest-access:<user_id>:<session_id>`.
-    - If `used` exists, is inside the grace window and its pair is still the session's live refresh token → `REPLAY`: the caller signs that pair again, nothing is written.
-    - If `used` exists otherwise (older, the pair already rotated on, the session gone, no readable pair) → end the session, error “Token reuse detected”.
-    - If stored JTI mismatch or missing → end the session, error “Token invalidated or expired”.
-    - Otherwise: set `user:used:<user_id>:<jti>` to the rotation instant (Redis server clock) and the new pair's jtis and expiry instants, as JSON, store the new refresh and access jtis with their TTLs, record the access jti as `user:latest-access:<user_id>:<session_id>` (TTL: the longer of the two lifetimes), refresh the session's entry in the index, and return `OK`.
-    - The marker TTL equals `REFRESH_TOKEN_EXPIRE_MINUTES * 60`: the marker must cover the rotated-out token's whole possible lifetime, so there is no separate knob.
+    - It judges the token again in the order of `verify_jti`, since two requests may both have passed that check.
+    - If the refresh key is missing → `INVALID`, error “Token invalidated or expired”.
+    - If the live JTI differs, and `used` is inside the grace window and names it as the successor → `REPLAY`: the caller signs that pair again, nothing is written.
+    - If the live JTI differs otherwise (no marker, a stale one, the pair already rotated on, no readable pair) → `REUSED`: end the session, error “Token reuse detected”.
+    - Otherwise (`OK`): set `user:used:<user_id>:<jti>` to the rotation instant (Redis server clock) and the new pair's jtis and expiry instants, as JSON, store the new refresh and access jtis with their TTLs, record the access jti as `user:latest-access:<user_id>:<session_id>` (TTL: the refresh lifetime), refresh the session's entry in the index, and return `OK`.
+    - The marker lives for `REFRESH_TOKEN_REUSE_GRACE_SECONDS`, and with 0 none is written: a live JTI that differs is proof enough of reuse, so the marker only serves the replay.
   - Registering the new pair inside the script is what makes a session wipe (password change, logout everywhere) reliable: a wipe either finds the new keys in the index or leaves the old refresh key gone, so the rotation answers `INVALID`. Written in later round-trips, the pair could land after the wipe and survive it.
 
 ## 5) Response
-- The use case returns both new tokens (`TokenModel`); the router then passes them through `TokenCookieResponder.apply` with the resolved transport, which either writes the refresh cookie and strips it from the body (`cookie`) or leaves the body untouched (`body`).
+- The use case returns both new tokens (`TokenModel`); the router then passes them through `TokenCookieResponder.apply` with the transport `get_refresh_transport` resolved, which either writes the refresh cookie and strips it from the body (`cookie`) or leaves the body untouched (`body`).
 
 ## 6) Invalidation helpers
-- `invalidate_all_sessions` (`src/core/auth/token_helpers.py`) walks the realm's `user:sessions:<user_id>` index (ZSET scored by refresh expiry) and deletes every indexed session's `user:access:`, `user:refresh:` and `user:latest-access:` keys; `user:used:*` markers are left to their TTL - the refresh keys are gone, so a replay cannot rotate. Used when a token of an impossible structure is detected (password change and logout everywhere call it too); a detected reuse ends only the token's own session through `invalidate_session`. It is realm-generic: it takes the realm's key namespace as an argument, so it can wipe a session index for any realm, not only this one.
+- `invalidate_all_sessions` (`src/core/auth/token_helpers.py`) walks the realm's `user:sessions:<user_id>` index (ZSET scored by refresh expiry) and deletes every indexed session's `user:access:`, `user:refresh:` and `user:latest-access:` keys; `user:used:*` markers are left to their TTL - the refresh keys are gone, so a replay cannot rotate. Password change, password reset and logout everywhere call it; a detected reuse ends only the token's own session through `invalidate_session`. It is realm-generic: it takes the realm's key namespace as an argument, so it can wipe a session index for any realm, not only this one.

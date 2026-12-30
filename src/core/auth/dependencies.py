@@ -29,6 +29,7 @@ from src.core.auth.errors import RefreshTokenReuseError
 from src.core.auth.jwt_payload_schema import JWTPayload
 from src.core.auth.realm import AuthRealm
 from src.core.auth.reuse import RefreshReuseCallback, report_refresh_reuse
+from src.core.auth.token_transport import TokenTransport, get_token_transport
 from src.core.database.base import Base
 from src.core.database.detached import detached_read
 from src.core.database.repositories import BaseRepository
@@ -59,6 +60,7 @@ class RealmAuth(Generic[PrincipalT]):
     realm: AuthRealm
     cookie_responder: Callable[..., TokenCookieResponder]
     refresh_credentials: Callable[..., Coroutine[Any, Any, RefreshCredentials]]
+    refresh_transport: Callable[..., Coroutine[Any, Any, TokenTransport]]
     verify_csrf: Callable[..., Coroutine[Any, Any, None]]
     authenticate: Callable[..., Coroutine[Any, Any, Authenticated[PrincipalT]]]
     current_principal: Callable[..., Coroutine[Any, Any, PrincipalT]]
@@ -68,7 +70,7 @@ class RealmAuth(Generic[PrincipalT]):
     authenticated_principal: Callable[..., Coroutine[Any, Any, PrincipalT]]
     logout_identity: Callable[..., Coroutine[Any, Any, SessionIdentity | None]]
     access_by_refresh: Callable[..., Coroutine[Any, Any, tuple[PrincipalT, JWTPayload]]]
-    principal_id_from_refresh_token: Callable[..., Coroutine[Any, Any, str]]
+    session_id_from_refresh_token: Callable[..., Coroutine[Any, Any, str]]
     principal_id_from_access_token: Callable[..., Coroutine[Any, Any, str]]
 
 
@@ -148,11 +150,7 @@ def build_realm_auth(
     def cookie_responder(
         settings: Annotated[Config, Depends(get_settings)],
     ) -> TokenCookieResponder:
-        return TokenCookieResponder(
-            realm=realm,
-            cookie_config=settings.cookie,
-            refresh_token_expire_minutes=settings.jwt.REFRESH_TOKEN_EXPIRE_MINUTES,
-        )
+        return TokenCookieResponder(realm=realm, cookie_config=settings.cookie)
 
     async def refresh_credentials(
         request: Request,
@@ -168,6 +166,17 @@ def build_realm_auth(
         if credentials is None:
             raise UnauthorizedException(credentials_error)
         return credentials
+
+    async def refresh_transport(
+        credentials: Annotated[RefreshCredentials, Depends(refresh_credentials)],
+        requested: Annotated[TokenTransport, Depends(get_token_transport)],
+    ) -> TokenTransport:
+        """The transport of a refresh answer: COOKIE for a token that came in one.
+
+        A script on the page can send the cookie and the CSRF token; a body
+        answer would hand it the refresh token that httponly keeps from it.
+        """
+        return TokenTransport.COOKIE if credentials.from_cookie else requested
 
     async def verify_csrf(
         request: Request,
@@ -271,8 +280,11 @@ def build_realm_auth(
 
         return principal, payload
 
-    async def principal_id_from_refresh_token(request: Request) -> str:
-        """Subject id of the refresh token, for the rate limiter key.
+    async def session_id_from_refresh_token(request: Request) -> str:
+        """Session id of the refresh token, for the rate limiter key.
+
+        The session and not the subject: the devices of one account must not
+        spend one another's refreshes.
 
         Only routes the refresh cookie is path-scoped to can use this; every
         other authenticated route carries an access token instead and buckets
@@ -286,10 +298,7 @@ def build_realm_auth(
         payload = await verify_token(request, credentials.token, redis_client)
         if payload.get("mode") != "refresh_token":
             raise UnauthorizedException(credentials_error)
-        try:
-            return payload["sub"]
-        except KeyError:
-            raise UnauthorizedException("Invalid or expired token") from None
+        return payload["session_id"]
 
     async def principal_id_from_access_token(request: Request) -> str:
         """Subject id of the access token, for the rate limiter key.
@@ -318,6 +327,7 @@ def build_realm_auth(
         realm=realm,
         cookie_responder=cookie_responder,
         refresh_credentials=refresh_credentials,
+        refresh_transport=refresh_transport,
         verify_csrf=verify_csrf,
         authenticate=authenticate,
         current_principal=current_principal,
@@ -325,6 +335,6 @@ def build_realm_auth(
         authenticated_principal=authenticated_principal,
         logout_identity=logout_identity,
         access_by_refresh=access_by_refresh,
-        principal_id_from_refresh_token=principal_id_from_refresh_token,
+        session_id_from_refresh_token=session_id_from_refresh_token,
         principal_id_from_access_token=principal_id_from_access_token,
     )

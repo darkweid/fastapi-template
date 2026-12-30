@@ -22,20 +22,20 @@ Key compromise is isolated: leaking the reset-password key does not allow forgin
 `src/core/auth/rotate_refresh_token.lua`, `src/core/auth/token_helpers.py`
 
 Every refresh request atomically (via Lua script):
-1. Checks if the presented JTI was already consumed. Within `REFRESH_TOKEN_REUSE_GRACE_SECONDS` (default 30, at most 60) of the rotation that consumed it, while the refresh token that rotation handed out is still the session's live one (not rotated yet), the replay is a client that lost the answer (`REPLAY`): it gets that same pair again, signed byte for byte, and nothing in Redis changes. Otherwise it is `REUSED`.
-2. Validates the JTI matches the stored active token (`INVALID`).
-3. Marks the old JTI as used, stamped with the rotation instant and the new pair's JTIs, issue instant and expiry instants, with a TTL equal to the refresh token lifetime.
+1. Reads the session's live refresh JTI. With none the session has ended (`INVALID`): nothing is written and nothing is recorded as reuse.
+2. A presented JTI other than the live one was rotated out. Within `REFRESH_TOKEN_REUSE_GRACE_SECONDS` (default 30, at most 60) of the rotation that consumed it, while the refresh token that rotation handed out is still the session's live one (not rotated yet), the replay is a client that lost the answer (`REPLAY`): it gets that same pair again, signed byte for byte, and nothing in Redis changes. Otherwise it is `REUSED`.
+3. Marks the old JTI as used, stamped with the rotation instant and the new pair's JTIs, issue instant and expiry instants. The marker lives for the grace window only, since past it the live JTI alone tells a reuse; with a window of 0 none is written.
 4. Stores the new refresh and access JTIs in place of the old pair, records the access JTI as the session's `latest-access` (the one token logout accepts), and refreshes the session's entry in the per-subject index, so a concurrent wipe of every session (password change, logout everywhere) cannot miss the new pair.
 
 A consumed token presented again in any other case **ends its session immediately** - that session only. This detects stolen refresh tokens: an attacker replaying a token the legitimate client already rotated, or the client replaying one the attacker rotated, kills the session both hold. The subject's other sessions stay: a stolen refresh token reaches no other session, and ending them all would let anyone holding an old token sign the subject out everywhere.
 
 A late network retry of a token the client itself already rotated on also counts as reuse and ends the session, even inside the window: the pair it would answer is gone.
 
-The call that ends the session raises `RefreshTokenReuseError`, and the realm's `on_refresh_reuse` callback runs before the 401 goes out. The user realm's appends `user.refresh_reuse_detected` (the account, the session id, the caller's address) to the event log on a session of its own. A failure there, or no answer within 5 seconds (plus up to 2 to drop a database connection that does not respond), is reported and the answer stays 401. A replay of a session that has already ended and an `INVALID` token record nothing.
+The call that ends the session raises `RefreshTokenReuseError`, and the realm's `on_refresh_reuse` callback runs before the 401 goes out. The user realm's appends `user.refresh_reuse_detected` (the account, the session id, the caller's address) to the event log on a session of its own. A failure there, or no answer within 5 seconds (plus up to 2 to drop a database connection that does not respond), is reported and the answer stays 401. A token of a session that has already ended records nothing.
 
-The window has a cost: a thief who replays inside it gets the same pair as the owner. The theft is caught only if both go on refreshing, when one of the two presents a token the other already rotated; a thief who stops after the replay keeps the access token until it expires - hence the hard cap on the window.
+The window has a cost. A thief who holds the session's current refresh token and replays it inside the window gets the same pair as the owner, and so holds the next refresh token too. Doing that after every rotation - a rotation shows itself by the stolen access token going dead - the thief shares the session for as long as it lasts, and nothing is detected. Reuse detection catches only a thief who misses a window or rotates first and is more than a window ahead of the owner. The cap on the window shortens the time a thief has after each rotation; `REFRESH_TOKEN_REUSE_GRACE_SECONDS=0` closes the hole, at the price of signing out a client that lost one answer. What ends a shared session for certain is a logout or a password change.
 
-**Why it matters:** Without reuse detection, a stolen refresh token grants indefinite access. Rotation-chain tracking turns a silent compromise into a detectable event.
+**Why it matters:** Without reuse detection, a stolen refresh token grants indefinite access. Rotation turns most silent compromises into a detectable event; the paragraph above names the one it does not.
 
 ## Password Hashing
 
@@ -76,7 +76,7 @@ All authentication flows log emails in masked form: `ab***@cd***`. Used across t
 Redis-backed **fixed window** counter via Lua script:
 - Configurable per-endpoint limits (requests, time window); the counter and its
   TTL are set together, so a window never outlives its own limit.
-- Key structure: `{prefix}:{identifier}:{endpoint_module}.{endpoint_qualname}`. The identifier is the client IP by default, or a user id for a user-scoped limiter; the request path is deliberately not part of the key, since it carries ids and would give a caller a fresh budget per object.
+- Key structure: `{prefix}:{identifier}:{endpoint_module}.{endpoint_qualname}`. The identifier is the client IP by default, a user id (`get_user_id_from_access_token`) or, on the refresh route, a session id; the request path is deliberately not part of the key, since it carries ids and would give a caller a fresh budget per object.
 - Lua script ensures atomic increment-or-reject.
 - Sensitive auth routes carry their own budgets — login is a loose 5/min per IP
   (CGNAT puts many users behind one address) backed by a per-email soft throttle
@@ -85,6 +85,9 @@ Redis-backed **fixed window** counter via Lua script:
   parallel guesses share the limit, and gives it back when no password was
   refused (a blocked account, an outage). Email verification accepts `POST /verify`
   (the token never enters URLs or logs) at 30 / 15 min per IP.
+- Refresh allows 300 / 15 min per IP and 30 / 15 min per session: a single-page app
+  that keeps its access token in memory refreshes on every reload, and a whole office
+  may share one address.
 - Reset and verification mails are limited per address, each kind on its own
   (`src/core/auth/send_throttle.py`): one per 15 minutes, and from the fifth within
   24 hours on, one per lifetime of the mailed link. Every new link retires the
@@ -121,7 +124,7 @@ another realm's session invalidation.
 - Each login creates a unique `session_id` (UUID4), enabling multi-device support.
 - `invalidate_session()` — single device logout.
 - `invalidate_all_sessions()` — full account logout by walking the `sessions:{user_id}` index (a ZSET scored by refresh expiry), no keyspace `SCAN`.
-- Logout endpoint supports both modes via `terminate_all_sessions` flag. It accepts an expired access token, but only the newest one of a live session: its JTI must match the session's `latest-access` key, which lives as long as either token and goes with every wipe. An access token a refresh has replaced, or one from an ended session, identifies nothing, so a leaked copy cannot log its subject out everywhere. A live session issued before the key existed has none until its next refresh and is identified by liveness alone until then.
+- Logout endpoint supports both modes via `terminate_all_sessions` flag. It accepts an expired access token, but only the newest one of a live session: its JTI must match the session's `latest-access` key, which lives as long as the refresh token and goes with every wipe. An access token a refresh has replaced, or one from an ended session, identifies nothing, so a leaked copy cannot log its subject out everywhere. Logout everywhere with such a token, or with none, answers 401 and leaves the cookies: the client refreshes and tries again. A plain logout still clears the cookies.
 
 **Why it matters:** Stateless JWT alone cannot be revoked. Redis-backed JTI tracking adds revocation capability while preserving JWT's stateless verification for normal requests.
 

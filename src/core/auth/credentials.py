@@ -100,44 +100,32 @@ async def verify_jti(token: str, redis_client: Redis, realm: AuthRealm) -> JWTPa
     if mode not in {"access_token", "refresh_token"}:
         raise UnauthorizedException("Invalid token structure")
 
-    if mode == "refresh_token":
-        # redis-py types every reply as bytes-or-str because its stubs cannot
-        # see decode_responses; create_redis_client fixes it on, so what
-        # arrives here is a string.
-        used_marker = cast(
-            str | None, await redis_client.get(realm.keys.used(subject_id, jti))
-        )
+    # The order of the rotation script: the live jti first, then the marker.
+    # redis-py types every reply as bytes-or-str because its stubs cannot see
+    # decode_responses; create_redis_client fixes it on, so a string arrives.
+    live_jti = cast(
+        str | None,
+        await redis_client.get(realm.keys.session_key(mode, subject_id, session_id)),
+    )
+    if live_jti == jti:
+        return payload_typed
+    if live_jti is None or mode == "access_token":
+        raise UnauthorizedException("Token invalidated or expired")
 
-        if used_marker is not None:
-            # A token rotated moments ago whose successor refresh token has not
-            # been rotated yet belongs to a client that lost the rotation's
-            # answer: it goes on to rotation, which answers that same pair. Any
-            # other rotated-out token is reuse and ends its session - unless a
-            # logout or a wipe already ended it, which is not reuse.
-            if await is_replay_of_live_pair(
-                used_marker, subject_id, session_id, redis_client, keys=realm.keys
-            ):
-                return payload_typed
-            refresh_key = realm.keys.refresh(subject_id, session_id)
-            if not await redis_client.exists(refresh_key):
-                raise UnauthorizedException("Token invalidated or expired")
-            if not await invalidate_session(
-                subject_id, session_id, redis_client, keys=realm.keys
-            ):
-                raise UnauthorizedException("Token invalidated or expired")
-            raise RefreshTokenReuseError(
-                REUSE_DETECTED_MESSAGE, subject_id=subject_id, session_id=session_id
-            )
+    if await is_replay_of_live_pair(
+        subject_id, jti, live_jti, redis_client, realm=realm
+    ):
+        return payload_typed
 
-    active_key = realm.keys.session_key(mode, subject_id, session_id)
-    stored_jti = await redis_client.get(active_key)
-
-    if not stored_jti or stored_jti != jti:
-        raise UnauthorizedException(
-            "Token invalidated or expired",
-        )
-
-    return payload_typed
+    # Any other rotated-out token is reuse and ends its session - unless a
+    # logout or a wipe ended it since the read above, which is not reuse.
+    if not await invalidate_session(
+        subject_id, session_id, redis_client, keys=realm.keys
+    ):
+        raise UnauthorizedException("Token invalidated or expired")
+    raise RefreshTokenReuseError(
+        REUSE_DETECTED_MESSAGE, subject_id=subject_id, session_id=session_id
+    )
 
 
 async def decode_logout_identity(
@@ -163,8 +151,7 @@ async def decode_logout_identity(
 
     Answers None for every unusable case alike: no token, a forged or malformed
     one, one that is not an access token, one that is no longer its session's
-    newest, or one whose session has ended. A live session that predates the
-    `latest_access` key is identified by liveness alone until its next refresh.
+    newest, or one whose session has ended.
     """
     if not token:
         return None
@@ -191,17 +178,7 @@ async def decode_logout_identity(
     latest_jti = await redis_client.get(
         realm.keys.latest_access(subject_id, session_id)
     )
-    if latest_jti is None:
-        # A session issued before `latest_access` existed has none until its
-        # next refresh writes one. It is still revocable while it is live:
-        # every wipe deletes the refresh and access keys along with this one,
-        # so the key is missing with those two present only for such a session.
-        if not await redis_client.exists(
-            realm.keys.refresh(subject_id, session_id),
-            realm.keys.access(subject_id, session_id),
-        ):
-            return None
-    elif latest_jti != jti:
+    if latest_jti != jti:
         return None
 
     return SessionIdentity(subject_id=subject_id, session_id=session_id)

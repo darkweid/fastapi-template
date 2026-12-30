@@ -12,7 +12,7 @@ async def test_issue_session_pair_returns_an_access_and_refresh_token(
     fake_redis: InMemoryRedis,
 ) -> None:
     tokens = await issue_session_pair(
-        realm=REALM, subject_id="42", claims={}, redis_client=fake_redis
+        realm=REALM, subject_id="42", redis_client=fake_redis
     )
 
     assert tokens.access_token
@@ -26,7 +26,6 @@ async def test_issue_session_pair_reuses_one_session_id_for_both_tokens(
     await issue_session_pair(
         realm=REALM,
         subject_id="42",
-        claims={},
         redis_client=fake_redis,
         session_id="s1",
     )

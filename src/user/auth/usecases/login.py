@@ -190,7 +190,6 @@ class LoginUserUseCase:
             tokens = await issue_session_pair(
                 realm=USER_AUTH_REALM,
                 subject_id=str(user.id),
-                claims={},
                 redis_client=self.redis_client,
             )
             await self.throttle.clear(data.email, self.redis_client)

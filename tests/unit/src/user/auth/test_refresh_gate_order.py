@@ -3,10 +3,10 @@ Pins the order of the refresh route's gates against the *real* rate limiter.
 
 Every other refresh test replaces `RateLimiter.__call__` with a no-op, which also
 skips the limiter's identifier - and the identifier is precisely what must not run
-before the CSRF check. `get_user_id_from_refresh_token` reads the refresh cookie and calls
+before the CSRF check. `get_session_id_from_refresh_token` reads the refresh cookie and calls
 `verify_jti` on it, so a forged cross-site request that reached it would consume one
-of the victim's five refresh slots per fifteen minutes (five such requests lock the
-legitimate client out) and could trigger reuse detection, all before the 403.
+of the refresh slots of the victim's session (enough of them lock the legitimate
+client out) and could trigger reuse detection, all before the 403.
 """
 
 from collections.abc import AsyncGenerator
@@ -35,6 +35,7 @@ from tests.helpers.providers import ProvideAsyncValue, ProvideValue
 
 REFRESH_COOKIE_NAME = USER_AUTH_REALM.refresh_cookie
 REFRESH_COOKIE_PATH = USER_AUTH_REALM.refresh_cookie_path
+SESSION_ID = "session-under-test"
 
 
 class FakeUseCase:
@@ -49,7 +50,7 @@ async def live_limiter(
     """
     Point the real limiter at the fake redis, and put it back afterwards.
 
-    `app.state.redis_client` is set too: `get_user_id_from_refresh_token` calls
+    `app.state.redis_client` is set too: `get_session_id_from_refresh_token` calls
     `get_redis_client(request)` directly rather than through DI, so a dependency
     override would not reach it.
     """
@@ -71,7 +72,7 @@ def _limiter_keys(fake_redis: InMemoryRedis) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_csrf_failure_does_not_consume_the_user_rate_limit(
+async def test_csrf_failure_does_not_consume_the_session_rate_limit(
     async_client,
     dependency_overrides: DependencyOverrides,
     live_limiter: InMemoryRedis,
@@ -79,7 +80,9 @@ async def test_csrf_failure_does_not_consume_the_user_rate_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user = build_user()
-    refresh_token = await build_refresh_token({"sub": str(user.id)}, live_limiter)
+    refresh_token = await build_refresh_token(
+        {"sub": str(user.id)}, live_limiter, session_id=SESSION_ID
+    )
 
     dependency_overrides.set(get_redis_client, ProvideValue(live_limiter))
     dependency_overrides.set(get_session, ProvideAsyncValue(fake_session))
@@ -105,21 +108,24 @@ async def test_csrf_failure_does_not_consume_the_user_rate_limit(
     # here, so the assertion below is about ordering and not about a disabled limiter.
     assert keys, "The rate limiter never ran - this test would pass vacuously"
     assert not any(
-        str(user.id) in key for key in keys
-    ), f"The user-scoped limiter ran before the CSRF gate: {keys}"
+        SESSION_ID in key for key in keys
+    ), f"The session-scoped limiter ran before the CSRF gate: {keys}"
 
 
 @pytest.mark.asyncio
-async def test_valid_csrf_still_consumes_the_user_rate_limit(
+async def test_valid_csrf_consumes_the_rate_limit_of_its_session_alone(
     async_client,
     dependency_overrides: DependencyOverrides,
     live_limiter: InMemoryRedis,
     fake_session: FakeAsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The gate reorder must not disable the per-user limit for genuine traffic."""
+    """The gate order must not disable the limit for genuine traffic, and a
+    second device of the same user must not share its budget."""
     user = build_user()
-    refresh_token = await build_refresh_token({"sub": str(user.id)}, live_limiter)
+    refresh_token = await build_refresh_token(
+        {"sub": str(user.id)}, live_limiter, session_id=SESSION_ID
+    )
     tokens = TokenModel(access_token="access-2", refresh_token="refresh-2")
 
     dependency_overrides.set(get_redis_client, ProvideValue(live_limiter))
@@ -146,5 +152,6 @@ async def test_valid_csrf_still_consumes_the_user_rate_limit(
     assert response.status_code == 200
     keys = _limiter_keys(live_limiter)
     assert any(
-        str(user.id) in key for key in keys
-    ), f"The user-scoped limiter never ran for a legitimate request: {keys}"
+        SESSION_ID in key for key in keys
+    ), f"The session-scoped limiter never ran for a legitimate request: {keys}"
+    assert not any(str(user.id) in key for key in keys)
