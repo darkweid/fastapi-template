@@ -1,3 +1,4 @@
+import socket
 import ssl
 from typing import Any
 from unittest.mock import MagicMock
@@ -142,3 +143,14 @@ def test_a_connection_without_a_server_limit_has_no_client_bound() -> None:
     connection.allow_statement_timeout(5)
 
     assert connection.statement_bound is None
+
+
+def test_a_unix_socket_gets_no_tcp_options() -> None:
+    """It refuses them, and every connection would fail."""
+    ours, theirs = socket.socketpair(socket.AF_UNIX)
+    dialect = MagicMock()
+    transport = dialect.connect.return_value.driver_connection._transport
+    transport.get_extra_info.return_value = ours
+
+    with ours, theirs:
+        connect_or_operational_error(dialect, None, [], {})

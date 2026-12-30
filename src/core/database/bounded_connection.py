@@ -14,6 +14,8 @@ the request answers 503 and the pool drops the connection.
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
+import socket
+import sys
 from typing import Any, cast
 
 from sqlalchemy.dialects.postgresql.asyncpg import (
@@ -32,6 +34,32 @@ CONNECTION_CHECK_SECONDS = 5
 # server limits each execution and the client the whole batch, so a long batch
 # asks for more time with `set_local_statement_timeout`.
 STATEMENT_GRACE_SECONDS = 5
+# The server's kernel answers a probe whatever PostgreSQL is busy with, so only a
+# lost host or network ends the connection. No TCP_USER_TIMEOUT beside them: it
+# also cuts a live server that is slow to read a large batch.
+KEEPALIVE_IDLE_SECONDS = 60
+KEEPALIVE_INTERVAL_SECONDS = 10
+KEEPALIVE_PROBES = 3
+
+
+def probe_a_silent_server(driver_connection: Any) -> None:
+    """Have the kernel end a wait for a server that is gone, in about 90 seconds."""
+    # asyncpg offers no public way to its socket.
+    connected: socket.socket = driver_connection._transport.get_extra_info("socket")
+    if connected.family == socket.AF_UNIX:
+        return
+    connected.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    # macOS has its own name for the idle time.
+    if sys.platform == "darwin":
+        idle = socket.TCP_KEEPALIVE
+    else:
+        idle = socket.TCP_KEEPIDLE
+    for option, value in (
+        (idle, KEEPALIVE_IDLE_SECONDS),
+        (socket.TCP_KEEPINTVL, KEEPALIVE_INTERVAL_SECONDS),
+        (socket.TCP_KEEPCNT, KEEPALIVE_PROBES),
+    ):
+        connected.setsockopt(socket.IPPROTO_TCP, option, value)
 
 
 class _BoundedCursor(AsyncAdapt_asyncpg_cursor):
@@ -54,9 +82,9 @@ class BoundedConnection(AsyncAdapt_asyncpg_connection):
 
     The pre-ping is always bounded. Statements, COMMIT and ROLLBACK are bounded
     only where the server limits statements too: on an engine without
-    `statement_timeout` (the tasks pool) a connection that dies in the middle of
-    a statement waits with no limit. A server-side cursor (`stream()`) is not
-    bounded.
+    `statement_timeout` (the tasks pool) and in a server-side cursor (`stream()`)
+    only the kernel notices a dead connection: about 90 seconds into a wait for
+    an answer, about 15 minutes on Linux when what was sent never arrived.
     """
 
     __slots__ = ("_default_bound", "statement_bound")

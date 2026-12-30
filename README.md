@@ -171,8 +171,11 @@ server counts each row's execution, the application the whole batch. A bulk writ
 API pool that may take longer than 35 seconds calls `set_local_statement_timeout` with the
 time of the whole batch first, or its healthy connection is closed.
 
-With `DB_STATEMENT_TIMEOUT_SECONDS=0`, as in the worker's pool, a connection that dies in
-the middle of a statement waits with no limit.
+With `DB_STATEMENT_TIMEOUT_SECONDS=0`, as in the worker's pool, only TCP keepalive notices
+a connection that dies in the middle of a statement: after about 90 seconds of waiting for
+the answer, or, when the statement itself never arrived, after the kernel's retransmission
+limit (`net.ipv4.tcp_retries2`, about 15 minutes on Linux). A slow statement on a live
+server is not cut.
 
 Migrations run with none of these, only with a 5-second limit on waiting for a lock
 (*A Migration That Hit a Lock Timeout* in `docs/readme/infra.md`).

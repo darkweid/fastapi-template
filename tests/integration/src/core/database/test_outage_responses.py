@@ -10,6 +10,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 import contextlib
 import logging
 import socket
+import sys
 from typing import Any
 from uuid import uuid4
 
@@ -600,3 +601,30 @@ async def test_a_limit_lowered_in_a_savepoint_does_not_outlive_its_rollback(
         await set_local_statement_timeout(session, 0.7)
         await savepoint.rollback()
         await session.execute(text("SELECT pg_sleep(1.2)"))
+
+
+@pytest.mark.parametrize("pooled", [api_engine, tasks_engine], ids=["api", "tasks"])
+async def test_the_kernel_probes_a_connection_that_went_silent(
+    database_template: str, pooled: AsyncEngine
+) -> None:
+    """A statement of the tasks pool has no other limit. The options are set
+    through a private attribute of asyncpg, so only a real connection shows it."""
+    await pooled.dispose()
+    try:
+        async with pooled.connect() as connection:
+            raw: Any = (await connection.get_raw_connection()).driver_connection
+            connected = raw._transport.get_extra_info("socket")
+            if sys.platform == "darwin":
+                idle = socket.TCP_KEEPALIVE
+            else:
+                idle = socket.TCP_KEEPIDLE
+            options = [
+                connected.getsockopt(socket.IPPROTO_TCP, option)
+                for option in (idle, socket.TCP_KEEPINTVL, socket.TCP_KEEPCNT)
+            ]
+            enabled = connected.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)
+    finally:
+        await pooled.dispose()
+
+    assert enabled
+    assert options == [60, 10, 3]
