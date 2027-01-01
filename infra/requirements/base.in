@@ -1,6 +1,6 @@
 aioboto3
 aiohttp>=3.14.4  # security: CVE-2026-34993/47265/50269/54273-54280, CVE-2026-128124..128132, PYSEC-2026-237
-aiosmtplib>=5.1.1  # security: PYSEC-2026-2338
+aiosmtplib>=5.1.5  # security: PYSEC-2026-2338
 alembic
 alembic-postgresql-enum
 argon2-cffi  # direct argon2 backend for password hashing (passlib removed as unmaintained)
@@ -14,11 +14,11 @@ mako>=1.4.1
 pydantic
 pydantic-settings
 pyjwt
-python-multipart>=0.0.32
+python-multipart>=0.0.37
 redis
-sentry-sdk>=3,<4  # a new major changes init options and what it collects
+sentry-sdk>=3.1.0,<4  # a new major changes init options and what it collects
 sqlalchemy[asyncio]
-starlette>=1.10.0  # security: CVE-2026-48817/48818, PYSEC-2026-161/248/249
+starlette>=1.11.2  # security: CVE-2026-48817/48818, PYSEC-2026-161/248/249
 taskiq
 taskiq-redis
 uuid6
